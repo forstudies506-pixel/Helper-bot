@@ -34,7 +34,13 @@ Siidekick uses one definition. A vulnerability is any of:
 
 ## What it checks
 
-- **42 built-in rules** for JavaScript/TypeScript, Python, PHP and HTML: SQL and command injection, XSS, path traversal, eval, weak hashing, CORS, cookie flags, JWT misuse, error leaks, unguarded admin routes, debug mode, unsafe deserialisation, TLS off.
+The checks are grounded in the OWASP Top 10 2025 and the ways professional attackers actually get in (exposed services and open ports, misconfiguration, weak/default access, supply-chain and deserialization).
+
+- **Code rules** for JavaScript/TypeScript, Python, PHP and HTML: SQL, command, NoSQL and template injection (SSTI), XSS, path traversal, XXE, eval, weak hashing, CORS, cookie flags, JWT misuse, error leaks, unguarded admin routes, debug mode, unsafe deserialisation, TLS off, default credentials.
+- **Infrastructure / "no firewall"** (Terraform, CloudFormation): security groups open to the whole internet (`0.0.0.0/0`), especially on admin/database ports (SSH, RDP, MySQL, Postgres, Redis, Mongo…); databases reachable from the internet; all-ports-open rules; public storage buckets; wildcard IAM; storage left unencrypted.
+- **Containers** (Dockerfile, docker-compose, Kubernetes): runs as root, unpinned/`:latest` base image, secrets baked into the image, privileged containers, the Docker socket mounted in, host network, `hostPath`.
+- **CI/CD supply chain** (GitHub Actions): `pull_request_target` "pwn requests", actions pinned to a tag instead of a commit SHA, pipelines that pipe a downloaded script into a shell, over-broad workflow tokens.
+- **Exposure**: private keys, backups, database dumps and credential files committed to the repo.
 - **Secrets**: AWS, GitHub, Stripe, Google and Slack keys, private keys, hardcoded passwords and tokens, and `.env` files that git would commit. Secrets are masked in every output.
 - **Project checks**: missing security headers, login without rate limit, `.env` not ignored, no README, CI or tests.
 - **Dependencies**: a small offline list of known-vulnerable versions (lodash, minimist, jsonwebtoken, express, axios, marked, moment, node-serialize, flask, requests, pyyaml). Run `npm audit`, `pip-audit` or OSV-Scanner online for full coverage.

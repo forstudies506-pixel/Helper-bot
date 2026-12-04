@@ -13,7 +13,13 @@ SKIP_DIRS = {".git", "node_modules", "venv", ".venv", "__pycache__", "dist", "bu
              ".next", "vendor", "siidekick-out", "coverage"}
 SKIP_FILES = {"package-lock.json", "yarn.lock", "pnpm-lock.yaml", "poetry.lock"}
 TEXT_EXT = {".md", ".sh", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".py", ".php", ".html", ".htm",
-            ".json", ".yml", ".yaml", ".env", ".txt", ".cfg", ".ini", ".toml", ".conf", ".rb", ".go", ".java"}
+            ".json", ".yml", ".yaml", ".env", ".txt", ".cfg", ".ini", ".toml", ".conf", ".rb", ".go", ".java",
+            ".tf", ".hcl"}
+
+
+def is_dockerfile(name):
+    low = name.lower()
+    return low == "dockerfile" or low.startswith("dockerfile.") or low.endswith(".dockerfile")
 MAX_BYTES = 1_000_000
 SEVERITY_WEIGHT = {"critical": 10, "high": 6, "medium": 3, "low": 1}
 SEVERITY_ORDER = ["critical", "high", "medium", "low"]
@@ -34,7 +40,7 @@ def iter_files(root):
             if name in SKIP_FILES or name.endswith(".min.js"):
                 continue
             ext = os.path.splitext(name)[1].lower()
-            if ext not in TEXT_EXT and not is_env_file(name) and name != ".gitignore":
+            if ext not in TEXT_EXT and not is_env_file(name) and name != ".gitignore" and not is_dockerfile(name):
                 continue
             full = os.path.join(dirpath, name)
             try:
@@ -336,6 +342,8 @@ def scan(root, use_external=True):
         findings += scan_file(root, f, texts[f], env_ignored)
     findings += project_checks(root, files, texts, env_ignored)
     findings += dep_checks(root, files)
+    from . import infra
+    findings += infra.infra_checks(root, files, texts)
     used, skipped = ["siidekick built-in rules"], []
     if use_external:
         ext, u, s = run_external(root)
@@ -347,4 +355,5 @@ def scan(root, use_external=True):
     findings.sort(key=lambda f: (rank.get(f["severity"], 9), f["file"], f["line"]))
     counts = {s: sum(1 for f in findings if f["severity"] == s) for s in SEVERITY_ORDER}
     return dict(root=root, files_scanned=len(files), tools_used=used, tools_skipped=skipped,
-                rules=len(CODE_RULES) + len(SECRET_RULES), score=score(findings), counts=counts, findings=findings)
+                rules=len(CODE_RULES) + len(SECRET_RULES) + __import__("siidekick.infra", fromlist=["INFRA_RULE_COUNT"]).INFRA_RULE_COUNT,
+                score=score(findings), counts=counts, findings=findings)

@@ -219,3 +219,67 @@ class AttackTests(unittest.TestCase):
         from siidekick import attack
         with self.assertRaises(SystemExit):
             attack.run("http://example.com", [dict(method="GET", path="/", params=[])])
+
+
+class InfraTests(unittest.TestCase):
+    """Infrastructure, container, CI/CD and exposure checks."""
+
+    def _scan(self, files):
+        d = tempfile.mkdtemp()
+        for rel, content in files.items():
+            p = os.path.join(d, rel)
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, "w") as fh:
+                fh.write(content)
+        try:
+            return {f["rule"] for f in scan.scan(d, use_external=False)["findings"]}
+        finally:
+            shutil.rmtree(d)
+
+    def test_open_firewall_on_admin_port(self):
+        tf = ('resource "aws_security_group" "s" {\n  ingress {\n    from_port = 22\n'
+              '    to_port = 22\n    cidr_blocks = ["0.0.0.0/0"]\n  }\n}\n')
+        self.assertIn("INFRA-FIREWALL-ADMIN", self._scan({"main.tf": tf}))
+
+    def test_web_port_open_is_not_flagged_admin(self):
+        tf = ('resource "aws_security_group" "s" {\n  ingress {\n    from_port = 443\n'
+              '    to_port = 443\n    cidr_blocks = ["0.0.0.0/0"]\n  }\n}\n')
+        rules = self._scan({"main.tf": tf})
+        self.assertNotIn("INFRA-FIREWALL-ADMIN", rules)
+        self.assertNotIn("INFRA-FIREWALL-OPEN", rules)
+
+    def test_public_bucket_wildcard_iam_public_db(self):
+        tf = ('resource "aws_s3_bucket" "b" { acl = "public-read" }\n'
+              'resource "aws_db_instance" "d" { publicly_accessible = true }\n'
+              'resource "aws_iam_policy" "p" { policy = jsonencode({ Statement = [{ Action = "*", Resource = "*" }] }) }\n')
+        rules = self._scan({"infra.tf": tf})
+        self.assertIn("INFRA-PUBLIC-BUCKET", rules)
+        self.assertIn("INFRA-PUBLIC-DB", rules)
+        self.assertIn("INFRA-IAM-WILDCARD", rules)
+
+    def test_dockerfile_root_and_latest(self):
+        rules = self._scan({"Dockerfile": "FROM node:latest\nCOPY . /app\nCMD [\"node\",\"x.js\"]\n"})
+        self.assertIn("DOCKER-LATEST", rules)
+        self.assertIn("DOCKER-ROOT", rules)
+
+    def test_dockerfile_nonroot_user_clears_root(self):
+        rules = self._scan({"Dockerfile": "FROM node:20.1.0\nUSER app\nCMD [\"node\",\"x.js\"]\n"})
+        self.assertNotIn("DOCKER-ROOT", rules)
+        self.assertNotIn("DOCKER-LATEST", rules)
+
+    def test_compose_privileged_and_docker_sock(self):
+        yml = "services:\n  a:\n    image: x\n    privileged: true\n    volumes:\n      - /var/run/docker.sock:/var/run/docker.sock\n"
+        rules = self._scan({"docker-compose.yml": yml})
+        self.assertIn("CONTAINER-PRIVILEGED", rules)
+        self.assertIn("CONTAINER-DOCKER-SOCK", rules)
+
+    def test_actions_pwn_request_and_unpinned(self):
+        yml = ("on: pull_request_target\njobs:\n  b:\n    steps:\n"
+               "      - uses: actions/checkout@v4\n        with:\n          ref: ${{ github.event.pull_request.head.sha }}\n")
+        rules = self._scan({".github/workflows/ci.yml": yml})
+        self.assertIn("CI-PR-TARGET", rules)
+        self.assertIn("CI-UNPINNED-ACTION", rules)
+
+    def test_exposed_private_key_and_backup(self):
+        rules = self._scan({"id_rsa": "dummy", "db/backup.sql": "dummy", "notes.txt": "hi"})
+        self.assertIn("EXPOSED-FILE", rules)

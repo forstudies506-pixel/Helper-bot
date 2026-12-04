@@ -37,6 +37,13 @@ CWE_GROUPS = {
     "CWE-78": {RUN_CODE}, "CWE-95": {RUN_CODE}, "CWE-502": {RUN_CODE}, "CWE-98": {RUN_CODE},
     "CWE-434": {RUN_CODE}, "CWE-494": {RUN_CODE}, "CWE-829": {RUN_CODE, WAY_OUT},
     "CWE-1395": {RUN_CODE, WAY_IN, WAY_OUT}, "CWE-489": {RUN_CODE, WAY_OUT},
+    # infrastructure, cloud, container and CI/CD
+    "CWE-284": {WAY_IN}, "CWE-732": {WAY_IN, WAY_OUT}, "CWE-269": {WAY_IN},
+    "CWE-311": {WAY_OUT}, "CWE-312": {WAY_OUT}, "CWE-250": {RUN_CODE, WAY_IN},
+    "CWE-530": {WAY_OUT}, "CWE-527": {WAY_OUT}, "CWE-draft": {WAY_IN, RUN_CODE},
+    # more injection and auth
+    "CWE-943": {WAY_IN, WAY_OUT}, "CWE-1336": {RUN_CODE, WAY_IN}, "CWE-611": {WAY_OUT, WAY_IN},
+    "CWE-1392": {WAY_IN},
 }
 PROJECT_GROUPS = {"PRJ-NO-README": set(), "PRJ-NO-CI": set(), "PRJ-NO-TESTS": set()}
 
