@@ -2,6 +2,8 @@
 
   python3 -m siidekick scan  <project>                 list findings (JSON with --json)
   python3 -m siidekick fix   <project> [--out DIR]     scan, fix a copy, guard, verify, re-scan, HTML report
+  python3 -m siidekick harden <project> [--in-place]  add protections as NEW files only; code changes go to a report
+  python3 -m siidekick harden --undo <project>        remove what the last harden run added
   python3 -m siidekick guard <patch.diff> --findings findings.json   check any patch (for example an AI-written one)
 """
 import argparse
@@ -48,7 +50,41 @@ def main(argv=None):
     p.add_argument("--endpoint", action="append", default=[]); p.add_argument("--pid", type=int)
     p.add_argument("--flood-clients", type=int, default=50); p.add_argument("--flood-seconds", type=int, default=10)
     p.add_argument("--out", default="siidekick-full-report.md")
+    p = sub.add_parser("harden", help="add protections as new files only; never changes existing files")
+    p.add_argument("project"); p.add_argument("--out", default="siidekick-harden-out")
+    p.add_argument("--in-place", action="store_true", help="add the new files to the project itself (existing files are still never touched)")
+    p.add_argument("--undo", action="store_true", help="remove the files the last run added, if unchanged")
+    p.add_argument("--no-external", action="store_true")
     a = ap.parse_args(argv)
+
+    if a.cmd == "harden":
+        from . import harden
+        if a.undo:
+            r = harden.undo(a.project)
+            print(f"Removed {len(r['removed'])} added files.")
+            for k in r["kept_because_edited"]:
+                print(f"  kept {k}: you edited it after it was added")
+            return 0
+        r = harden.run(a.project, a.out, a.in_place, not a.no_external)
+        st = {}
+        for f in r["findings"]:
+            st[f["status"]] = st.get(f["status"], 0) + 1
+        print(f"\nExisting files checked: {r['checked']}   changed: {len(r['changed'])}   "
+              f"original project untouched: {'yes' if r['original_untouched'] else 'NO'}")
+        print(f"Added {len(r['added'])} new files:")
+        for x in r["added"]:
+            print(f"  + {x['path']}")
+        for s_ in r["skipped"]:
+            print(f"  - skipped {s_['path']}: {s_['reason']}")
+        print(f"\nFindings: {len(r['findings'])}  fixed by added files: {st.get('fixed', 0)}  "
+              f"need a switch-on step: {st.get('switch_on', 0)}  need a code change (NOT applied): {st.get('code', 0)}  "
+              f"outside the code: {st.get('outside', 0)}")
+        sc = r["scores"]
+        print(f"Score: {sc['before']} -> {sc['now']} now -> {sc['switched_on']} after switch-on -> ~{sc['with_patch']} with the suggested code changes")
+        if r["patch"]:
+            print("Suggested patch (not applied):", r["patch"])
+        print("Report:", r["report"])
+        return 0
 
     if a.cmd == "full":
         from . import full

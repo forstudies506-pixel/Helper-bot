@@ -283,3 +283,102 @@ class InfraTests(unittest.TestCase):
     def test_exposed_private_key_and_backup(self):
         rules = self._scan({"id_rsa": "dummy", "db/backup.sql": "dummy", "notes.txt": "hi"})
         self.assertIn("EXPOSED-FILE", rules)
+
+
+class HardenTests(unittest.TestCase):
+    """The hardening agent may add files, never change or delete existing ones."""
+
+    def setUp(self):
+        from siidekick import harden
+        self.harden = harden
+        self.tmp = tempfile.mkdtemp()
+        self.proj = os.path.join(self.tmp, "shop")
+        shutil.copytree(DEMO, self.proj)
+        self.quiet = lambda *a, **k: None
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_copy_mode_leaves_project_and_copy_files_identical(self):
+        before = self.harden.snapshot(self.proj)
+        r = self.harden.run(self.proj, os.path.join(self.tmp, "out"), use_external=False)
+        self.assertEqual(self.harden.snapshot(self.proj), before)
+        after_copy = self.harden.snapshot(r["target"])
+        for rel, h in before.items():
+            self.assertEqual(after_copy[rel], h, rel)
+        self.assertEqual(set(after_copy) - set(before), set(r["written"]))
+        self.assertTrue(r["original_untouched"])
+        self.assertEqual(r["changed"], [])
+
+    def test_in_place_only_adds(self):
+        before = self.harden.snapshot(self.proj)
+        r = self.harden.run(self.proj, in_place=True, use_external=False)
+        after = self.harden.snapshot(self.proj)
+        self.assertEqual({k: after[k] for k in before}, before)
+        self.assertIn("SECURITY.md", r["written"])
+        self.assertEqual(r["introduced"], [])
+
+    def test_existing_file_is_skipped_not_overwritten(self):
+        with open(os.path.join(self.proj, "SECURITY.md"), "w") as fh:
+            fh.write("mine\n")
+        r = self.harden.run(self.proj, in_place=True, use_external=False)
+        with open(os.path.join(self.proj, "SECURITY.md")) as fh:
+            self.assertEqual(fh.read(), "mine\n")
+        self.assertNotIn("SECURITY.md", r["written"])
+
+    def test_create_file_refuses_existing(self):
+        with self.assertRaises(FileExistsError):
+            self.harden.create_file(self.proj, "server.js", "x", [])
+
+    def test_code_changes_are_reported_not_applied(self):
+        with open(os.path.join(DEMO, "server.js")) as fh:
+            original = fh.read()
+        r = self.harden.run(self.proj, in_place=True, use_external=False)
+        with open(os.path.join(self.proj, "server.js")) as fh:
+            self.assertEqual(fh.read(), original)
+        self.assertTrue(any(f["status"] == "code" and f["rule"] == "JS-SQLI-CONCAT" for f in r["findings"]))
+        with open(r["report"]) as fh:
+            self.assertIn("not applied", fh.read())
+        subprocess.run(["git", "init", "-q", self.proj], check=True)
+        ok = subprocess.run(["git", "apply", "--check", os.path.relpath(r["patch"], self.proj)],
+                            cwd=self.proj, capture_output=True)
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+
+    def test_rollback_if_an_existing_file_changes(self):
+        real = self.harden.render_report
+
+        def tamper(c):
+            with open(os.path.join(self.proj, "server.js"), "a") as fh:
+                fh.write("// changed\n")
+            return real(c)
+        before = set(self.harden.snapshot(self.proj))
+        self.harden.render_report = tamper
+        try:
+            with self.assertRaises(RuntimeError):
+                self.harden.run(self.proj, in_place=True, use_external=False)
+        finally:
+            self.harden.render_report = real
+        self.assertEqual(set(self.harden.snapshot(self.proj)), before)
+
+    def test_undo_removes_only_unedited_additions(self):
+        before = self.harden.snapshot(self.proj)
+        self.harden.run(self.proj, in_place=True, use_external=False)
+        with open(os.path.join(self.proj, "SECURITY.md"), "a") as fh:
+            fh.write("my edit\n")
+        u = self.harden.undo(self.proj)
+        self.assertEqual(u["kept_because_edited"], ["SECURITY.md"])
+        left = self.harden.snapshot(self.proj)
+        self.assertEqual(set(left) - set(before), {"SECURITY.md"})
+        self.assertEqual({k: left[k] for k in before}, before)
+
+    def test_infra_project_gets_firewall_files(self):
+        r = self.harden.run(os.path.join(HERE, "..", "demo", "vulnerable-infra"),
+                            os.path.join(self.tmp, "out2"), use_external=False)
+        paths = [a["path"] for a in r["added"]]
+        self.assertIn("siidekick-hardening/firewall/ufw-setup.sh", paths)
+        tf = [p for p in paths if p.endswith(".tf.example")][0]
+        with open(os.path.join(r["target"], tf)) as fh:
+            body = fh.read()
+        self.assertIn("from_port  = 22", body)
+        self.assertIn("from_port  = 5432", body)
+        self.assertEqual(body.count("{"), body.count("}"))

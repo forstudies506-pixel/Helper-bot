@@ -51,6 +51,28 @@ Parameterised SQL, `innerHTML` to `textContent`, escaping reflected input, safe 
 
 Anything that needs a decision (password re-hashing, key rotation, library upgrades, Python and PHP fixes) is reported with a plain-language explanation and fix.
 
+## Hardening agent (adds, never changes)
+
+```
+python3 -m siidekick harden <project>            # works on a copy in siidekick-harden-out/
+python3 -m siidekick harden <project> --in-place # adds the new files to the project itself
+python3 -m siidekick harden --undo <project>     # removes what it added (only files you haven't edited)
+```
+
+It fixes what can be fixed by adding new files, and never edits, moves or deletes an existing file:
+
+- **Added as new files:** Express security middleware (helmet + login rate limit), a Flask security helper,
+  a ufw host-firewall script, a fail2ban jail, nginx hardening snippets (headers, rate limits, blocks `.env`/`.git`/backups),
+  a Terraform network-ACL example that blocks exposed admin/database ports, `.dockerignore`, a dependency-audit
+  CI workflow, `SECURITY.md`, and `.gitignore` / `.env.example` when missing.
+- **Code changes are only written up:** `siidekick-hardening/REPORT.md` says where each problem is, why it matters
+  and how to fix it, and `suggested-changes.patch` holds the exact line edits. Neither is applied; you review and
+  run `git apply` yourself.
+
+The rule is enforced in code, not promised: every write uses exclusive-create (the OS refuses to overwrite),
+every existing file is SHA-256 hashed before and after, and if any changed, everything the run added is removed.
+It is rule-based (fixed templates, no language model writing code), so it can't invent a change.
+
 ## The diff guard
 
 A plain script, not an AI. A patch is rejected if it deletes a file, removes or rewrites any line that no approved finding points at, replaces an approved line with unrelated code, adds eval, shell calls, outside URLs or credentials, or is too large. Then every changed file is syntax-checked; if one fails, all changes are rolled back.
