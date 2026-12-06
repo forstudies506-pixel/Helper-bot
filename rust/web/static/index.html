@@ -6,14 +6,26 @@
 <title>Helper Bot — harden a repo without touching its code</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600&family=Spline+Sans+Mono:wght@400;500&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700;12..96,800&family=Hanken+Grotesk:wght@400;500;600&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
+<canvas id="bg"></canvas>
+<div id="grain"></div>
+<div id="vignette"></div>
+
 <header class="top">
   <div class="wrap top-row">
-    <span class="mark">◇ Helper&nbsp;Bot</span>
-    <span class="tag">add-only security hardening</span>
+    <span class="mark">
+      <svg width="22" height="22" viewBox="0 0 22 22" fill="none" aria-hidden="true">
+        <rect x="1.5" y="1.5" width="7" height="7" rx="2" fill="#ff8a3d"/>
+        <rect x="13.5" y="1.5" width="7" height="7" rx="2" fill="#ff8a3d" opacity=".45"/>
+        <rect x="1.5" y="13.5" width="7" height="7" rx="2" fill="#ff8a3d" opacity=".45"/>
+        <rect x="13.5" y="13.5" width="7" height="7" rx="2" fill="#ff8a3d"/>
+      </svg>
+      Helper&nbsp;Bot
+    </span>
+    <span class="tag">add-only hardening</span>
   </div>
 </header>
 
@@ -25,13 +37,14 @@
       Fixes that need a code change are written up for you, never applied.</p>
 
     <form id="form" class="launch" autocomplete="off">
-      <input id="url" name="url" type="url" inputmode="url" spellcheck="false"
+      <input id="url" class="glass" name="url" type="url" inputmode="url" spellcheck="false"
              placeholder="https://github.com/owner/repo" aria-label="GitHub repository URL">
-      <button id="go" type="submit">Harden it</button>
+      <button id="go" class="glass" type="submit">Harden it</button>
     </form>
     <p id="hint" class="hint">Public repositories only. Nothing you submit is stored after an hour.</p>
-    <p class="samples">Try: <button type="button" class="chip" data-url="https://github.com/OWASP/NodeGoat">OWASP/NodeGoat</button>
-      <button type="button" class="chip" data-url="https://github.com/juice-shop/juice-shop">juice-shop</button></p>
+    <p class="samples"><span class="samples-label">Try</span>
+      <button type="button" class="chip glass" data-url="https://github.com/OWASP/NodeGoat">OWASP/NodeGoat</button>
+      <button type="button" class="chip glass" data-url="https://github.com/juice-shop/juice-shop">juice-shop</button></p>
   </section>
 
   <section id="run" class="run hidden" aria-live="polite">
@@ -45,7 +58,7 @@
 
   <section id="result" class="result hidden">
     <div class="proof">
-      <span class="proof-check">✓</span>
+      <span class="proof-check"><svg width="20" height="20" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M4 10.5l4 4 8-9" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
       <div>
         <strong id="proof-line">Your code was not changed.</strong>
         <span id="proof-sub" class="proof-sub"></span>

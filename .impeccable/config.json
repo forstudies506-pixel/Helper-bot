@@ -38,6 +38,24 @@
         ],
         "createdAt": "2026-12-06T10:18:51.284Z",
         "reason": "user confirmed: requested a grainy neon code background (from their reference video); the glow is the intended aesthetic"
+      },
+      {
+        "rule": "dark-glow",
+        "value": "*",
+        "files": [
+          "rust/web/static/index.html"
+        ],
+        "createdAt": "2026-12-06T19:07:06.944Z",
+        "reason": "user confirmed: orange neon-glow aesthetic requested; glow shadows are the intended look"
+      },
+      {
+        "rule": "dark-glow",
+        "value": "*",
+        "files": [
+          "rust/web/static/style.css"
+        ],
+        "createdAt": "2026-12-06T19:07:06.951Z",
+        "reason": "user confirmed: orange neon-glow aesthetic requested; glow shadows are the intended look"
       }
     ]
   }
