@@ -91,15 +91,7 @@ function renderResult(j) {
   dl.setAttribute('href', j.download);
   dl.setAttribute('download', '');
 
-  const sc = d.scores;
-  const scores = $('scores');
-  scores.innerHTML = '';
-  [['Before', sc.before, ''], ['With added files', sc.now, ''], ['After switch-on', sc.switched_on, ''], ['With code fixes', sc.with_patch, 'to']]
-    .forEach(([k, v, cls]) => {
-      const box = el('div', 'score ' + cls);
-      box.append(el('div', 'v', v), el('span', 'k', k));
-      scores.appendChild(box);
-    });
+  renderScore(d);
 
   // added files
   $('added-n').textContent = d.added.length;
@@ -148,6 +140,55 @@ function renderResult(j) {
 
   $('report').textContent = d.report_md || '';
   resultSec.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+const reduce = matchMedia('(prefers-reduced-motion:reduce)').matches;
+
+function band(s) {
+  return s < 40 ? ['var(--crit)', 'At risk'] : s < 70 ? ['var(--high)', 'Needs work'] : ['var(--sage-deep)', 'Solid'];
+}
+function countUp(elm, to, ms) {
+  if (reduce) { elm.textContent = to; return; }
+  const start = performance.now(), from = parseInt(elm.textContent) || 0;
+  (function tick(t) {
+    const p = Math.min(1, (t - start) / ms);
+    elm.textContent = Math.round(from + (to - from) * p);
+    if (p < 1) requestAnimationFrame(tick);
+  })(performance.now());
+}
+
+// Current security rating (before) in the gauge, and the climb to the hardened score.
+function renderScore(d) {
+  const sc = d.scores;
+  const C = 2 * Math.PI * 86;
+  const [col, verdict] = band(sc.before);
+  $('arc').setAttribute('stroke', col);
+  $('arc').style.transition = reduce ? 'none' : 'stroke-dashoffset 1.1s cubic-bezier(.3,.8,.3,1)';
+  $('arc').setAttribute('stroke-dashoffset', C);
+  requestAnimationFrame(() => $('arc').setAttribute('stroke-dashoffset', C * (1 - sc.before / 100)));
+  countUp($('scoreNum'), sc.before, 1000);
+  const vt = $('vtag'); vt.textContent = verdict; vt.style.background = col;
+
+  $('fromLabel').textContent = 'from ' + sc.before;
+  $('plus').textContent = '+' + (sc.with_patch - sc.before);
+  countUp($('toNum'), sc.with_patch, 1100);
+
+  const rows = [
+    ['Now (your code)', sc.before, 'where the repo stands today'],
+    ['+ added files', sc.now, 'firewall, headers, CI — added, nothing changed'],
+    ['+ switch-on steps', sc.switched_on, 'connect the added files (2–3 lines)'],
+    ['+ code fixes', sc.with_patch, 'apply the suggested patch yourself'],
+  ];
+  const l = $('ladder'); l.innerHTML = '';
+  rows.forEach((r, i) => {
+    const row = el('div', 'lstep');
+    const fill = el('div', 'lfill');
+    const track = el('div', 'ltrack'); track.append(fill);
+    row.append(el('span', 'lk', r[0]), track, el('span', 'lv', String(r[1])));
+    row.title = r[2];
+    l.append(row);
+    setTimeout(() => { fill.style.width = r[1] + '%'; }, reduce ? 0 : 120 * i + 200);
+  });
 }
 
 // render text that may contain `code` spans and ```fenced``` blocks, safely (no HTML injection)

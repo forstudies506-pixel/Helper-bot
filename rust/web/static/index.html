@@ -53,7 +53,21 @@
       <a id="download" class="download" href="#">Download hardened zip</a>
     </div>
 
-    <div class="scores" id="scores"></div>
+    <div class="scorepanel">
+      <div class="gauge">
+        <svg width="200" height="200" viewBox="0 0 200 200" aria-hidden="true">
+          <circle cx="100" cy="100" r="86" fill="none" stroke="var(--ivory)" stroke-width="16"/>
+          <circle id="arc" cx="100" cy="100" r="86" fill="none" stroke="var(--crit)" stroke-width="16"
+                  stroke-linecap="round" stroke-dasharray="540.4" stroke-dashoffset="540.4"/>
+        </svg>
+        <div class="gnum"><b id="scoreNum">0</b><small>out&nbsp;of&nbsp;100 now</small></div>
+      </div>
+      <div class="climb">
+        <span class="vtag" id="vtag">—</span>
+        <div class="delta"><span class="from" id="fromLabel"></span><span class="to" id="toNum">0</span><span class="plus" id="plus">+0</span><span class="aft">after hardening</span></div>
+        <div class="ladder" id="ladder"></div>
+      </div>
+    </div>
 
     <div class="cols">
       <div class="col">
