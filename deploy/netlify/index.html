@@ -1,0 +1,399 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Helper Bot — your cybersecurity companion (sample)</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700;12..96,800&family=Hanken+Grotesk:wght@400;500;600&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+/* SAMPLE / placeholder styling — the real content stays; this is the redesigned shell. */
+:root{
+  --bg:#0a0705; --panel:rgba(32,19,10,.46); --panel-solid:#140d07;
+  --line:rgba(255,160,90,.16); --ink:#fbeee3; --ink-soft:#c69f82; --ink-faint:#8f7259;
+  --accent:#ff8a3d; --accent-strong:#ef6c1a; --accent-ink:#1c0d03;
+  --bad:#ff5a4d; --mid:#ffb23a; --good:#ff9e3d;
+  --glass:rgba(255,255,255,.055); --glass-brd:rgba(255,236,220,.14);
+  --disp:"Bricolage Grotesque",system-ui,sans-serif;
+  --mono:"JetBrains Mono",ui-monospace,monospace;
+}
+*{box-sizing:border-box}
+html{background:var(--bg);caret-color:var(--accent);scrollbar-color:var(--accent-strong) transparent}
+body{margin:0;min-height:100vh;background:transparent;color:var(--ink);
+  font-family:"Hanken Grotesk",system-ui,sans-serif;line-height:1.55;-webkit-font-smoothing:antialiased}
+::selection{background:var(--accent);color:var(--accent-ink)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:3px;border-radius:4px}
+::-webkit-scrollbar{width:10px;height:10px}
+::-webkit-scrollbar-thumb{background:var(--accent-strong);border-radius:8px}
+::-webkit-scrollbar-track{background:transparent}
+
+/* ---- animated background (unchanged engine) ---- */
+#bg{position:fixed;inset:0;width:100%;height:100%;z-index:-3;display:block;
+  filter:blur(2.5px) saturate(1.15);transform:scale(1.08);will-change:transform;transform-origin:center;
+  image-rendering:pixelated;image-rendering:crisp-edges}
+#grain{position:fixed;inset:-50%;width:200%;height:200%;z-index:-2;pointer-events:none;opacity:.055;
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  animation:grain 1s steps(4) infinite}
+#vignette{position:fixed;inset:0;z-index:-1;pointer-events:none;
+  background:radial-gradient(105% 62% at 40% 22%,rgba(10,7,5,.85),transparent 76%),linear-gradient(rgba(10,7,5,.44),rgba(10,7,5,.44))}
+@keyframes grain{0%{transform:translate(0,0)}25%{transform:translate(-4%,3%)}50%{transform:translate(3%,-5%)}75%{transform:translate(-3%,-2%)}100%{transform:translate(0,0)}}
+@keyframes rise{from{opacity:0;transform:translateY(12px)}to{opacity:1;transform:none}}
+
+/* ---- glass primitive ---- */
+.glass{background:var(--glass);border:1px solid var(--glass-brd);
+  -webkit-backdrop-filter:blur(14px) saturate(1.4);backdrop-filter:blur(14px) saturate(1.4);
+  transition:background .22s ease,color .22s ease,border-color .22s ease,box-shadow .22s ease,transform .16s cubic-bezier(.2,.7,.2,1)}
+.glass:hover{background:rgba(255,255,255,.1);border-color:rgba(255,236,220,.22)}
+.glass.lit{background:var(--accent);color:var(--accent-ink);border-color:var(--accent-strong);box-shadow:0 10px 30px -6px rgba(239,108,26,.6)}
+
+/* ---- top bar ---- */
+.top{position:relative;max-width:1080px;margin:0 auto;padding:22px 26px;display:flex;align-items:center;gap:14px}
+.brand{display:flex;align-items:center;gap:10px;font-family:var(--mono);font-weight:700;font-size:14px;
+  letter-spacing:.14em;text-transform:uppercase;color:var(--ink)}
+.brand svg{display:block}
+.brand-tag{font-family:var(--mono);font-size:12px;letter-spacing:.12em;text-transform:uppercase;color:var(--ink-faint);
+  padding:4px 10px;border:1px solid var(--line);border-radius:999px}
+
+/* ---- layout ---- */
+.wrap{max-width:1080px;margin:0 auto;padding:30px 26px 90px;position:relative}
+.hero{padding:26px 0 8px;max-width:880px}
+h1{font-family:var(--disp);font-weight:700;font-size:clamp(2.7rem,7.2vw,5.3rem);line-height:.96;
+  letter-spacing:-.035em;margin:0 0 22px;text-wrap:balance;text-shadow:0 4px 40px rgba(0,0,0,.55)}
+.lead{font-size:clamp(1.02rem,1.6vw,1.22rem);color:var(--ink-soft);margin:0 0 32px;max-width:60ch;
+  text-shadow:0 1px 16px rgba(0,0,0,.7)}
+
+.row{display:flex;gap:12px;max-width:640px}
+#url{flex:1;min-width:0;padding:15px 16px;border-radius:14px;
+  font-family:var(--mono);font-size:15px;color:var(--ink)}
+#url::placeholder{color:var(--ink-faint)}
+#url:focus{outline:none;border-color:var(--accent);background:rgba(255,138,61,.1);box-shadow:0 0 0 4px rgba(239,108,26,.22)}
+button.cta{padding:0 24px;border-radius:14px;color:var(--ink);font-family:var(--disp);font-size:15px;font-weight:700;
+  letter-spacing:-.01em;cursor:pointer;white-space:nowrap}
+button.cta:hover{transform:translateY(-2px)}
+button.cta:active,button.cta.lit{background:var(--accent);color:var(--accent-ink);border-color:var(--accent-strong);box-shadow:0 10px 28px -6px rgba(239,108,26,.6)}
+
+.samples{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:20px 0 0}
+.samples-label{font-family:var(--mono);font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--ink-faint);margin-right:4px}
+.chip{border-radius:999px;padding:6px 13px;font-family:var(--mono);font-size:12.5px;color:var(--ink);cursor:pointer}
+.chip.lit{background:var(--accent);color:var(--accent-ink);border-color:var(--accent-strong)}
+
+/* ---- panels ---- */
+.panel{margin-top:30px;border-radius:22px;background:var(--panel);
+  -webkit-backdrop-filter:blur(20px) saturate(1.25);backdrop-filter:blur(20px) saturate(1.25);
+  border:1px solid var(--glass-brd);padding:30px;box-shadow:0 30px 70px -20px rgba(0,0,0,.7);
+  animation:rise .5s cubic-bezier(.2,.75,.2,1) both}
+.panel.hidden{display:none}
+.repo{font-family:var(--mono);font-size:12.5px;letter-spacing:.02em;color:var(--ink-faint);margin-bottom:22px}
+
+.gaugewrap{display:flex;gap:38px;align-items:center;flex-wrap:wrap}
+.gauge{position:relative;width:224px;height:224px;flex:none}
+.gauge svg{transform:rotate(-90deg);filter:drop-shadow(0 0 14px rgba(239,108,26,.25))}
+.gauge .num{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center}
+.gauge .num b{font-family:var(--mono);font-weight:700;font-size:62px;line-height:1;font-variant-numeric:tabular-nums;letter-spacing:-.04em}
+.gauge .num small{font-family:var(--mono);font-size:12px;letter-spacing:.1em;text-transform:uppercase;color:var(--ink-faint);margin-top:6px}
+.verdict{flex:1;min-width:250px}
+.verdict .tag{display:inline-block;font-family:var(--mono);font-weight:700;font-size:12px;letter-spacing:.08em;text-transform:uppercase;
+  padding:5px 13px;border-radius:999px;margin-bottom:14px;color:var(--accent-ink)}
+.verdict p{margin:0 0 16px;font-size:1.05rem;color:var(--ink)}
+.counts{display:flex;gap:8px;flex-wrap:wrap}
+.pill{font-family:var(--mono);font-size:12px;border-radius:9px;padding:6px 10px;border:1px solid var(--line);background:rgba(255,255,255,.03)}
+.pill b{font-variant-numeric:tabular-nums}
+.pill.c{color:var(--bad)} .pill.h{color:var(--mid)} .pill.m{color:var(--accent)} .pill.l{color:var(--ink-faint)}
+
+.actionbar{margin-top:28px;display:flex;justify-content:center}
+
+.after .delta{display:flex;align-items:baseline;gap:16px;justify-content:center;margin-bottom:8px}
+.after .delta .k{font-family:var(--mono);font-size:13px;color:var(--ink-faint)}
+.after .delta .to{font-family:var(--mono);font-size:58px;font-weight:700;line-height:1;font-variant-numeric:tabular-nums;letter-spacing:-.04em}
+.after .delta .plus{font-family:var(--mono);font-size:20px;font-weight:700;color:var(--accent);background:rgba(255,138,61,.14);padding:4px 12px;border-radius:999px}
+.after .cap{text-align:center;color:var(--ink-soft);margin:0 0 26px;font-size:.98rem}
+
+.ladder{display:grid;grid-template-columns:1fr;gap:12px;max-width:580px;margin:0 auto}
+.step{display:grid;grid-template-columns:160px 1fr 46px;align-items:center;gap:14px;font-size:13.5px}
+.step .k{color:var(--ink-soft)}
+.track{height:12px;border-radius:999px;background:rgba(255,255,255,.06);overflow:hidden}
+.fill{height:100%;width:0;border-radius:999px;background:linear-gradient(90deg,var(--accent),var(--accent-strong));
+  transition:width 1s cubic-bezier(.3,.85,.25,1);box-shadow:0 0 14px rgba(239,108,26,.5)}
+.step .v{text-align:right;font-family:var(--mono);font-variant-numeric:tabular-nums;font-weight:700}
+.note{margin-top:24px;font-size:12.5px;color:var(--ink-faint);text-align:center;max-width:60ch;margin-left:auto;margin-right:auto}
+
+.foot{margin-top:40px;font-family:var(--mono);font-size:12.5px;letter-spacing:.03em;color:var(--ink-faint);
+  border-top:1px solid var(--line);padding-top:20px}
+@media (prefers-reduced-motion:reduce){.fill{transition:none}#grain{animation:none}.panel{animation:none}}
+@media(max-width:600px){.row{flex-direction:column}.step{grid-template-columns:120px 1fr 40px}.gaugewrap{gap:24px}}
+</style>
+</head>
+<body>
+<canvas id="bg"></canvas>
+<div id="grain"></div>
+<div id="vignette"></div>
+
+<header class="top">
+  <span class="brand">
+    <svg width="22" height="22" viewBox="0 0 22 22" fill="none" aria-hidden="true">
+      <rect x="1.5" y="1.5" width="7" height="7" rx="2" fill="var(--accent)"/>
+      <rect x="13.5" y="1.5" width="7" height="7" rx="2" fill="var(--accent)" opacity=".45"/>
+      <rect x="1.5" y="13.5" width="7" height="7" rx="2" fill="var(--accent)" opacity=".45"/>
+      <rect x="13.5" y="13.5" width="7" height="7" rx="2" fill="var(--accent)"/>
+    </svg>
+    Helper Bot
+  </span>
+  <span class="brand-tag">security companion</span>
+</header>
+
+<main class="wrap">
+  <section class="hero">
+    <h1>Your cybersecurity companion.</h1>
+    <p class="lead">Helper Bot handles your primary security needs — starting with your code. Point it at a public GitHub repo and it rates your security out of 100, then hardens it by adding files only, never changing a line of yours.</p>
+
+    <div class="row">
+      <input id="url" class="glass" type="url" spellcheck="false" placeholder="https://github.com/owner/repo" value="https://github.com/owner/shopdemo">
+      <button class="cta glass" id="scan">Rate security</button>
+    </div>
+    <p class="samples"><span class="samples-label">Try</span>
+      <button class="chip glass lit" data-group="repo" data-k="shop" aria-pressed="true">shopdemo · risky</button>
+      <button class="chip glass" data-group="repo" data-k="api">payments-api · medium</button>
+      <button class="chip glass" data-group="repo" data-k="clean">tidy-service · good</button>
+    </p>
+  </section>
+
+  <section class="panel hidden" id="current">
+    <div class="repo" id="repo">—</div>
+    <div class="gaugewrap">
+      <div class="gauge">
+        <svg width="224" height="224" viewBox="0 0 224 224">
+          <circle cx="112" cy="112" r="94" fill="none" stroke="rgba(255,255,255,.07)" stroke-width="18"/>
+          <circle id="arc" cx="112" cy="112" r="94" fill="none" stroke="var(--bad)" stroke-width="18"
+                  stroke-linecap="round" stroke-dasharray="590.6" stroke-dashoffset="590.6"/>
+        </svg>
+        <div class="num"><b id="scoreNum">0</b><small>out of 100</small></div>
+      </div>
+      <div class="verdict">
+        <span class="tag" id="tag">—</span>
+        <p id="verdictText">—</p>
+        <div class="counts" id="counts"></div>
+      </div>
+    </div>
+    <div class="actionbar"><button class="cta glass" id="harden">Harden it →</button></div>
+  </section>
+
+  <section class="panel hidden after" id="afterPanel">
+    <div class="delta">
+      <span class="k" id="fromLabel">from 0</span>
+      <span class="to" id="toNum">0</span>
+      <span class="plus" id="plus">+0</span>
+    </div>
+    <p class="cap">Security score after hardening <strong>out of 100</strong> — the climb, step by step:</p>
+    <div class="ladder" id="ladder"></div>
+    <p class="note" id="noteLine"></p>
+  </section>
+
+  <p class="foot">Sample front end · real styling placeholder · scores come from Helper Bot's live analysis.</p>
+</main>
+<script>
+/* ---- animated grainy neon-code background ----
+   Optimised: glyphs are baked once into GPU sprites and blitted (no per-frame paths or
+   shadowBlur); each frame touches only the lit band of each column (a small part of the grid);
+   requestAnimationFrame is uncapped so it runs at the display's native rate (120fps on a 120Hz
+   screen); state is held in typed arrays; it pauses when the tab is hidden. */
+(function(){
+  const cv = document.getElementById('bg');
+  const ctx = cv.getContext('2d', {alpha:false, desynchronized:true});
+  const reduce = matchMedia('(prefers-reduced-motion:reduce)').matches;
+  const HUES = [320, 182, 50, 128, 0, 210, 280]; // magenta cyan yellow green red blue violet
+  let dpr, W, H, cell, cols, rows, col, sprites, spW, half, base, running=false;
+  let mx=-1, my=-1, lx=0, ly=0, hasPointer=false; // cursor + eased follow
+  const rnd = s => (Math.sin(s*127.1)*43758.5453)%1;
+
+  function rr(g,x,y,w,h,r){ g.beginPath(); g.moveTo(x+r,y);
+    g.arcTo(x+w,y,x+w,y+h,r); g.arcTo(x+w,y+h,x,y+h,r); g.arcTo(x,y+h,x,y,r); g.arcTo(x,y,x+w,y,r); g.closePath(); }
+
+  // Bake one glowing pixel-block sprite per hue, once. Per-cell size scales the blit; brightness = alpha.
+  function bakeSprites(){
+    sprites = {}; spW = Math.round(cell*2.0); half = spW/2;
+    for(const hue of HUES){
+      const o = document.createElement('canvas'); o.width = o.height = spW;
+      const g = o.getContext('2d');
+      g.translate(half, half);
+      const s = cell*0.8, r = s*0.16;
+      g.shadowBlur = cell*0.6; g.shadowColor = `hsl(${hue},95%,60%)`;
+      g.fillStyle = `hsl(${hue},90%,60%)`;
+      rr(g,-s/2,-s/2,s,s,r); g.fill();        // block + soft glow
+      g.shadowBlur = 0;
+      rr(g,-s/2,-s/2,s,s,r); g.fill();        // brighter solid core over the glow
+      sprites[hue] = o;
+    }
+  }
+
+  function build(){
+    dpr = Math.min(1, devicePixelRatio||1) * 0.5; // low-res + pixelated upscale → chunky pixels
+    W = cv.width = Math.floor(innerWidth*dpr);
+    H = cv.height = Math.floor(innerHeight*dpr);
+    cell = Math.max(14, Math.round(18*dpr));
+    cols = Math.ceil(W/cell)+1; rows = Math.ceil(H/cell)+1;
+    const n = cols*rows;
+    col = { on:new Uint8Array(n), hue:new Uint8Array(n), sz:new Float32Array(n),
+            ph:new Float32Array(n), sp:new Float32Array(n), am:new Float32Array(n) };
+    for(let c=0;c<cols;c++) for(let r=0;r<rows;r++){
+      const i=c*rows+r;
+      if(Math.abs(rnd(c*31.7+r*7.3))>0.4){
+        col.on[i]=1;
+        col.hue[i]=(Math.abs(rnd(c*5.1+r*2.9))*HUES.length)|0;
+        col.sz[i]=0.4+Math.abs(rnd(c*7.7+r*3.1))*0.6;   // block size, 0.4..1.0 of a cell
+        col.ph[i]=Math.abs(rnd(c*2.2+r*9.1))*6.28;
+        col.sp[i]=0.35+Math.abs(rnd(c*1.7+r*5.5))*1.2;  // independent twinkle speed
+        const a=Math.abs(rnd(c*4.3+r*2.7)); col.am[i]=a*a; // few strong glowers, many faint
+      }
+    }
+    bakeSprites();
+    buildBase();
+  }
+
+  // Dim always-on layer so the whole grid is faintly covered; rendered once, blitted per frame.
+  function buildBase(){
+    base = document.createElement('canvas'); base.width=W; base.height=H;
+    const g = base.getContext('2d'); g.globalCompositeOperation='lighter';
+    for(let c=0;c<cols;c++) for(let r=0;r<rows;r++){
+      const i=c*rows+r; if(!col.on[i]) continue;
+      const s=spW*col.sz[i];
+      g.globalAlpha = 0.12 + 0.05*col.am[i];
+      g.drawImage(sprites[HUES[col.hue[i]]], c*cell+cell/2-s/2, r*cell+cell/2-s/2, s, s);
+    }
+  }
+
+  function frame(t){
+    const tt = t/1000;
+    ctx.globalCompositeOperation='source-over'; ctx.globalAlpha=1;
+    ctx.fillStyle='#06080c'; ctx.fillRect(0,0,W,H);
+    ctx.drawImage(base,0,0);            // dim coverage layer (single cheap blit)
+    ctx.globalCompositeOperation='lighter';
+    for(let c=0;c<cols;c++) for(let r=0;r<rows;r++){   // only blocks currently glowing are drawn
+      const i=c*rows+r; if(!col.on[i]) continue;
+      const pulse = Math.sin(tt*col.sp[i]+col.ph[i]);
+      if(pulse<=0.55) continue;                         // scattered — "here and there"
+      let b = (pulse-0.55)/0.45 * (0.5+0.5*col.am[i]);
+      if(b<=0.04) continue;
+      ctx.globalAlpha = b>1?1:b;
+      const s=spW*col.sz[i];
+      ctx.drawImage(sprites[HUES[col.hue[i]]], c*cell+cell/2-s/2, r*cell+cell/2-s/2, s, s);
+    }
+    // cursor-reactive pool of light — eased follow for fluidity, small window so it's cheap
+    if(hasPointer){
+      lx += (mx-lx)*0.16; ly += (my-ly)*0.16;
+      const bx=lx*dpr, by=ly*dpr, R=5;
+      const cc0=(bx/cell)|0, cr0=(by/cell)|0;
+      for(let dc=-R;dc<=R;dc++) for(let dr=-R;dr<=R;dr++){
+        const c=cc0+dc, r=cr0+dr; if(c<0||r<0||c>=cols||r>=rows) continue;
+        const i=c*rows+r; if(!col.on[i]) continue;
+        const ex=(c*cell+cell/2-bx)/cell, ey=(r*cell+cell/2-by)/cell;
+        const d=Math.sqrt(ex*ex+ey*ey); if(d>R) continue;
+        let b=1-d/R; b*=b; if(b<=0.04) continue;
+        ctx.globalAlpha=b;
+        const s=spW*col.sz[i];
+        ctx.drawImage(sprites[HUES[col.hue[i]]], c*cell+cell/2-s/2, r*cell+cell/2-s/2, s, s);
+      }
+    }
+    ctx.globalAlpha=1;
+    if(running) requestAnimationFrame(frame);
+  }
+  addEventListener('pointermove', e=>{ if(!hasPointer){ lx=e.clientX; ly=e.clientY; } mx=e.clientX; my=e.clientY; hasPointer=true; }, {passive:true});
+  addEventListener('pointerleave', ()=>{ hasPointer=false; });
+  function start(){ if(running||reduce) return; running=true; requestAnimationFrame(frame); }
+  function stop(){ running=false; }
+
+  build();
+  if(reduce){ frame(0); }           // one static frame, no loop
+  else start();
+  document.addEventListener('visibilitychange', ()=>{ document.hidden ? stop() : start(); });
+  let rz; addEventListener('resize', ()=>{ clearTimeout(rz); rz=setTimeout(()=>{ build(); if(reduce) frame(0); }, 200); });
+})();
+
+/* ---- score demo ---- */
+const DATA = {
+  shop:  {repo:"owner/shopdemo @ main · 3f1a60b", counts:{critical:6,high:14,medium:9,low:4}, entry:12,
+          scores:{before:18, added:20, switch:21, code:40}},
+  api:   {repo:"owner/payments-api @ main · a12c9e4", counts:{critical:1,high:5,medium:7,low:3}, entry:7,
+          scores:{before:52, added:58, switch:63, code:86}},
+  clean: {repo:"owner/tidy-service @ main · 77de0c1", counts:{critical:0,high:1,medium:3,low:4}, entry:4,
+          scores:{before:72, added:76, switch:80, code:93}},
+};
+const C = 2 * Math.PI * 94;
+const $ = (id) => document.getElementById(id);
+let current = "shop";
+const reduceM = matchMedia("(prefers-reduced-motion:reduce)").matches;
+function band(s){ return s < 40 ? ["var(--bad)","At risk","Serious holes an attacker could use today."]
+  : s < 70 ? ["var(--mid)","Needs work","Real gaps remain — several are quick wins."]
+  : ["var(--good)","Solid","A good baseline; a few things left to tighten."]; }
+function countUp(el, to, ms){
+  if(reduceM){ el.textContent = to; return; }
+  const start = performance.now(), from = parseInt(el.textContent)||0;
+  function tick(t){ const p = Math.min(1,(t-start)/ms); el.textContent = Math.round(from+(to-from)*p);
+    if(p<1) requestAnimationFrame(tick); } requestAnimationFrame(tick);
+}
+function showCurrent(){
+  const d = DATA[current];
+  $("afterPanel").classList.add("hidden");
+  $("current").classList.remove("hidden");
+  $("repo").textContent = d.repo + " · " + d.entry + " entry points";
+  const s = d.scores.before, [col,tag,msg] = band(s);
+  $("arc").setAttribute("stroke", col);
+  $("tag").textContent = tag; $("tag").style.background = col;
+  $("verdictText").textContent = msg;
+  const c = d.counts;
+  $("counts").innerHTML =
+    `<span class="pill c"><b>${c.critical}</b> critical</span>`+
+    `<span class="pill h"><b>${c.high}</b> high</span>`+
+    `<span class="pill m"><b>${c.medium}</b> medium</span>`+
+    `<span class="pill l"><b>${c.low}</b> low</span>`;
+  const off = C * (1 - s/100);
+  $("arc").style.transition = reduceM ? "none" : "stroke-dashoffset 1.1s cubic-bezier(.3,.8,.3,1)";
+  $("arc").setAttribute("stroke-dashoffset", C);
+  requestAnimationFrame(()=>{ $("arc").setAttribute("stroke-dashoffset", off); });
+  countUp($("scoreNum"), s, 1000);
+  $("current").scrollIntoView({behavior: reduceM?"auto":"smooth", block:"nearest"});
+}
+function showAfter(){
+  const d = DATA[current], sc = d.scores;
+  $("afterPanel").classList.remove("hidden");
+  $("fromLabel").textContent = "from " + sc.before;
+  $("plus").textContent = "+" + (sc.code - sc.before);
+  countUp($("toNum"), sc.code, 1100);
+  const rows = [
+    ["Now (your code)", sc.before],
+    ["+ added files", sc.added],
+    ["+ switch-on steps", sc.switch],
+    ["+ code fixes", sc.code],
+  ];
+  const l = $("ladder"); l.innerHTML = "";
+  rows.forEach((r,i)=>{
+    const div = document.createElement("div"); div.className="step";
+    div.innerHTML = `<span class="k">${r[0]}</span><div class="track"><div class="fill"></div></div><span class="v">${r[1]}</span>`;
+    l.appendChild(div);
+    const fill = div.querySelector(".fill");
+    setTimeout(()=>{ fill.style.width = r[1] + "%"; }, reduceM?0:120*i+150);
+  });
+  $("noteLine").textContent =
+    `The zip raises the score to ${sc.added} immediately (files added, your code untouched). `+
+    `A few setup lines take it to ${sc.switch}; applying the reviewed patch reaches ${sc.code}.`;
+  $("afterPanel").scrollIntoView({behavior: reduceM?"auto":"smooth", block:"start"});
+}
+document.querySelectorAll(".chip").forEach(ch => ch.addEventListener("click", ()=>{
+  current = ch.dataset.k;
+  document.querySelectorAll(".chip").forEach(c=>c.setAttribute("aria-pressed", c===ch ? "true":"false"));
+  $("url").value = "https://github.com/" + DATA[current].repo.split(" ")[0];
+  showCurrent();
+}));
+$("scan").addEventListener("click", showCurrent);
+$("harden").addEventListener("click", showAfter);
+
+// Any glass control turns opaque-orange when clicked; grouped controls stay single-select.
+document.addEventListener("click", (e)=>{
+  const g = e.target.closest(".glass"); if(!g) return;
+  const grp = g.getAttribute("data-group");
+  if(grp) document.querySelectorAll('.glass[data-group="'+grp+'"]').forEach(x=>x.classList.remove("lit"));
+  g.classList.add("lit");
+});
+</script>
+</body>
+</html>

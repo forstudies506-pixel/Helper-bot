@@ -1,0 +1,18 @@
+# Deploy the REAL working Helper Bot (Rust server: clone -> scan -> harden -> zip) to Render.
+# 1. Push this repo to GitHub (already done).
+# 2. In Render: New + > Blueprint, pick this repo. Render reads this file and the Dockerfile.
+# 3. It builds rust/Dockerfile and gives you a public https URL where the full app works.
+services:
+  - type: web
+    name: helperbot
+    runtime: docker
+    dockerfilePath: rust/Dockerfile
+    dockerContext: rust
+    plan: free
+    healthCheckPath: /healthz
+    autoDeploy: true
+    envVars:
+      - key: HELPERBOT_MAX_REPO_MB
+        value: "150"
+      - key: HELPERBOT_CLONE_TIMEOUT
+        value: "90"

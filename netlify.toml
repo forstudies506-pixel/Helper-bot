@@ -1,0 +1,12 @@
+# Netlify hosts the Helper Bot FRONT END only (self-contained demo, sample data, no backend).
+# The live repo-scanning engine is a Rust server — deploy that with render.yaml (Render) or
+# rust/Dockerfile + rust/deploy/AWS.md. Netlify cannot run the Rust server or clone repos.
+[build]
+  publish = "deploy/netlify"
+  command = ""
+
+[[headers]]
+  for = "/*"
+  [headers.values]
+    X-Content-Type-Options = "nosniff"
+    Referrer-Policy = "no-referrer"
