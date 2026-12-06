@@ -13,13 +13,14 @@
   --bad:#ff5a4d; --mid:#ffc24a; --good:#7fe08f;
 }
 *{box-sizing:border-box}
-html,body{margin:0;background:var(--bg);color:var(--ink);font-family:Inter,system-ui,sans-serif;line-height:1.5}
+html{background:var(--bg)}
+body{margin:0;min-height:100vh;background:transparent;color:var(--ink);font-family:Inter,system-ui,sans-serif;line-height:1.5}
 #bg{position:fixed;inset:0;width:100%;height:100%;z-index:-3;display:block}
 #grain{position:fixed;inset:-50%;width:200%;height:200%;z-index:-2;pointer-events:none;opacity:.06;
   background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
   animation:grain 1s steps(4) infinite}
 #vignette{position:fixed;inset:0;z-index:-1;pointer-events:none;
-  background:radial-gradient(130% 90% at 50% 20%,transparent 40%,rgba(3,4,7,.7) 100%)}
+  background:radial-gradient(95% 48% at 42% 24%,rgba(6,8,12,.62),transparent 72%),radial-gradient(150% 150% at 50% 45%,transparent 62%,rgba(3,4,7,.4) 100%)}
 @keyframes grain{0%{transform:translate(0,0)}25%{transform:translate(-4%,3%)}50%{transform:translate(3%,-5%)}75%{transform:translate(-3%,-2%)}100%{transform:translate(0,0)}}
 
 .wrap{max-width:860px;margin:0 auto;padding:40px 22px 70px;position:relative}
@@ -28,7 +29,7 @@ html,body{margin:0;background:var(--bg);color:var(--ink);font-family:Inter,syste
   background:rgba(10,14,12,.5)}
 h1{font-family:Fraunces,Georgia,serif;font-weight:500;font-size:clamp(28px,4.5vw,42px);margin:0 0 10px;letter-spacing:-.01em;
   text-shadow:0 2px 30px rgba(0,0,0,.6)}
-.sub{color:var(--ink-soft);margin:0 0 26px;max-width:58ch}
+.sub{color:var(--ink-soft);margin:0 0 26px;max-width:58ch;text-shadow:0 1px 14px rgba(0,0,0,.85)}
 .row{display:flex;gap:10px;max-width:620px}
 #url{flex:1;min-width:0;padding:13px 14px;border:1.5px solid var(--line);border-radius:10px;background:rgba(8,11,9,.7);
   font-family:ui-monospace,monospace;font-size:15px;color:var(--ink)}
@@ -145,7 +146,7 @@ button.cta:hover{background:var(--sage)}
   const ctx = cv.getContext('2d', {alpha:false, desynchronized:true});
   const reduce = matchMedia('(prefers-reduced-motion:reduce)').matches;
   const HUES = [320, 182, 50, 128, 0, 210, 280]; // magenta cyan yellow green red blue violet
-  let dpr, W, H, cell, cols, rows, col, sprites, spW, half, running=false;
+  let dpr, W, H, cell, cols, rows, col, sprites, spW, half, base, running=false;
   const rnd = s => (Math.sin(s*127.1)*43758.5453)%1;
 
   function rr(g,x,y,w,h,r){ g.beginPath(); g.moveTo(x+r,y);
@@ -183,18 +184,35 @@ button.cta:hover{background:var(--sage)}
       const hue = HUES[(Math.floor(c/3)+(c%7))%HUES.length];
       const sh = new Int8Array(rows), fl = new Float32Array(rows);
       for(let r=0;r<rows;r++){
-        if(Math.abs(rnd(c*31.7+r*7.3))>0.5){ sh[r]=Math.floor(Math.abs(rnd(c*5.1+r*2.9))*4); fl[r]=Math.abs(rnd(c*2.2+r*9.1))*6.28; }
+        if(Math.abs(rnd(c*31.7+r*7.3))>0.42){ sh[r]=Math.floor(Math.abs(rnd(c*5.1+r*2.9))*4); fl[r]=Math.abs(rnd(c*2.2+r*9.1))*6.28; }
         else sh[r]=-1;
       }
-      col[c]={hue, sh, fl, phase:Math.abs(rnd(c*17.3))*6.28, speed:0.18+Math.abs(rnd(c*3.3))*0.5, amp:0.5+Math.abs(rnd(c*8.8))*0.5};
+      col[c]={hue, sh, fl, phase:Math.abs(rnd(c*17.3))*6.28, speed:0.18+Math.abs(rnd(c*3.3))*0.5, amp:0.7+Math.abs(rnd(c*8.8))*0.3};
     }
     bakeSprites();
+    buildBase();
+  }
+
+  // A dim, always-on glyph layer covering the whole grid, rendered once. One blit per frame
+  // fills the entire background; the bright sweeping bands are drawn on top of it.
+  function buildBase(){
+    base = document.createElement('canvas'); base.width=W; base.height=H;
+    const g = base.getContext('2d'); g.globalCompositeOperation='lighter';
+    for(let c=0;c<cols;c++){
+      const cc=col[c], cx=c*cell+cell/2-half;
+      for(let r=0;r<rows;r++){
+        const shape=cc.sh[r]; if(shape<0) continue;
+        g.globalAlpha = 0.3 + 0.1*Math.abs(Math.sin(cc.fl[r])); // always-on coverage, slightly varied
+        g.drawImage(sprites[cc.hue*10+shape], cx, r*cell+cell/2-half);
+      }
+    }
   }
 
   function frame(t){
     const tt = t/1000, band = rows*0.18+2;
     ctx.globalCompositeOperation='source-over'; ctx.globalAlpha=1;
     ctx.fillStyle='#06080c'; ctx.fillRect(0,0,W,H);
+    ctx.drawImage(base,0,0);            // whole-background dim layer (single cheap blit)
     ctx.globalCompositeOperation='lighter';
     for(let c=0;c<cols;c++){
       const cc=col[c], cx=c*cell+cell/2-half;
