@@ -154,24 +154,20 @@ button.cta:hover{background:var(--sage)}
   function rr(g,x,y,w,h,r){ g.beginPath(); g.moveTo(x+r,y);
     g.arcTo(x+w,y,x+w,y+h,r); g.arcTo(x+w,y+h,x,y+h,r); g.arcTo(x,y+h,x,y,r); g.arcTo(x,y,x+w,y,r); g.closePath(); }
 
-  // Bake one glow sprite per hue + shape, once. Brightness later = globalAlpha on the blit.
+  // Bake one glowing pixel-block sprite per hue, once. Per-cell size scales the blit; brightness = alpha.
   function bakeSprites(){
-    sprites = {}; spW = Math.round(cell*1.7); half = spW/2;
+    sprites = {}; spW = Math.round(cell*2.0); half = spW/2;
     for(const hue of HUES){
-      for(let shape=0; shape<4; shape++){
-        const o = document.createElement('canvas'); o.width = o.height = spW;
-        const g = o.getContext('2d'); const sz = cell;
-        g.translate(half, half);
-        g.shadowBlur = cell*0.22; g.shadowColor = `hsl(${hue},95%,62%)`;
-        g.strokeStyle = g.fillStyle = `hsl(${hue},92%,58%)`;
-        g.lineWidth = Math.max(1.5, dpr*1.2);
-        const r = sz*0.28;
-        if(shape===3){ g.beginPath(); g.arc(0,0,sz*0.34,0,6.2832); g.stroke(); }
-        else if(shape===2){ rr(g,-sz*0.34,-sz*0.34,sz*0.68,sz*0.68,r); g.fill(); }
-        else if(shape===1){ rr(g,-sz*0.34,-sz*0.34,sz*0.68,sz*0.68,r); g.stroke(); }
-        else { g.beginPath(); g.arc(0,0,sz*0.13,0,6.2832); g.fill(); }
-        sprites[hue*10+shape] = o;
-      }
+      const o = document.createElement('canvas'); o.width = o.height = spW;
+      const g = o.getContext('2d');
+      g.translate(half, half);
+      const s = cell*0.8, r = s*0.16;
+      g.shadowBlur = cell*0.6; g.shadowColor = `hsl(${hue},95%,60%)`;
+      g.fillStyle = `hsl(${hue},90%,60%)`;
+      rr(g,-s/2,-s/2,s,s,r); g.fill();        // block + soft glow
+      g.shadowBlur = 0;
+      rr(g,-s/2,-s/2,s,s,r); g.fill();        // brighter solid core over the glow
+      sprites[hue] = o;
     }
   }
 
@@ -179,54 +175,53 @@ button.cta:hover{background:var(--sage)}
     dpr = Math.min(1, devicePixelRatio||1) * 0.5; // low-res + pixelated upscale → chunky pixels
     W = cv.width = Math.floor(innerWidth*dpr);
     H = cv.height = Math.floor(innerHeight*dpr);
-    cell = Math.max(16, Math.round(20*dpr));
+    cell = Math.max(14, Math.round(18*dpr));
     cols = Math.ceil(W/cell)+1; rows = Math.ceil(H/cell)+1;
-    col = new Array(cols);
-    for(let c=0;c<cols;c++){
-      const hue = HUES[(Math.floor(c/3)+(c%7))%HUES.length];
-      const sh = new Int8Array(rows), fl = new Float32Array(rows);
-      for(let r=0;r<rows;r++){
-        if(Math.abs(rnd(c*31.7+r*7.3))>0.42){ sh[r]=Math.floor(Math.abs(rnd(c*5.1+r*2.9))*4); fl[r]=Math.abs(rnd(c*2.2+r*9.1))*6.28; }
-        else sh[r]=-1;
+    const n = cols*rows;
+    col = { on:new Uint8Array(n), hue:new Uint8Array(n), sz:new Float32Array(n),
+            ph:new Float32Array(n), sp:new Float32Array(n), am:new Float32Array(n) };
+    for(let c=0;c<cols;c++) for(let r=0;r<rows;r++){
+      const i=c*rows+r;
+      if(Math.abs(rnd(c*31.7+r*7.3))>0.4){
+        col.on[i]=1;
+        col.hue[i]=(Math.abs(rnd(c*5.1+r*2.9))*HUES.length)|0;
+        col.sz[i]=0.4+Math.abs(rnd(c*7.7+r*3.1))*0.6;   // block size, 0.4..1.0 of a cell
+        col.ph[i]=Math.abs(rnd(c*2.2+r*9.1))*6.28;
+        col.sp[i]=0.35+Math.abs(rnd(c*1.7+r*5.5))*1.2;  // independent twinkle speed
+        const a=Math.abs(rnd(c*4.3+r*2.7)); col.am[i]=a*a; // few strong glowers, many faint
       }
-      col[c]={hue, sh, fl, phase:Math.abs(rnd(c*17.3))*6.28, speed:0.18+Math.abs(rnd(c*3.3))*0.5, amp:0.7+Math.abs(rnd(c*8.8))*0.3};
     }
     bakeSprites();
     buildBase();
   }
 
-  // A dim, always-on glyph layer covering the whole grid, rendered once. One blit per frame
-  // fills the entire background; the bright sweeping bands are drawn on top of it.
+  // Dim always-on layer so the whole grid is faintly covered; rendered once, blitted per frame.
   function buildBase(){
     base = document.createElement('canvas'); base.width=W; base.height=H;
     const g = base.getContext('2d'); g.globalCompositeOperation='lighter';
-    for(let c=0;c<cols;c++){
-      const cc=col[c], cx=c*cell+cell/2-half;
-      for(let r=0;r<rows;r++){
-        const shape=cc.sh[r]; if(shape<0) continue;
-        g.globalAlpha = 0.4 + 0.12*Math.abs(Math.sin(cc.fl[r])); // always-on coverage, slightly varied
-        g.drawImage(sprites[cc.hue*10+shape], cx, r*cell+cell/2-half);
-      }
+    for(let c=0;c<cols;c++) for(let r=0;r<rows;r++){
+      const i=c*rows+r; if(!col.on[i]) continue;
+      const s=spW*col.sz[i];
+      g.globalAlpha = 0.12 + 0.05*col.am[i];
+      g.drawImage(sprites[HUES[col.hue[i]]], c*cell+cell/2-s/2, r*cell+cell/2-s/2, s, s);
     }
   }
 
   function frame(t){
-    const tt = t/1000, band = rows*0.18+2;
+    const tt = t/1000;
     ctx.globalCompositeOperation='source-over'; ctx.globalAlpha=1;
     ctx.fillStyle='#06080c'; ctx.fillRect(0,0,W,H);
-    ctx.drawImage(base,0,0);            // whole-background dim layer (single cheap blit)
+    ctx.drawImage(base,0,0);            // dim coverage layer (single cheap blit)
     ctx.globalCompositeOperation='lighter';
-    for(let c=0;c<cols;c++){
-      const cc=col[c], cx=c*cell+cell/2-half;
-      const head = rows/2 + Math.sin(tt*cc.speed+cc.phase)*(rows/2)*cc.amp; // sweeps down and back up
-      const r0 = Math.max(0,(head-band)|0), r1 = Math.min(rows-1, Math.ceil(head+band));
-      for(let r=r0;r<=r1;r++){            // only the lit band — a small slice of the column
-        const shape=cc.sh[r]; if(shape<0) continue;
-        let b = 1-Math.abs(r-head)/band; if(b<=0.04) continue;
-        b *= 0.6+0.4*Math.sin(tt*2+cc.fl[r]); if(b<=0.05) continue;
-        ctx.globalAlpha = b>1?1:b;
-        ctx.drawImage(sprites[cc.hue*10+shape], cx, r*cell+cell/2-half);
-      }
+    for(let c=0;c<cols;c++) for(let r=0;r<rows;r++){   // only blocks currently glowing are drawn
+      const i=c*rows+r; if(!col.on[i]) continue;
+      const pulse = Math.sin(tt*col.sp[i]+col.ph[i]);
+      if(pulse<=0.55) continue;                         // scattered — "here and there"
+      let b = (pulse-0.55)/0.45 * (0.5+0.5*col.am[i]);
+      if(b<=0.04) continue;
+      ctx.globalAlpha = b>1?1:b;
+      const s=spW*col.sz[i];
+      ctx.drawImage(sprites[HUES[col.hue[i]]], c*cell+cell/2-s/2, r*cell+cell/2-s/2, s, s);
     }
     ctx.globalAlpha=1;
     if(running) requestAnimationFrame(frame);
