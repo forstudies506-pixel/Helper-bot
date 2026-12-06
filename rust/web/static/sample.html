@@ -135,74 +135,90 @@ button.cta:hover{background:var(--sage)}
 </div>
 
 <script>
-/* ---- animated grainy neon-code background ---- */
+/* ---- animated grainy neon-code background ----
+   Optimised: glyphs are baked once into GPU sprites and blitted (no per-frame paths or
+   shadowBlur); each frame touches only the lit band of each column (a small part of the grid);
+   requestAnimationFrame is uncapped so it runs at the display's native rate (120fps on a 120Hz
+   screen); state is held in typed arrays; it pauses when the tab is hidden. */
 (function(){
-  const cv = document.getElementById('bg'), ctx = cv.getContext('2d');
+  const cv = document.getElementById('bg');
+  const ctx = cv.getContext('2d', {alpha:false, desynchronized:true});
   const reduce = matchMedia('(prefers-reduced-motion:reduce)').matches;
   const HUES = [320, 182, 50, 128, 0, 210, 280]; // magenta cyan yellow green red blue violet
-  let dpr, W, H, cell, cols, rows, col = [];
-  function rnd(s){ return (Math.sin(s*127.1)*43758.5453)%1; }
+  let dpr, W, H, cell, cols, rows, col, sprites, spW, half, running=false;
+  const rnd = s => (Math.sin(s*127.1)*43758.5453)%1;
+
+  function rr(g,x,y,w,h,r){ g.beginPath(); g.moveTo(x+r,y);
+    g.arcTo(x+w,y,x+w,y+h,r); g.arcTo(x+w,y+h,x,y+h,r); g.arcTo(x,y+h,x,y,r); g.arcTo(x,y,x+w,y,r); g.closePath(); }
+
+  // Bake one glow sprite per hue + shape, once. Brightness later = globalAlpha on the blit.
+  function bakeSprites(){
+    sprites = {}; spW = Math.round(cell*1.7); half = spW/2;
+    for(const hue of HUES){
+      for(let shape=0; shape<4; shape++){
+        const o = document.createElement('canvas'); o.width = o.height = spW;
+        const g = o.getContext('2d'); const sz = cell;
+        g.translate(half, half);
+        g.shadowBlur = cell*0.5; g.shadowColor = `hsl(${hue},95%,62%)`;
+        g.strokeStyle = g.fillStyle = `hsl(${hue},92%,58%)`;
+        g.lineWidth = Math.max(1.5, dpr*1.2);
+        const r = sz*0.28;
+        if(shape===3){ g.beginPath(); g.arc(0,0,sz*0.34,0,6.2832); g.stroke(); }
+        else if(shape===2){ rr(g,-sz*0.34,-sz*0.34,sz*0.68,sz*0.68,r); g.fill(); }
+        else if(shape===1){ rr(g,-sz*0.34,-sz*0.34,sz*0.68,sz*0.68,r); g.stroke(); }
+        else { g.beginPath(); g.arc(0,0,sz*0.13,0,6.2832); g.fill(); }
+        sprites[hue*10+shape] = o;
+      }
+    }
+  }
+
   function build(){
-    dpr = Math.min(2, devicePixelRatio||1);
+    dpr = Math.min(1.75, devicePixelRatio||1);
     W = cv.width = Math.floor(innerWidth*dpr);
     H = cv.height = Math.floor(innerHeight*dpr);
     cell = Math.max(16, Math.round(20*dpr));
     cols = Math.ceil(W/cell)+1; rows = Math.ceil(H/cell)+1;
-    col = [];
+    col = new Array(cols);
     for(let c=0;c<cols;c++){
-      const hue = HUES[(Math.floor(c/3)+ (c%7))%HUES.length];
-      const pres = [];
+      const hue = HUES[(Math.floor(c/3)+(c%7))%HUES.length];
+      const sh = new Int8Array(rows), fl = new Float32Array(rows);
       for(let r=0;r<rows;r++){
-        const v = Math.abs(rnd(c*31.7+r*7.3));
-        pres.push(v>0.5 ? {s:Math.floor(Math.abs(rnd(c*5.1+r*2.9))*4), f:Math.abs(rnd(c*2.2+r*9.1))} : null);
+        if(Math.abs(rnd(c*31.7+r*7.3))>0.5){ sh[r]=Math.floor(Math.abs(rnd(c*5.1+r*2.9))*4); fl[r]=Math.abs(rnd(c*2.2+r*9.1))*6.28; }
+        else sh[r]=-1;
       }
-      col.push({hue, pres, phase:Math.abs(rnd(c*17.3))*6.28, speed:0.18+Math.abs(rnd(c*3.3))*0.5,
-                amp:0.5+Math.abs(rnd(c*8.8))*0.5});
+      col[c]={hue, sh, fl, phase:Math.abs(rnd(c*17.3))*6.28, speed:0.18+Math.abs(rnd(c*3.3))*0.5, amp:0.5+Math.abs(rnd(c*8.8))*0.5};
     }
+    bakeSprites();
   }
-  function glyph(x,y,sz,shape){
-    const r = sz*0.28;
-    ctx.beginPath();
-    if(shape===3){ ctx.arc(x,y,sz*0.34,0,6.2832); ctx.stroke(); }
-    else if(shape===2){ rr(x-sz*0.34,y-sz*0.34,sz*0.68,sz*0.68,r); ctx.fill(); }
-    else if(shape===1){ rr(x-sz*0.34,y-sz*0.34,sz*0.68,sz*0.68,r); ctx.stroke(); }
-    else { ctx.arc(x,y,sz*0.12,0,6.2832); ctx.fill(); }
-  }
-  function rr(x,y,w,h,r){ ctx.beginPath(); ctx.moveTo(x+r,y);
-    ctx.arcTo(x+w,y,x+w,y+h,r); ctx.arcTo(x+w,y+h,x,y+h,r); ctx.arcTo(x,y+h,x,y,r); ctx.arcTo(x,y,x+w,y,r); ctx.closePath(); }
-  let last=0;
+
   function frame(t){
-    if(reduce){ draw(0); return; }
-    if(t-last>33){ draw(t/1000); last=t; }
-    requestAnimationFrame(frame);
-  }
-  function draw(tt){
-    ctx.globalCompositeOperation='source-over';
+    const tt = t/1000, band = rows*0.18+2;
+    ctx.globalCompositeOperation='source-over'; ctx.globalAlpha=1;
     ctx.fillStyle='#06080c'; ctx.fillRect(0,0,W,H);
     ctx.globalCompositeOperation='lighter';
-    ctx.lineWidth=Math.max(1,dpr);
-    const band = rows*0.18+2;
     for(let c=0;c<cols;c++){
-      const cc=col[c];
+      const cc=col[c], cx=c*cell+cell/2-half;
       const head = rows/2 + Math.sin(tt*cc.speed+cc.phase)*(rows/2)*cc.amp; // sweeps down and back up
-      const cx=c*cell+cell/2;
-      for(let r=0;r<rows;r++){
-        const g=cc.pres[r]; if(!g) continue;
-        let b = 1-Math.abs(r-head)/band; if(b<=0.02) continue;
-        b*=0.55+0.45*Math.sin(tt*2+g.f*6.28);           // flicker
-        if(b<=0.04) continue;
-        const cy=r*cell+cell/2;
-        const l=42+30*b, a=Math.min(0.75,b*0.9);
-        const color=`hsla(${cc.hue},92%,${l}%,${a})`;
-        ctx.strokeStyle=color; ctx.fillStyle=color;
-        if(b>0.6){ ctx.shadowBlur=10*dpr; ctx.shadowColor=`hsla(${cc.hue},95%,60%,${a})`; } else ctx.shadowBlur=0;
-        glyph(cx,cy,cell,g.s);
+      const r0 = Math.max(0,(head-band)|0), r1 = Math.min(rows-1, Math.ceil(head+band));
+      for(let r=r0;r<=r1;r++){            // only the lit band — a small slice of the column
+        const shape=cc.sh[r]; if(shape<0) continue;
+        let b = 1-Math.abs(r-head)/band; if(b<=0.04) continue;
+        b *= 0.6+0.4*Math.sin(tt*2+cc.fl[r]); if(b<=0.05) continue;
+        ctx.globalAlpha = b>1?1:b;
+        ctx.drawImage(sprites[cc.hue*10+shape], cx, r*cell+cell/2-half);
       }
     }
-    ctx.shadowBlur=0;
+    ctx.globalAlpha=1;
+    if(running) requestAnimationFrame(frame);
   }
-  build(); requestAnimationFrame(frame);
-  let rz; addEventListener('resize',()=>{clearTimeout(rz);rz=setTimeout(build,200);});
+  function start(){ if(running||reduce) return; running=true; requestAnimationFrame(frame); }
+  function stop(){ running=false; }
+
+  build();
+  if(reduce){ frame(0); }           // one static frame, no loop
+  else start();
+  document.addEventListener('visibilitychange', ()=>{ document.hidden ? stop() : start(); });
+  let rz; addEventListener('resize', ()=>{ clearTimeout(rz); rz=setTimeout(()=>{ build(); if(reduce) frame(0); }, 200); });
 })();
 
 /* ---- score demo ---- */
