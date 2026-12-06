@@ -1,0 +1,27 @@
+[package]
+name = "helperbot"
+version = "0.2.0"
+edition = "2021"
+description = "Finds security problems in a project and hardens it by adding files only, never changing existing code."
+license = "MIT"
+
+[[bin]]
+name = "helperbot"
+path = "src/main.rs"
+
+[lib]
+name = "helperbot"
+path = "src/lib.rs"
+
+[dependencies]
+fancy-regex = "0.13"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+walkdir = "2"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+tiny_http = "0.12"
+similar = "2"
+
+[profile.release]
+opt-level = 2

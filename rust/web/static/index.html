@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Helper Bot — harden a repo without touching its code</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600&family=Spline+Sans+Mono:wght@400;500&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header class="top">
+  <div class="wrap top-row">
+    <span class="mark">◇ Helper&nbsp;Bot</span>
+    <span class="tag">add-only security hardening</span>
+  </div>
+</header>
+
+<main class="wrap">
+  <section class="hero">
+    <h1>Hand it a repo.<br>Get back a hardened copy<br><em>that changed none of your code.</em></h1>
+    <p class="lede">Paste a public GitHub link. Helper Bot clones it, maps every way in, and writes a hardened
+      copy as a zip — firewalls, headers, CI, <code>.gitignore</code> added as <strong>new files</strong>.
+      Fixes that need a code change are written up for you, never applied.</p>
+
+    <form id="form" class="launch" autocomplete="off">
+      <input id="url" name="url" type="url" inputmode="url" spellcheck="false"
+             placeholder="https://github.com/owner/repo" aria-label="GitHub repository URL">
+      <button id="go" type="submit">Harden it</button>
+    </form>
+    <p id="hint" class="hint">Public repositories only. Nothing you submit is stored after an hour.</p>
+    <p class="samples">Try: <button type="button" class="chip" data-url="https://github.com/OWASP/NodeGoat">OWASP/NodeGoat</button>
+      <button type="button" class="chip" data-url="https://github.com/juice-shop/juice-shop">juice-shop</button></p>
+  </section>
+
+  <section id="run" class="run hidden" aria-live="polite">
+    <div class="run-head">
+      <h2 id="run-repo">—</h2>
+      <span id="run-meta" class="meta"></span>
+    </div>
+    <ol id="stages" class="stages"></ol>
+    <p id="run-error" class="error hidden"></p>
+  </section>
+
+  <section id="result" class="result hidden">
+    <div class="proof">
+      <span class="proof-check">✓</span>
+      <div>
+        <strong id="proof-line">Your code was not changed.</strong>
+        <span id="proof-sub" class="proof-sub"></span>
+      </div>
+      <a id="download" class="download" href="#">Download hardened zip</a>
+    </div>
+
+    <div class="scores" id="scores"></div>
+
+    <div class="cols">
+      <div class="col">
+        <h3>Added as new files <span id="added-n" class="count"></span></h3>
+        <ul id="added" class="added"></ul>
+        <div id="switch" class="switch hidden">
+          <h4>Switch them on</h4>
+          <ol id="switch-steps"></ol>
+        </div>
+      </div>
+      <div class="col">
+        <h3>Change these in your code <span id="code-n" class="count"></span></h3>
+        <p class="col-sub">Not applied. Review the bundled patch, or make these edits yourself.</p>
+        <ul id="code" class="code"></ul>
+        <div id="outside" class="outside"></div>
+      </div>
+    </div>
+
+    <details class="report">
+      <summary>Full report (REPORT.md, included in the zip)</summary>
+      <pre id="report"></pre>
+    </details>
+  </section>
+
+  <section class="how">
+    <h2>How “change nothing” is guaranteed</h2>
+    <div class="how-grid">
+      <div><span class="n">1</span><p>Every file is written with <strong>exclusive-create</strong> — the OS refuses to overwrite an existing file.</p></div>
+      <div><span class="n">2</span><p>Every existing file is <strong>SHA-256 hashed</strong> before and after. If any differ, everything added is removed and the run fails.</p></div>
+      <div><span class="n">3</span><p><strong>No AI writes code.</strong> Added files come from fixed, tested templates, so nothing can be hallucinated.</p></div>
+      <div><span class="n">4</span><p>Code-change fixes become a <strong>report and a reviewable patch</strong>. You apply them; Helper Bot won’t.</p></div>
+    </div>
+  </section>
+</main>
+
+<footer class="foot">
+  <div class="wrap">Helper Bot · a scanner and add-only hardening agent · built in Rust</div>
+</footer>
+
+<script src="/static/app.js"></script>
+</body>
+</html>

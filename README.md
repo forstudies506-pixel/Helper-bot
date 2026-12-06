@@ -1,82 +1,75 @@
-# Siidekick scanner (Python, v0.1)
+# Helper Bot
 
-A standalone Python version of the Siidekick checks, used for prototyping and for live attack simulation. It does not depend on `packages/engine` (the TypeScript engine the web app uses) and nothing else in the repo imports it.
+Helper Bot finds security problems in a codebase and **hardens it by adding files only** — it
+never changes, moves or deletes a single existing file. The whole tool is written in Rust: a
+scanner, a threat map, an add-only hardening agent, and a website that takes a public GitHub repo
+link and hands back a hardened copy as a downloadable zip.
 
-`demo/vulnerable-shop/` is deliberately insecure test material. Every key and password in it, including `.env`, is fake (`AKIAIOSFODNN7EXAMPLE` is AWS's published example key). Never deploy it.
+It is the evolution of an earlier Python prototype; this repository is the Rust rewrite.
 
-Commands: `scan`, `fix`, `guard`, `threats`, `attack`, and `full` (the 3-step test: vulnerabilities, entry and exit points, live virus and malware attack simulation).
-
-Finds security problems in a project, fixes what is safe to fix on a **copy**, and proves with a diff guard that none of the owner's code was removed or rewritten.
-
-Pure Python 3, no packages needed. Uses Semgrep, Gitleaks and `npm audit` automatically when they are installed.
-
-## Run it
-
-```bash
-python3 -m siidekick scan  path/to/project            # list findings
-python3 -m siidekick fix   path/to/project --out out  # scan -> fix copy -> guard -> verify -> re-scan -> out/report.html
-python3 -m siidekick threats path/to/project --out report.md   # entry points + way in / way out / run code
-python3 -m siidekick guard some.patch --findings findings.json   # check any patch, e.g. one written by an AI
-python3 -m unittest discover -s tests -v              # 11 tests, including attacks on the guard
-```
-
-`fix` never touches the original folder. It writes `out/patched/` (fixed copy), `out/siidekick.patch` (exact diff), `out/results.json` and `out/report.html`.
-
-## What counts as a vulnerability
-
-Siidekick uses one definition. A vulnerability is any of:
-
-1. **Way in**: an entry point through which an attacker can get access (missing login checks, injection, weak tokens, no rate limit).
-2. **Way out**: a path through which data or information can leak (secrets in code, error details, missing headers, third-party files).
-3. **Run code**: a route through which malware or a virus can attack the server (command injection, eval, unsafe uploads, unsafe deserialisation, vulnerable libraries, scripts piped into a shell).
-
-`threats` first maps the **attack surface** (every route, API handler, serverless function, PHP page and form, with whether it checks login and takes input), then sorts every finding into these groups. One finding can be in more than one group.
-
-## What it checks
-
-The checks are grounded in the OWASP Top 10 2025 and the ways professional attackers actually get in (exposed services and open ports, misconfiguration, weak/default access, supply-chain and deserialization).
-
-- **Code rules** for JavaScript/TypeScript, Python, PHP and HTML: SQL, command, NoSQL and template injection (SSTI), XSS, path traversal, XXE, eval, weak hashing, CORS, cookie flags, JWT misuse, error leaks, unguarded admin routes, debug mode, unsafe deserialisation, TLS off, default credentials.
-- **Infrastructure / "no firewall"** (Terraform, CloudFormation): security groups open to the whole internet (`0.0.0.0/0`), especially on admin/database ports (SSH, RDP, MySQL, Postgres, Redis, Mongo…); databases reachable from the internet; all-ports-open rules; public storage buckets; wildcard IAM; storage left unencrypted.
-- **Containers** (Dockerfile, docker-compose, Kubernetes): runs as root, unpinned/`:latest` base image, secrets baked into the image, privileged containers, the Docker socket mounted in, host network, `hostPath`.
-- **CI/CD supply chain** (GitHub Actions): `pull_request_target` "pwn requests", actions pinned to a tag instead of a commit SHA, pipelines that pipe a downloaded script into a shell, over-broad workflow tokens.
-- **Exposure**: private keys, backups, database dumps and credential files committed to the repo.
-- **Secrets**: AWS, GitHub, Stripe, Google and Slack keys, private keys, hardcoded passwords and tokens, and `.env` files that git would commit. Secrets are masked in every output.
-- **Project checks**: missing security headers, login without rate limit, `.env` not ignored, no README, CI or tests.
-- **Dependencies**: a small offline list of known-vulnerable versions (lodash, minimist, jsonwebtoken, express, axios, marked, moment, node-serialize, flask, requests, pyyaml). Run `npm audit`, `pip-audit` or OSV-Scanner online for full coverage.
-
-## What it fixes automatically (Express apps)
-
-Parameterised SQL, `innerHTML` to `textContent`, escaping reflected input, safe file names, admin role guard, CORS allow-list, cookie flags, secrets moved to environment variables (plus `.env.example`), hidden stack traces, helmet and login rate limiting via one new file `siidekick.security.js`, and `.env` added to `.gitignore`.
-
-Anything that needs a decision (password re-hashing, key rotation, library upgrades, Python and PHP fixes) is reported with a plain-language explanation and fix.
-
-## Hardening agent (adds, never changes)
+## The website (GitHub link in, zip out)
 
 ```
-python3 -m siidekick harden <project>            # works on a copy in siidekick-harden-out/
-python3 -m siidekick harden <project> --in-place # adds the new files to the project itself
-python3 -m siidekick harden --undo <project>     # removes what it added (only files you haven't edited)
+cd rust
+cargo run --release -- serve --addr 127.0.0.1:8080
 ```
 
-It fixes what can be fixed by adding new files, and never edits, moves or deletes an existing file:
+Open `http://127.0.0.1:8080`, paste a public GitHub repository link, and Helper Bot will:
 
-- **Added as new files:** Express security middleware (helmet + login rate limit), a Flask security helper,
-  a ufw host-firewall script, a fail2ban jail, nginx hardening snippets (headers, rate limits, blocks `.env`/`.git`/backups),
-  a Terraform network-ACL example that blocks exposed admin/database ports, `.dockerignore`, a dependency-audit
-  CI workflow, `SECURITY.md`, and `.gitignore` / `.env.example` when missing.
-- **Code changes are only written up:** `siidekick-hardening/REPORT.md` says where each problem is, why it matters
-  and how to fix it, and `suggested-changes.patch` holds the exact line edits. Neither is applied; you review and
-  run `git apply` yourself.
+1. **clone** it (shallow, HTTPS only, with size and time limits),
+2. **map** every entry point and vulnerability,
+3. **harden** it — adding firewalls, security headers, a dependency-audit workflow, `.gitignore`
+   and more as *new files*,
+4. **verify** that not one existing file changed (SHA-256 before and after), and
+5. **package** a zip with the hardened tree, a `REPORT.md`, and a reviewable `suggested-changes.patch`.
 
-The rule is enforced in code, not promised: every write uses exclusive-create (the OS refuses to overwrite),
-every existing file is SHA-256 hashed before and after, and if any changed, everything the run added is removed.
-It is rule-based (fixed templates, no language model writing code), so it can't invent a change.
+The page shows the security score, the files added, the code changes to make yourself, and a
+download button. See `rust/deploy/AWS.md` to run it on AWS App Runner or Fargate (a `Dockerfile`
+is included; the binary serves the whole site, so there is nothing else to host).
 
-## The diff guard
+## The command line
 
-A plain script, not an AI. A patch is rejected if it deletes a file, removes or rewrites any line that no approved finding points at, replaces an approved line with unrelated code, adds eval, shell calls, outside URLs or credentials, or is too large. Then every changed file is syntax-checked; if one fails, all changes are rolled back.
+```
+cargo run --release -- scan    <project> [--json]     # list findings
+cargo run --release -- threats <project> [--out FILE]  # entry points + way-in / way-out / run-code
+cargo run --release -- harden  <project> [--out DIR] [--in-place]
+cargo run --release -- harden  --undo <project>        # remove what a run added (if unchanged)
+```
 
-## Limits
+## What the hardening agent adds (new files only)
 
-Regex rules are fast and explainable but miss flaws that span several lines or files, and cannot judge business logic. Semgrep or CodeQL should be added for deeper data-flow analysis. Only scan code you own or have permission to test.
+- **Express apps:** security headers (helmet) plus a login rate limit, wired through one added file.
+- **Flask apps:** the same, as an importable helper.
+- **Server firewall:** a `ufw` script (everything blocked except SSH from your IP and 80/443) and a
+  `fail2ban` jail.
+- **nginx:** headers, rate-limit zones, and rules that block requests for `.env`, `.git` and backups.
+- **Terraform:** a network-ACL example that blocks the exposed admin/database ports it found.
+- **Other:** `.dockerignore`, a dependency-audit GitHub Actions workflow, `SECURITY.md`,
+  and `.gitignore` / `.env.example` when missing.
+
+Fixes that need a change to existing code (SQL injection, hard-coded keys, …) are **not applied**.
+They go into `REPORT.md` — where, why, how, with a suggested line — and the exact edits are bundled
+in a patch you review and `git apply` yourself.
+
+## How “change nothing” is guaranteed
+
+The rule is enforced by the program, not promised by it:
+
+1. Every file is written with **exclusive-create** — the OS refuses to overwrite an existing file.
+2. Every existing file is **SHA-256 hashed before and after**. If any differ, everything the run
+   added is removed and the run fails.
+3. **No language model writes code.** Every added file comes from a fixed, tested template, so
+   nothing can be hallucinated.
+4. A **diff guard** independently checks any suggested patch: it may only edit lines a finding
+   points at (keeping ≥70% of the original line's code), never deletes unrelated code, and rejects
+   dangerous additions (eval, shell calls, secrets, outbound URLs).
+
+## Build and test
+
+```
+cd rust
+cargo build --release
+cargo test          # scanner parity, the add-only guarantee, rollback, undo, the diff guard
+```
+
+Demo projects to try it on live under `demo/` (`vulnerable-shop`, `vulnerable-infra`).

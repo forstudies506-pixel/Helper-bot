@@ -1,0 +1,477 @@
+//! Scanner: runs the built-in rules over every text file in a project.
+use crate::model::*;
+use crate::rules::*;
+use crate::util::*;
+use crate::infra;
+use fancy_regex::Regex;
+use serde::Serialize;
+use std::collections::HashMap;
+use std::path::Path;
+use walkdir::WalkDir;
+
+pub const SKIP_DIRS: &[&str] = &[
+    ".git", "node_modules", "venv", ".venv", "__pycache__", "dist", "build", ".next", "vendor",
+    "helperbot-out", "coverage",
+];
+pub const SKIP_FILES: &[&str] = &["package-lock.json", "yarn.lock", "pnpm-lock.yaml", "poetry.lock"];
+pub const TEXT_EXT: &[&str] = &[
+    ".md", ".sh", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".py", ".php", ".html", ".htm", ".json",
+    ".yml", ".yaml", ".env", ".txt", ".cfg", ".ini", ".toml", ".conf", ".rb", ".go", ".java", ".tf", ".hcl",
+];
+pub const MAX_BYTES: u64 = 1_000_000;
+
+pub fn is_dockerfile(name: &str) -> bool {
+    let low = name.to_lowercase();
+    low == "dockerfile" || low.starts_with("dockerfile.") || low.ends_with(".dockerfile")
+}
+
+pub fn is_env_file(name: &str) -> bool {
+    name == ".env"
+        || (name.starts_with(".env.")
+            && name != ".env.example"
+            && name != ".env.sample"
+            && name != ".env.template")
+}
+
+pub fn iter_files(root: &str) -> Vec<String> {
+    let root_path = Path::new(root);
+    let mut files = Vec::new();
+    let walker = WalkDir::new(root).into_iter().filter_entry(|e| {
+        if e.depth() > 0 && e.file_type().is_dir() {
+            let n = e.file_name().to_string_lossy();
+            return !SKIP_DIRS.contains(&n.as_ref());
+        }
+        true
+    });
+    for entry in walker.flatten() {
+        if !entry.file_type().is_file() || entry.path_is_symlink() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        if SKIP_FILES.contains(&name.as_str()) || name.ends_with(".min.js") {
+            continue;
+        }
+        let ext = extension(&name);
+        if !TEXT_EXT.contains(&ext.as_str()) && !is_env_file(&name) && name != ".gitignore" && !is_dockerfile(&name) {
+            continue;
+        }
+        if entry.metadata().map(|m| m.len() > MAX_BYTES).unwrap_or(true) {
+            continue;
+        }
+        if let Ok(rel) = entry.path().strip_prefix(root_path) {
+            files.push(rel.to_string_lossy().replace('\\', "/"));
+        }
+    }
+    files.sort();
+    files
+}
+
+pub fn read_text(root: &str, rel: &str) -> String {
+    match std::fs::read(Path::new(root).join(rel)) {
+        Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+        Err(_) => String::new(),
+    }
+}
+
+pub fn gitignored_env(root: &str) -> bool {
+    let path = Path::new(root).join(".gitignore");
+    let text = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(_) => return false,
+    };
+    for raw in text.lines() {
+        let p = raw.trim();
+        if p.is_empty() || p.starts_with('#') || p.starts_with('!') {
+            continue;
+        }
+        let p = p.trim_start_matches('/');
+        if glob_match(p, ".env") {
+            return true;
+        }
+    }
+    false
+}
+
+struct Compiled {
+    code: Vec<(CodeRule, Regex, Option<Regex>)>,
+    secret: Vec<(SecretRule, Regex)>,
+    placeholder: Regex,
+    rule_count: usize,
+}
+
+fn compiled() -> Compiled {
+    let code: Vec<_> = code_rules()
+        .into_iter()
+        .map(|r| {
+            let rx = compile(r.id, r.pattern);
+            let un = r.unless.map(|u| compile(r.id, u));
+            (r, rx, un)
+        })
+        .collect();
+    let secret: Vec<_> = secret_rules()
+        .into_iter()
+        .map(|r| {
+            let rx = compile(r.id, r.pattern);
+            (r, rx)
+        })
+        .collect();
+    let rule_count = code.len() + secret.len() + infra::INFRA_RULE_COUNT;
+    Compiled { code, secret, placeholder: compile("PLACEHOLDER", PLACEHOLDER), rule_count }
+}
+
+fn is_comment(stripped: &str) -> bool {
+    stripped.starts_with("//")
+        || stripped.starts_with('#')
+        || stripped.starts_with('*')
+        || stripped.starts_with("/*")
+        || stripped.starts_with("<!--")
+}
+
+fn span(rx: &Regex, line: &str, group: usize) -> Option<(usize, usize)> {
+    let caps = rx.captures(line).ok()??;
+    let m = caps.get(group)?;
+    Some((m.start(), m.end()))
+}
+
+fn scan_file(rel: &str, text: &str, env_ignored: bool, c: &Compiled) -> Vec<Finding> {
+    let mut out = Vec::new();
+    let ext = extension(rel);
+    let name = basename(rel);
+    let env_file = is_env_file(name);
+    for (i, line) in text.lines().enumerate() {
+        let lineno = i + 1;
+        if line.contains("helperbot-ignore") {
+            continue;
+        }
+        let stripped = line.trim();
+        if !is_comment(stripped) {
+            for (rule, rx, un) in &c.code {
+                if !rule.exts.contains(&ext.as_str()) {
+                    continue;
+                }
+                if rx.is_match(line).unwrap_or(false) {
+                    if let Some(u) = un {
+                        if u.is_match(line).unwrap_or(false) {
+                            continue;
+                        }
+                    }
+                    let snip = match rule.mask_group {
+                        Some(g) => span(rx, line, g).map(|(s, e)| mask(line, s, e).trim().to_string()),
+                        None => None,
+                    };
+                    let snippet = snip.unwrap_or_else(|| stripped.to_string());
+                    out.push(finding(rule.id, rule.severity, rule.cwe, rule.owasp, rule.title, rule.explain,
+                        rule.fix, rel, lineno, &snippet, rule.fixer, rule.mode, "builtin"));
+                }
+            }
+        }
+        if env_file {
+            continue;
+        }
+        for (rule, rx) in &c.secret {
+            let caps = match rx.captures(line) {
+                Ok(Some(caps)) => caps,
+                _ => continue,
+            };
+            if rule.id == "SEC-GENERIC" {
+                if let Some(v) = caps.get(5) {
+                    if c.placeholder.is_match(v.as_str()).unwrap_or(false) {
+                        continue;
+                    }
+                }
+            }
+            let snippet = match rule.mask_group {
+                Some(g) => caps
+                    .get(g)
+                    .map(|m| mask(line, m.start(), m.end()).trim().to_string())
+                    .unwrap_or_else(|| truncate(stripped, 40) + " ..."),
+                None => truncate(stripped, 40) + " ...",
+            };
+            let is_js = [".js", ".ts", ".mjs", ".cjs"].contains(&ext.as_str());
+            let fixer = if rule.id != "SEC-PRIVKEY" && is_js { Some("secret_env") } else { None };
+            let mode = if fixer.is_some() { "edit" } else { "report" };
+            out.push(finding(rule.id, rule.severity, SECRET_CWE, SECRET_OWASP, rule.title, SECRET_EXPLAIN,
+                SECRET_FIX, rel, lineno, &snippet, fixer, mode, "builtin"));
+        }
+    }
+    if env_file && !env_ignored {
+        let env_rx = rx(r#"\s*([A-Z0-9_]*(KEY|SECRET|PASSWORD|PASS|TOKEN)[A-Z0-9_]*)\s*=\s*(\S{4,})"#);
+        for (i, line) in text.lines().enumerate() {
+            if let Ok(Some(caps)) = env_rx.captures(line) {
+                // anchored at start like Python re.match
+                if caps.get(0).map(|m| m.start()).unwrap_or(1) != 0 {
+                    continue;
+                }
+                let n = caps.get(1).map(|m| m.as_str()).unwrap_or("");
+                let title = format!("Secret {n} in a .env file that git will commit");
+                let snippet = caps
+                    .get(3)
+                    .map(|m| mask(line, m.start(), m.end()).trim().to_string())
+                    .unwrap_or_default();
+                out.push(finding("SEC-ENV-COMMITTED", "high", "CWE-538", "A05 Security Misconfiguration",
+                    &title,
+                    ".env is not listed in .gitignore, so this secret will be pushed to GitHub with the code.",
+                    "Add .env to .gitignore, and rotate the secret if it was ever pushed.",
+                    rel, i + 1, &snippet, None, "auto", "builtin"));
+            }
+        }
+    }
+    out
+}
+
+fn project_checks(_root: &str, files: &[String], texts: &HashMap<String, String>, env_ignored: bool) -> Vec<Finding> {
+    let mut out = Vec::new();
+    let js: Vec<&String> = files
+        .iter()
+        .filter(|f| [".js", ".mjs", ".cjs", ".ts"].iter().any(|e| f.ends_with(e)))
+        .collect();
+    let alltext: String = js.iter().map(|f| texts.get(*f).cloned().unwrap_or_default()).collect::<Vec<_>>().join("\n");
+
+    let express = rx(r#"=\s*express\(\s*\)"#);
+    let mut app_file = None;
+    let mut app_line = 0usize;
+    'outer: for f in &js {
+        for (i, line) in texts[*f].lines().enumerate() {
+            if express.is_match(line).unwrap_or(false) {
+                app_file = Some((*f).clone());
+                app_line = i + 1;
+                break 'outer;
+            }
+        }
+    }
+
+    let pf = |rid: &str, sev: &str, title: &str, explain: &str, fix: &str, file: &str, line: usize, cwe: &str, owasp: &str, fixer: Option<&str>, mode: &str| {
+        let f = if file.is_empty() { "(project)" } else { file };
+        finding(rid, sev, cwe, owasp, title, explain, fix, f, line, "", fixer, mode, "builtin")
+    };
+
+    if let Some(ref af) = app_file {
+        if !is_match(r#"\bhelmet\b"#, &alltext) {
+            out.push(pf("PRJ-NO-HEADERS", "high", "Security headers are missing",
+                "Without headers such as Content-Security-Policy and HSTS, browsers give fewer protections against XSS, clickjacking and sniffing.",
+                "Add helmet as middleware.", af, app_line, "CWE-693", "A05 Security Misconfiguration", Some("security_middleware"), "auto"));
+        }
+        let login_rx = rx(r#"\.(post|get)\(\s*['"`][^'"`]*(login|signin|auth|register|signup|reset)"#);
+        let mut login: Option<(String, usize)> = None;
+        'l: for f in &js {
+            for (i, line) in texts[*f].lines().enumerate() {
+                if login_rx.is_match(line).unwrap_or(false) {
+                    login = Some(((*f).clone(), i + 1));
+                    break 'l;
+                }
+            }
+        }
+        if let Some((lf, ll)) = login {
+            if !is_match(r#"rateLimit|rate-limit|express-slow-down"#, &alltext) {
+                out.push(pf("PRJ-NO-RATELIMIT", "high", "Login has no rate limit",
+                    "An attacker can try thousands of passwords per minute against this login.",
+                    "Limit login, signup and reset attempts per IP.", &lf, ll, "CWE-307",
+                    "A07 Identification and Authentication Failures", Some("security_middleware"), "auto"));
+            }
+        }
+    }
+
+    let has_env = files.iter().any(|f| is_env_file(basename(f)));
+    if has_env && !env_ignored {
+        out.push(pf("PRJ-ENV-NOT-IGNORED", "high", ".env is not in .gitignore",
+            "Your secrets file will be uploaded to GitHub on the next push.",
+            "Add .env to .gitignore.", ".gitignore", 0, "CWE-538", "A05 Security Misconfiguration", Some("gitignore_env"), "auto"));
+    }
+    let lower: Vec<String> = files.iter().map(|f| f.to_lowercase()).collect();
+    if !lower.iter().any(|f| f.starts_with("readme")) {
+        out.push(pf("PRJ-NO-README", "low", "No README",
+            "Nobody, including future you, knows how to set up or deploy this.",
+            "Add a README covering setup, environment variables and deployment.", "", 0, "", "", None, "report"));
+    }
+    if !lower.iter().any(|f| f.starts_with(".github/workflows/")) {
+        out.push(pf("PRJ-NO-CI", "low", "No CI pipeline",
+            "Nothing checks the code automatically on each push.",
+            "Add a GitHub Actions workflow that runs tests and this scanner.", "", 0, "", "", None, "report"));
+    }
+    let test_rx = rx(r#"(^|/)(tests?|__tests__|spec)/|\.(test|spec)\."#);
+    if !lower.iter().any(|f| test_rx.is_match(f).unwrap_or(false)) {
+        out.push(pf("PRJ-NO-TESTS", "low", "No automated tests",
+            "Fixes can break things without anyone noticing.",
+            "Add tests for login, validation and role checks.", "", 0, "", "", None, "report"));
+    }
+    out
+}
+
+pub fn vtuple(v: &str) -> Option<(u32, u32, u32)> {
+    let caps = rx(r#"(\d+)(?:\.(\d+))?(?:\.(\d+))?"#).captures(v).ok()??;
+    let g = |i: usize| caps.get(i).and_then(|m| m.as_str().parse::<u32>().ok()).unwrap_or(0);
+    Some((g(1), g(2), g(3)))
+}
+
+fn dep_checks(root: &str, files: &[String]) -> Vec<Finding> {
+    let mut out = Vec::new();
+    let check = |eco: &str, name: &str, ver: &str, file: &str, line: usize, out: &mut Vec<Finding>| {
+        let v = match vtuple(ver) {
+            Some(v) => v,
+            None => return,
+        };
+        let advs = if eco == "npm" { advisories_npm() } else { advisories_pypi() };
+        for adv in advs {
+            if adv.name != name.to_lowercase() {
+                continue;
+            }
+            if let (Some(sf), Some(sb)) = (adv.safe_from, adv.safe_below) {
+                if vtuple(sf) <= Some(v) && Some(v) < vtuple(sb) {
+                    continue;
+                }
+            }
+            let hit = match adv.fixed {
+                None => true,
+                Some(fx) => Some(v) < vtuple(fx),
+            };
+            if hit {
+                let fixtxt = match adv.fixed {
+                    None => format!("Remove {name}; no fixed version exists."),
+                    Some(fx) => format!("Upgrade {name} to {fx} or later, then run your tests."),
+                };
+                let title = format!("{name} {ver} has a known vulnerability ({})", adv.cve);
+                let explain = format!("This version is affected by {}.", adv.summary);
+                let snip = format!("\"{name}\": \"{ver}\"");
+                out.push(finding("DEP-VULN", adv.severity, "CWE-1395", "A06 Vulnerable and Outdated Components",
+                    &title, &explain, &fixtxt, file, line, &snip, None, "report", "builtin"));
+            }
+        }
+    };
+
+    for rel in files {
+        let base = basename(rel);
+        if base == "package.json" {
+            let text = read_text(root, rel);
+            let pkg: serde_json::Value = match serde_json::from_str(&text) {
+                Ok(v) => v,
+                Err(_) => continue,
+            };
+            let lock_path = Path::new(root).join(dirname(rel)).join("package-lock.json");
+            let lock: serde_json::Value = std::fs::read_to_string(&lock_path)
+                .ok()
+                .and_then(|t| serde_json::from_str(&t).ok())
+                .unwrap_or(serde_json::Value::Null);
+            for section in ["dependencies", "devDependencies"] {
+                if let Some(obj) = pkg.get(section).and_then(|v| v.as_object()) {
+                    for (name, spec) in obj {
+                        let locked = lock
+                            .get("packages")
+                            .and_then(|p| p.get(format!("node_modules/{name}")))
+                            .and_then(|p| p.get("version"))
+                            .and_then(|v| v.as_str());
+                        let ver = locked.map(|s| s.to_string()).unwrap_or_else(|| spec.as_str().unwrap_or("").to_string());
+                        let needle = format!("\"{name}\"");
+                        let line = text.lines().position(|l| l.contains(&needle)).map(|i| i + 1).unwrap_or(0);
+                        check("npm", name, &ver, rel, line, &mut out);
+                    }
+                }
+            }
+        } else if base == "requirements.txt" {
+            let req_rx = rx(r#"\s*([A-Za-z0-9_.-]+)\s*(==|>=|~=)\s*([\d.]+)"#);
+            for (i, line) in read_text(root, rel).lines().enumerate() {
+                if let Ok(Some(caps)) = req_rx.captures(line) {
+                    if caps.get(0).map(|m| m.start()).unwrap_or(1) != 0 {
+                        continue;
+                    }
+                    let name = caps.get(1).map(|m| m.as_str()).unwrap_or("");
+                    let ver = caps.get(3).map(|m| m.as_str()).unwrap_or("");
+                    check("pypi", name, ver, rel, i + 1, &mut out);
+                }
+            }
+        }
+    }
+    out
+}
+
+pub fn dedupe(findings: Vec<Finding>) -> Vec<Finding> {
+    let mut sorted = findings;
+    sorted.sort_by_key(|f| severity_rank(&f.severity));
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for f in sorted {
+        let key = if f.line > 0 {
+            let third = if f.cwe.is_empty() { f.rule.clone() } else { f.cwe.clone() };
+            format!("L|{}|{}|{}", f.file, f.line, third)
+        } else {
+            format!("R|{}|{}|{}", f.rule, f.file, f.title)
+        };
+        if seen.insert(key) {
+            out.push(f);
+        }
+    }
+    out
+}
+
+pub fn sort_findings(findings: &mut [Finding]) {
+    findings.sort_by(|a, b| {
+        severity_rank(&a.severity)
+            .cmp(&severity_rank(&b.severity))
+            .then_with(|| a.file.cmp(&b.file))
+            .then_with(|| a.line.cmp(&b.line))
+    });
+}
+
+#[derive(Serialize, Clone, Default)]
+pub struct Counts {
+    pub critical: usize,
+    pub high: usize,
+    pub medium: usize,
+    pub low: usize,
+}
+
+impl Counts {
+    pub fn of(findings: &[Finding]) -> Counts {
+        let mut c = Counts::default();
+        for f in findings {
+            match f.severity.as_str() {
+                "critical" => c.critical += 1,
+                "high" => c.high += 1,
+                "medium" => c.medium += 1,
+                _ => c.low += 1,
+            }
+        }
+        c
+    }
+}
+
+pub struct ScanResult {
+    pub root: String,
+    pub files_scanned: usize,
+    pub tools_used: Vec<String>,
+    pub tools_skipped: Vec<String>,
+    pub rules: usize,
+    pub score: i64,
+    pub counts: Counts,
+    pub findings: Vec<Finding>,
+}
+
+pub fn scan(root: &str) -> ScanResult {
+    let root = std::fs::canonicalize(root)
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| root.to_string());
+    let files = iter_files(&root);
+    let texts: HashMap<String, String> = files.iter().map(|f| (f.clone(), read_text(&root, f))).collect();
+    let env_ignored = gitignored_env(&root);
+    let c = compiled();
+    let mut findings = Vec::new();
+    for f in &files {
+        findings.extend(scan_file(f, &texts[f], env_ignored, &c));
+    }
+    findings.extend(project_checks(&root, &files, &texts, env_ignored));
+    findings.extend(dep_checks(&root, &files));
+    findings.extend(infra::infra_checks(&root, &files, &texts));
+    let mut findings = dedupe(findings);
+    sort_findings(&mut findings);
+    let counts = Counts::of(&findings);
+    let score = score(&findings);
+    ScanResult {
+        root,
+        files_scanned: files.len(),
+        tools_used: vec!["helperbot built-in rules".to_string()],
+        tools_skipped: vec![],
+        rules: c.rule_count,
+        score,
+        counts,
+        findings,
+    }
+}
