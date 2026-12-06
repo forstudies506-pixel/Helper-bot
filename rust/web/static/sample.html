@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Helper Bot — security score (sample)</title>
+<style>
+/* SAMPLE / placeholder styling — the real style & inspiration will replace this. */
+:root{
+  --ivory:#E5E8CE; --sage:#789575; --sage-deep:#4e6650; --ink:#20291f; --ink-soft:#55614f;
+  --paper:#f6f7ec; --line:#cdd3ad; --card:#fffffb;
+  --bad:#b4472e; --mid:#c67a1e; --good:#4e6650;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font-family:Inter,system-ui,sans-serif;line-height:1.5}
+.wrap{max-width:860px;margin:0 auto;padding:40px 22px 70px}
+.badge{display:inline-block;font-size:12px;letter-spacing:.04em;text-transform:uppercase;
+  color:var(--sage-deep);border:1px solid var(--line);border-radius:999px;padding:3px 10px;margin-bottom:14px}
+h1{font-family:Fraunces,Georgia,serif;font-weight:500;font-size:clamp(28px,4.5vw,42px);margin:0 0 10px;letter-spacing:-.01em}
+.sub{color:var(--ink-soft);margin:0 0 26px;max-width:58ch}
+.row{display:flex;gap:10px;max-width:620px}
+#url{flex:1;min-width:0;padding:13px 14px;border:1.5px solid var(--line);border-radius:10px;background:var(--card);
+  font-family:ui-monospace,monospace;font-size:15px;color:var(--ink)}
+#url:focus{outline:none;border-color:var(--sage);box-shadow:0 0 0 4px rgba(120,149,117,.18)}
+button.cta{padding:0 20px;border:none;border-radius:10px;background:var(--sage-deep);color:#f4f6e6;font-size:15px;
+  font-weight:600;cursor:pointer}
+button.cta:hover{background:#3f5541}
+button.cta:disabled{opacity:.5;cursor:default}
+.samples{margin:14px 0 0;font-size:13px;color:var(--ink-soft)}
+.chip{border:1px solid var(--line);background:var(--card);border-radius:999px;padding:4px 11px;margin-left:6px;
+  font-family:ui-monospace,monospace;font-size:12px;color:var(--sage-deep);cursor:pointer}
+.chip:hover{background:var(--ivory)}
+.chip[aria-pressed="true"]{background:var(--sage-deep);color:#f4f6e6;border-color:var(--sage-deep)}
+
+.panel{margin-top:30px;border:1px solid var(--line);border-radius:18px;background:var(--card);padding:26px}
+.panel.hidden{display:none}
+.repo{font-family:ui-monospace,monospace;font-size:13px;color:var(--ink-soft);margin-bottom:18px}
+
+.gaugewrap{display:flex;gap:30px;align-items:center;flex-wrap:wrap}
+.gauge{position:relative;width:220px;height:220px;flex:none}
+.gauge svg{transform:rotate(-90deg)}
+.gauge .num{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center}
+.gauge .num b{font-family:Fraunces,Georgia,serif;font-weight:600;font-size:60px;line-height:1}
+.gauge .num small{font-size:13px;color:var(--ink-soft);margin-top:2px}
+.verdict{flex:1;min-width:240px}
+.verdict .tag{display:inline-block;font-weight:600;font-size:14px;padding:4px 12px;border-radius:999px;margin-bottom:10px}
+.verdict p{margin:0 0 14px;color:var(--ink-soft)}
+.counts{display:flex;gap:8px;flex-wrap:wrap}
+.pill{font-size:12px;border-radius:8px;padding:5px 9px;border:1px solid var(--line);background:var(--paper)}
+.pill b{font-variant-numeric:tabular-nums}
+.pill.c{color:var(--bad)} .pill.h{color:#a9651a} .pill.m{color:#6f7d33} .pill.l{color:var(--ink-soft)}
+
+.actionbar{margin-top:24px;display:flex;justify-content:center}
+
+.after .delta{display:flex;align-items:baseline;gap:14px;justify-content:center;margin-bottom:6px}
+.after .delta .to{font-family:Fraunces,Georgia,serif;font-size:56px;font-weight:600;line-height:1}
+.after .delta .plus{font-size:22px;font-weight:600;color:var(--good);background:rgba(78,102,80,.12);padding:4px 12px;border-radius:999px}
+.after .cap{text-align:center;color:var(--ink-soft);margin:0 0 22px}
+
+.ladder{display:grid;grid-template-columns:1fr;gap:10px;max-width:560px;margin:0 auto}
+.step{display:grid;grid-template-columns:150px 1fr 48px;align-items:center;gap:12px;font-size:14px}
+.step .k{color:var(--ink-soft)}
+.track{height:12px;border-radius:999px;background:var(--ivory);overflow:hidden}
+.fill{height:100%;width:0;border-radius:999px;background:linear-gradient(90deg,var(--sage),var(--sage-deep));transition:width 1s cubic-bezier(.3,.8,.3,1)}
+.step .v{text-align:right;font-variant-numeric:tabular-nums;font-weight:600}
+.note{margin-top:22px;font-size:13px;color:var(--ink-soft);text-align:center}
+.foot{margin-top:28px;font-size:12px;color:var(--ink-soft);text-align:center}
+@media (prefers-reduced-motion:reduce){.fill{transition:none}}
+@media(max-width:560px){.row{flex-direction:column}.step{grid-template-columns:110px 1fr 40px}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <span class="badge">Sample · placeholder style</span>
+  <h1>How secure is this repo — and how much safer after hardening?</h1>
+  <p class="sub">Paste a public GitHub repo. Helper Bot rates its security out of 100 now, then shows exactly how far the score climbs once it hardens the code.</p>
+
+  <div class="row">
+    <input id="url" type="url" spellcheck="false" placeholder="https://github.com/owner/repo" value="https://github.com/owner/shopdemo">
+    <button class="cta" id="scan">Rate security</button>
+  </div>
+  <p class="samples">Sample repos:
+    <button class="chip" data-k="shop" aria-pressed="true">shopdemo (risky)</button>
+    <button class="chip" data-k="api">payments-api (medium)</button>
+    <button class="chip" data-k="clean">tidy-service (good)</button>
+  </p>
+
+  <!-- CURRENT SCORE -->
+  <section class="panel hidden" id="current">
+    <div class="repo" id="repo">—</div>
+    <div class="gaugewrap">
+      <div class="gauge">
+        <svg width="220" height="220" viewBox="0 0 220 220">
+          <circle cx="110" cy="110" r="94" fill="none" stroke="var(--ivory)" stroke-width="18"/>
+          <circle id="arc" cx="110" cy="110" r="94" fill="none" stroke="var(--bad)" stroke-width="18"
+                  stroke-linecap="round" stroke-dasharray="590.6" stroke-dashoffset="590.6"/>
+        </svg>
+        <div class="num"><b id="scoreNum">0</b><small>out of 100</small></div>
+      </div>
+      <div class="verdict">
+        <span class="tag" id="tag">—</span>
+        <p id="verdictText">—</p>
+        <div class="counts" id="counts"></div>
+      </div>
+    </div>
+    <div class="actionbar"><button class="cta" id="harden">Harden it →</button></div>
+  </section>
+
+  <!-- AFTER HARDENING -->
+  <section class="panel hidden after" id="afterPanel">
+    <div class="delta">
+      <span class="k" style="color:var(--ink-soft)" id="fromLabel">from 0</span>
+      <span class="to" id="toNum">0</span>
+      <span class="plus" id="plus">+0</span>
+    </div>
+    <p class="cap">Security score after hardening <strong>out of 100</strong> — the climb, step by step:</p>
+    <div class="ladder" id="ladder"></div>
+    <p class="note" id="noteLine"></p>
+  </section>
+
+  <p class="foot">Sample front end · the real styling and inspiration will replace this · scores come from Helper Bot's live analysis.</p>
+</div>
+
+<script>
+// Representative sample results (shape matches the live API's `scores` + `counts`).
+const DATA = {
+  shop:  {repo:"owner/shopdemo @ main · 3f1a60b", counts:{critical:6,high:14,medium:9,low:4}, entry:12,
+          scores:{before:18, added:20, switch:21, code:40}},
+  api:   {repo:"owner/payments-api @ main · a12c9e4", counts:{critical:1,high:5,medium:7,low:3}, entry:7,
+          scores:{before:52, added:58, switch:63, code:86}},
+  clean: {repo:"owner/tidy-service @ main · 77de0c1", counts:{critical:0,high:1,medium:3,low:4}, entry:4,
+          scores:{before:72, added:76, switch:80, code:93}},
+};
+const C = 2 * Math.PI * 94; // gauge circumference
+const $ = (id) => document.getElementById(id);
+let current = "shop";
+const reduce = matchMedia("(prefers-reduced-motion:reduce)").matches;
+
+function band(s){ return s < 40 ? ["var(--bad)","At risk","Serious holes an attacker could use today."]
+  : s < 70 ? ["var(--mid)","Needs work","Real gaps remain — several are quick wins."]
+  : ["var(--good)","Solid","A good baseline; a few things left to tighten."]; }
+
+function countUp(el, to, ms){
+  if(reduce){ el.textContent = to; return; }
+  const start = performance.now(), from = parseInt(el.textContent)||0;
+  function tick(t){ const p = Math.min(1,(t-start)/ms); el.textContent = Math.round(from+(to-from)*p);
+    if(p<1) requestAnimationFrame(tick); }
+  requestAnimationFrame(tick);
+}
+
+function showCurrent(){
+  const d = DATA[current];
+  $("afterPanel").classList.add("hidden");
+  $("current").classList.remove("hidden");
+  $("repo").textContent = d.repo + " · " + d.entry + " entry points";
+  const s = d.scores.before, [col,tag,msg] = band(s);
+  $("arc").setAttribute("stroke", col);
+  $("tag").textContent = tag; $("tag").style.background = col; $("tag").style.color = "#fff";
+  $("verdictText").textContent = msg;
+  const c = d.counts;
+  $("counts").innerHTML =
+    `<span class="pill c"><b>${c.critical}</b> critical</span>`+
+    `<span class="pill h"><b>${c.high}</b> high</span>`+
+    `<span class="pill m"><b>${c.medium}</b> medium</span>`+
+    `<span class="pill l"><b>${c.low}</b> low</span>`;
+  // animate arc + number
+  const off = C * (1 - s/100);
+  $("arc").style.transition = reduce ? "none" : "stroke-dashoffset 1.1s cubic-bezier(.3,.8,.3,1)";
+  $("arc").setAttribute("stroke-dashoffset", C);
+  requestAnimationFrame(()=>{ $("arc").setAttribute("stroke-dashoffset", off); });
+  countUp($("scoreNum"), s, 1000);
+  $("current").scrollIntoView({behavior: reduce?"auto":"smooth", block:"nearest"});
+}
+
+function showAfter(){
+  const d = DATA[current], sc = d.scores;
+  $("afterPanel").classList.remove("hidden");
+  $("fromLabel").textContent = "from " + sc.before;
+  $("plus").textContent = "+" + (sc.code - sc.before);
+  countUp($("toNum"), sc.code, 1100);
+  const rows = [
+    ["Now (your code)", sc.before, "where the repo stands today"],
+    ["+ added files", sc.added, "firewall, headers, CI — added, nothing changed"],
+    ["+ switch-on steps", sc.switch, "connect the added files (2–3 lines)"],
+    ["+ code fixes", sc.code, "apply the suggested patch yourself"],
+  ];
+  const l = $("ladder"); l.innerHTML = "";
+  rows.forEach((r,i)=>{
+    const div = document.createElement("div"); div.className="step";
+    div.innerHTML = `<span class="k">${r[0]}</span><div class="track"><div class="fill"></div></div><span class="v">${r[1]}</span>`;
+    l.appendChild(div);
+    const fill = div.querySelector(".fill");
+    setTimeout(()=>{ fill.style.width = r[1] + "%"; }, reduce?0:120*i+150);
+  });
+  $("noteLine").textContent =
+    `The zip raises the score to ${sc.added} immediately (files added, your code untouched). `+
+    `A few setup lines take it to ${sc.switch}; applying the reviewed patch reaches ${sc.code}.`;
+  $("afterPanel").scrollIntoView({behavior: reduce?"auto":"smooth", block:"start"});
+}
+
+document.querySelectorAll(".chip").forEach(ch => ch.addEventListener("click", ()=>{
+  current = ch.dataset.k;
+  document.querySelectorAll(".chip").forEach(c=>c.setAttribute("aria-pressed", c===ch ? "true":"false"));
+  $("url").value = "https://github.com/" + DATA[current].repo.split(" ")[0];
+  showCurrent();
+}));
+$("scan").addEventListener("click", showCurrent);
+$("harden").addEventListener("click", showAfter);
+</script>
+</body>
+</html>
