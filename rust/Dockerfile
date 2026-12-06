@@ -18,5 +18,6 @@ ENV HELPERBOT_WORKDIR=/tmp/helperbot-jobs \
     HELPERBOT_MAX_FILES=20000 \
     HELPERBOT_CLONE_TIMEOUT=90
 EXPOSE 8080
-# App Runner / ALB health check: GET /healthz
-CMD ["helperbot", "serve", "--addr", "0.0.0.0:8080"]
+# Honor the platform's assigned $PORT (Render sets it; App Runner defaults to 8080).
+# Health check: GET /healthz
+CMD ["sh", "-c", "helperbot serve --addr 0.0.0.0:${PORT:-8080}"]
