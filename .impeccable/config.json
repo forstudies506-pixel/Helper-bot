@@ -29,6 +29,15 @@
         "value": "spline sans mono",
         "createdAt": "2026-12-06T07:28:36.049Z",
         "reason": "intentional: Inter for readable UI, Fraunces/Spline Sans Mono for the sage editorial identity; my design choice, not user-confirmed"
+      },
+      {
+        "rule": "dark-glow",
+        "value": "*",
+        "files": [
+          "rust/web/static/sample.html"
+        ],
+        "createdAt": "2026-12-06T10:18:51.284Z",
+        "reason": "user confirmed: requested a grainy neon code background (from their reference video); the glow is the intended aesthetic"
       }
     ]
   }
