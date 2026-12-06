@@ -4,92 +4,124 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Helper Bot — security score (sample)</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700;12..96,800&family=Hanken+Grotesk:wght@400;500;600&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
 <style>
-/* SAMPLE / placeholder styling — the real style & inspiration will replace this. */
+/* SAMPLE / placeholder styling — the real content stays; this is the redesigned shell. */
 :root{
-  --bg:#0a0705; --panel:rgba(34,20,10,.5); --panel-solid:#140d07;
-  --line:rgba(255,160,90,.18); --ink:#fbeee3; --ink-soft:#d4ab88;
-  --accent:#ff8a3d; --accent-strong:#ef6c1a;
-  --sage:#ff9d4d; --sage-deep:#ef6c1a; --ivory:rgba(255,180,120,.10);
+  --bg:#0a0705; --panel:rgba(32,19,10,.46); --panel-solid:#140d07;
+  --line:rgba(255,160,90,.16); --ink:#fbeee3; --ink-soft:#c69f82; --ink-faint:#8f7259;
+  --accent:#ff8a3d; --accent-strong:#ef6c1a; --accent-ink:#1c0d03;
   --bad:#ff5a4d; --mid:#ffb23a; --good:#ff9e3d;
-  --glass:rgba(255,255,255,.06); --glass-brd:rgba(255,255,255,.16);
+  --glass:rgba(255,255,255,.055); --glass-brd:rgba(255,236,220,.14);
+  --disp:"Bricolage Grotesque",system-ui,sans-serif;
+  --mono:"JetBrains Mono",ui-monospace,monospace;
 }
-.glass{background:var(--glass);border:1px solid var(--glass-brd);
-  -webkit-backdrop-filter:blur(12px) saturate(1.3);backdrop-filter:blur(12px) saturate(1.3);
-  transition:background .22s ease,color .22s ease,border-color .22s ease,box-shadow .22s ease,transform .16s ease}
-.glass:hover{background:rgba(255,255,255,.11)}
-.glass.lit{background:var(--accent);color:#241206;border-color:var(--accent-strong);box-shadow:0 8px 28px rgba(239,108,26,.5)}
-@keyframes rise{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
 *{box-sizing:border-box}
-html{background:var(--bg)}
-body{margin:0;min-height:100vh;background:transparent;color:var(--ink);font-family:Inter,system-ui,sans-serif;line-height:1.5}
+html{background:var(--bg);caret-color:var(--accent);scrollbar-color:var(--accent-strong) transparent}
+body{margin:0;min-height:100vh;background:transparent;color:var(--ink);
+  font-family:"Hanken Grotesk",system-ui,sans-serif;line-height:1.55;-webkit-font-smoothing:antialiased}
+::selection{background:var(--accent);color:var(--accent-ink)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:3px;border-radius:4px}
+::-webkit-scrollbar{width:10px;height:10px}
+::-webkit-scrollbar-thumb{background:var(--accent-strong);border-radius:8px}
+::-webkit-scrollbar-track{background:transparent}
+
+/* ---- animated background (unchanged engine) ---- */
 #bg{position:fixed;inset:0;width:100%;height:100%;z-index:-3;display:block;
   filter:blur(2.5px) saturate(1.15);transform:scale(1.08);will-change:transform;transform-origin:center;
   image-rendering:pixelated;image-rendering:crisp-edges}
-#grain{position:fixed;inset:-50%;width:200%;height:200%;z-index:-2;pointer-events:none;opacity:.06;
+#grain{position:fixed;inset:-50%;width:200%;height:200%;z-index:-2;pointer-events:none;opacity:.055;
   background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
   animation:grain 1s steps(4) infinite}
 #vignette{position:fixed;inset:0;z-index:-1;pointer-events:none;
-  background:radial-gradient(100% 60% at 42% 24%,rgba(6,8,12,.82),transparent 78%),linear-gradient(rgba(6,8,12,.42),rgba(6,8,12,.42))}
+  background:radial-gradient(105% 62% at 40% 22%,rgba(10,7,5,.85),transparent 76%),linear-gradient(rgba(10,7,5,.44),rgba(10,7,5,.44))}
 @keyframes grain{0%{transform:translate(0,0)}25%{transform:translate(-4%,3%)}50%{transform:translate(3%,-5%)}75%{transform:translate(-3%,-2%)}100%{transform:translate(0,0)}}
+@keyframes rise{from{opacity:0;transform:translateY(12px)}to{opacity:1;transform:none}}
 
-.wrap{max-width:860px;margin:0 auto;padding:40px 22px 70px;position:relative}
-.badge{display:inline-block;font-size:12px;letter-spacing:.04em;text-transform:uppercase;
-  color:var(--sage);border:1px solid var(--line);border-radius:999px;padding:3px 10px;margin-bottom:14px;
-  background:rgba(10,14,12,.5)}
-h1{font-family:Fraunces,Georgia,serif;font-weight:500;font-size:clamp(28px,4.5vw,42px);margin:0 0 10px;letter-spacing:-.01em;
-  text-shadow:0 2px 30px rgba(0,0,0,.6)}
-.sub{color:var(--ink-soft);margin:0 0 26px;max-width:58ch;text-shadow:0 1px 14px rgba(0,0,0,.85)}
-.row{display:flex;gap:10px;max-width:620px}
-#url{flex:1;min-width:0;padding:13px 14px;border:1.5px solid var(--glass-brd);border-radius:12px;background:var(--glass);
-  -webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px);
-  font-family:ui-monospace,monospace;font-size:15px;color:var(--ink);transition:border-color .2s,box-shadow .2s,background .2s}
-#url:focus{outline:none;border-color:var(--accent);background:rgba(255,138,61,.12);box-shadow:0 0 0 4px rgba(239,108,26,.25)}
-button.cta{padding:0 22px;border-radius:12px;color:var(--ink);font-size:15px;font-weight:700;cursor:pointer}
-button.cta:hover{transform:translateY(-1px)}
-button.cta:active,button.cta.lit{background:var(--accent);color:#241206;border-color:var(--accent-strong);box-shadow:0 8px 26px rgba(239,108,26,.5)}
-.samples{margin:14px 0 0;font-size:13px;color:var(--ink-soft)}
-.chip{border-radius:999px;padding:5px 12px;margin-left:6px;
-  font-family:ui-monospace,monospace;font-size:12px;color:var(--ink);cursor:pointer}
-.chip.lit{background:var(--accent);color:#241206;border-color:var(--accent-strong)}
+/* ---- glass primitive ---- */
+.glass{background:var(--glass);border:1px solid var(--glass-brd);
+  -webkit-backdrop-filter:blur(14px) saturate(1.4);backdrop-filter:blur(14px) saturate(1.4);
+  transition:background .22s ease,color .22s ease,border-color .22s ease,box-shadow .22s ease,transform .16s cubic-bezier(.2,.7,.2,1)}
+.glass:hover{background:rgba(255,255,255,.1);border-color:rgba(255,236,220,.22)}
+.glass.lit{background:var(--accent);color:var(--accent-ink);border-color:var(--accent-strong);box-shadow:0 10px 30px -6px rgba(239,108,26,.6)}
 
-.panel{margin-top:30px;border:1px solid var(--glass-brd);border-radius:18px;background:var(--panel);
-  backdrop-filter:blur(16px) saturate(1.2);-webkit-backdrop-filter:blur(16px) saturate(1.2);padding:26px;
-  box-shadow:0 20px 60px rgba(0,0,0,.5);animation:rise .45s cubic-bezier(.2,.7,.2,1) both}
+/* ---- top bar ---- */
+.top{position:relative;max-width:1080px;margin:0 auto;padding:22px 26px;display:flex;align-items:center;gap:14px}
+.brand{display:flex;align-items:center;gap:10px;font-family:var(--mono);font-weight:700;font-size:14px;
+  letter-spacing:.14em;text-transform:uppercase;color:var(--ink)}
+.brand svg{display:block}
+.brand-tag{font-family:var(--mono);font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:var(--ink-faint);
+  padding:4px 10px;border:1px solid var(--line);border-radius:999px}
+
+/* ---- layout ---- */
+.wrap{max-width:1080px;margin:0 auto;padding:30px 26px 90px;position:relative}
+.hero{padding:26px 0 8px;max-width:880px}
+h1{font-family:var(--disp);font-weight:700;font-size:clamp(2.7rem,7.2vw,5.3rem);line-height:.96;
+  letter-spacing:-.035em;margin:0 0 22px;text-wrap:balance;text-shadow:0 4px 40px rgba(0,0,0,.55)}
+.lead{font-size:clamp(1.02rem,1.6vw,1.22rem);color:var(--ink-soft);margin:0 0 32px;max-width:60ch;
+  text-shadow:0 1px 16px rgba(0,0,0,.7)}
+
+.row{display:flex;gap:12px;max-width:640px}
+#url{flex:1;min-width:0;padding:15px 16px;border-radius:14px;
+  font-family:var(--mono);font-size:15px;color:var(--ink)}
+#url::placeholder{color:var(--ink-faint)}
+#url:focus{outline:none;border-color:var(--accent);background:rgba(255,138,61,.1);box-shadow:0 0 0 4px rgba(239,108,26,.22)}
+button.cta{padding:0 24px;border-radius:14px;color:var(--ink);font-family:var(--disp);font-size:15px;font-weight:700;
+  letter-spacing:-.01em;cursor:pointer;white-space:nowrap}
+button.cta:hover{transform:translateY(-2px)}
+button.cta:active,button.cta.lit{background:var(--accent);color:var(--accent-ink);border-color:var(--accent-strong);box-shadow:0 10px 28px -6px rgba(239,108,26,.6)}
+
+.samples{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:20px 0 0}
+.samples-label{font-family:var(--mono);font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:var(--ink-faint);margin-right:4px}
+.chip{border-radius:999px;padding:6px 13px;font-family:var(--mono);font-size:12.5px;color:var(--ink);cursor:pointer}
+.chip.lit{background:var(--accent);color:var(--accent-ink);border-color:var(--accent-strong)}
+
+/* ---- panels ---- */
+.panel{margin-top:30px;border-radius:22px;background:var(--panel);
+  -webkit-backdrop-filter:blur(20px) saturate(1.25);backdrop-filter:blur(20px) saturate(1.25);
+  border:1px solid var(--glass-brd);padding:30px;box-shadow:0 30px 70px -20px rgba(0,0,0,.7);
+  animation:rise .5s cubic-bezier(.2,.75,.2,1) both}
 .panel.hidden{display:none}
-.repo{font-family:ui-monospace,monospace;font-size:13px;color:var(--ink-soft);margin-bottom:18px}
+.repo{font-family:var(--mono);font-size:12.5px;letter-spacing:.02em;color:var(--ink-faint);margin-bottom:22px}
 
-.gaugewrap{display:flex;gap:30px;align-items:center;flex-wrap:wrap}
-.gauge{position:relative;width:220px;height:220px;flex:none}
-.gauge svg{transform:rotate(-90deg)}
+.gaugewrap{display:flex;gap:38px;align-items:center;flex-wrap:wrap}
+.gauge{position:relative;width:224px;height:224px;flex:none}
+.gauge svg{transform:rotate(-90deg);filter:drop-shadow(0 0 14px rgba(239,108,26,.25))}
 .gauge .num{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center}
-.gauge .num b{font-family:Fraunces,Georgia,serif;font-weight:600;font-size:60px;line-height:1}
-.gauge .num small{font-size:13px;color:var(--ink-soft);margin-top:2px}
-.verdict{flex:1;min-width:240px}
-.verdict .tag{display:inline-block;font-weight:700;font-size:14px;padding:4px 12px;border-radius:999px;margin-bottom:10px;color:#07120a}
-.verdict p{margin:0 0 14px;color:var(--ink-soft)}
+.gauge .num b{font-family:var(--mono);font-weight:700;font-size:62px;line-height:1;font-variant-numeric:tabular-nums;letter-spacing:-.04em}
+.gauge .num small{font-family:var(--mono);font-size:11px;letter-spacing:.1em;text-transform:uppercase;color:var(--ink-faint);margin-top:6px}
+.verdict{flex:1;min-width:250px}
+.verdict .tag{display:inline-block;font-family:var(--mono);font-weight:700;font-size:12px;letter-spacing:.08em;text-transform:uppercase;
+  padding:5px 13px;border-radius:999px;margin-bottom:14px;color:var(--accent-ink)}
+.verdict p{margin:0 0 16px;font-size:1.05rem;color:var(--ink)}
 .counts{display:flex;gap:8px;flex-wrap:wrap}
-.pill{font-size:12px;border-radius:8px;padding:5px 9px;border:1px solid var(--line);background:rgba(8,11,9,.5)}
+.pill{font-family:var(--mono);font-size:11.5px;border-radius:9px;padding:6px 10px;border:1px solid var(--line);background:rgba(255,255,255,.03)}
 .pill b{font-variant-numeric:tabular-nums}
-.pill.c{color:var(--bad)} .pill.h{color:var(--mid)} .pill.m{color:var(--sage)} .pill.l{color:var(--ink-soft)}
+.pill.c{color:var(--bad)} .pill.h{color:var(--mid)} .pill.m{color:var(--accent)} .pill.l{color:var(--ink-faint)}
 
-.actionbar{margin-top:24px;display:flex;justify-content:center}
+.actionbar{margin-top:28px;display:flex;justify-content:center}
 
-.after .delta{display:flex;align-items:baseline;gap:14px;justify-content:center;margin-bottom:6px}
-.after .delta .to{font-family:Fraunces,Georgia,serif;font-size:56px;font-weight:600;line-height:1}
-.after .delta .plus{font-size:22px;font-weight:700;color:var(--accent);background:rgba(255,138,61,.16);padding:4px 12px;border-radius:999px}
-.after .cap{text-align:center;color:var(--ink-soft);margin:0 0 22px}
+.after .delta{display:flex;align-items:baseline;gap:16px;justify-content:center;margin-bottom:8px}
+.after .delta .k{font-family:var(--mono);font-size:13px;color:var(--ink-faint)}
+.after .delta .to{font-family:var(--mono);font-size:58px;font-weight:700;line-height:1;font-variant-numeric:tabular-nums;letter-spacing:-.04em}
+.after .delta .plus{font-family:var(--mono);font-size:20px;font-weight:700;color:var(--accent);background:rgba(255,138,61,.14);padding:4px 12px;border-radius:999px}
+.after .cap{text-align:center;color:var(--ink-soft);margin:0 0 26px;font-size:.98rem}
 
-.ladder{display:grid;grid-template-columns:1fr;gap:10px;max-width:560px;margin:0 auto}
-.step{display:grid;grid-template-columns:150px 1fr 48px;align-items:center;gap:12px;font-size:14px}
+.ladder{display:grid;grid-template-columns:1fr;gap:12px;max-width:580px;margin:0 auto}
+.step{display:grid;grid-template-columns:160px 1fr 46px;align-items:center;gap:14px;font-size:13.5px}
 .step .k{color:var(--ink-soft)}
-.track{height:12px;border-radius:999px;background:rgba(255,255,255,.07);overflow:hidden}
-.fill{height:100%;width:0;border-radius:999px;background:linear-gradient(90deg,var(--accent),var(--accent-strong));transition:width 1s cubic-bezier(.3,.8,.3,1);box-shadow:0 0 12px rgba(239,108,26,.55)}
-.step .v{text-align:right;font-variant-numeric:tabular-nums;font-weight:600}
-.note{margin-top:22px;font-size:13px;color:var(--ink-soft);text-align:center}
-.foot{margin-top:28px;font-size:12px;color:var(--ink-soft);text-align:center}
+.track{height:12px;border-radius:999px;background:rgba(255,255,255,.06);overflow:hidden}
+.fill{height:100%;width:0;border-radius:999px;background:linear-gradient(90deg,var(--accent),var(--accent-strong));
+  transition:width 1s cubic-bezier(.3,.85,.25,1);box-shadow:0 0 14px rgba(239,108,26,.5)}
+.step .v{text-align:right;font-family:var(--mono);font-variant-numeric:tabular-nums;font-weight:700}
+.note{margin-top:24px;font-size:12.5px;color:var(--ink-faint);text-align:center;max-width:60ch;margin-left:auto;margin-right:auto}
+
+.foot{margin-top:40px;font-family:var(--mono);font-size:11.5px;letter-spacing:.03em;color:var(--ink-faint);
+  border-top:1px solid var(--line);padding-top:20px}
 @media (prefers-reduced-motion:reduce){.fill{transition:none}#grain{animation:none}.panel{animation:none}}
-@media(max-width:560px){.row{flex-direction:column}.step{grid-template-columns:110px 1fr 40px}}
+@media(max-width:600px){.row{flex-direction:column}.step{grid-template-columns:120px 1fr 40px}.gaugewrap{gap:24px}}
 </style>
 </head>
 <body>
@@ -97,28 +129,42 @@ button.cta:active,button.cta.lit{background:var(--accent);color:#241206;border-c
 <div id="grain"></div>
 <div id="vignette"></div>
 
-<div class="wrap">
-  <span class="badge">Sample · placeholder style</span>
-  <h1>How secure is this repo — and how much safer after hardening?</h1>
-  <p class="sub">Paste a public GitHub repo. Helper Bot rates its security out of 100 now, then shows exactly how far the score climbs once it hardens the code.</p>
+<header class="top">
+  <span class="brand">
+    <svg width="22" height="22" viewBox="0 0 22 22" fill="none" aria-hidden="true">
+      <rect x="1.5" y="1.5" width="7" height="7" rx="2" fill="var(--accent)"/>
+      <rect x="13.5" y="1.5" width="7" height="7" rx="2" fill="var(--accent)" opacity=".45"/>
+      <rect x="1.5" y="13.5" width="7" height="7" rx="2" fill="var(--accent)" opacity=".45"/>
+      <rect x="13.5" y="13.5" width="7" height="7" rx="2" fill="var(--accent)"/>
+    </svg>
+    Helper Bot
+  </span>
+  <span class="brand-tag">add-only hardening</span>
+</header>
 
-  <div class="row">
-    <input id="url" class="glass" type="url" spellcheck="false" placeholder="https://github.com/owner/repo" value="https://github.com/owner/shopdemo">
-    <button class="cta glass" id="scan">Rate security</button>
-  </div>
-  <p class="samples">Sample repos:
-    <button class="chip glass lit" data-group="repo" data-k="shop" aria-pressed="true">shopdemo (risky)</button>
-    <button class="chip glass" data-group="repo" data-k="api">payments-api (medium)</button>
-    <button class="chip glass" data-group="repo" data-k="clean">tidy-service (good)</button>
-  </p>
+<main class="wrap">
+  <section class="hero">
+    <h1>Score your repo's security out of 100.</h1>
+    <p class="lead">Paste a public GitHub repo. Helper Bot rates it now, then shows exactly how far the score climbs once it hardens the code — adding files only, never changing a line of yours.</p>
+
+    <div class="row">
+      <input id="url" class="glass" type="url" spellcheck="false" placeholder="https://github.com/owner/repo" value="https://github.com/owner/shopdemo">
+      <button class="cta glass" id="scan">Rate security</button>
+    </div>
+    <p class="samples"><span class="samples-label">Try</span>
+      <button class="chip glass lit" data-group="repo" data-k="shop" aria-pressed="true">shopdemo · risky</button>
+      <button class="chip glass" data-group="repo" data-k="api">payments-api · medium</button>
+      <button class="chip glass" data-group="repo" data-k="clean">tidy-service · good</button>
+    </p>
+  </section>
 
   <section class="panel hidden" id="current">
     <div class="repo" id="repo">—</div>
     <div class="gaugewrap">
       <div class="gauge">
-        <svg width="220" height="220" viewBox="0 0 220 220">
-          <circle cx="110" cy="110" r="94" fill="none" stroke="rgba(255,255,255,.08)" stroke-width="18"/>
-          <circle id="arc" cx="110" cy="110" r="94" fill="none" stroke="var(--bad)" stroke-width="18"
+        <svg width="224" height="224" viewBox="0 0 224 224">
+          <circle cx="112" cy="112" r="94" fill="none" stroke="rgba(255,255,255,.07)" stroke-width="18"/>
+          <circle id="arc" cx="112" cy="112" r="94" fill="none" stroke="var(--bad)" stroke-width="18"
                   stroke-linecap="round" stroke-dasharray="590.6" stroke-dashoffset="590.6"/>
         </svg>
         <div class="num"><b id="scoreNum">0</b><small>out of 100</small></div>
@@ -134,7 +180,7 @@ button.cta:active,button.cta.lit{background:var(--accent);color:#241206;border-c
 
   <section class="panel hidden after" id="afterPanel">
     <div class="delta">
-      <span class="k" style="color:var(--ink-soft)" id="fromLabel">from 0</span>
+      <span class="k" id="fromLabel">from 0</span>
       <span class="to" id="toNum">0</span>
       <span class="plus" id="plus">+0</span>
     </div>
@@ -143,9 +189,8 @@ button.cta:active,button.cta.lit{background:var(--accent);color:#241206;border-c
     <p class="note" id="noteLine"></p>
   </section>
 
-  <p class="foot">Sample front end · the real styling and inspiration will replace this · scores come from Helper Bot's live analysis.</p>
-</div>
-
+  <p class="foot">Sample front end · real styling placeholder · scores come from Helper Bot's live analysis.</p>
+</main>
 <script>
 /* ---- animated grainy neon-code background ----
    Optimised: glyphs are baked once into GPU sprites and blitted (no per-frame paths or
