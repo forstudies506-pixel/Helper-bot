@@ -38,20 +38,30 @@ function showError(msg) {
   e.classList.remove('hidden');
 }
 
+const STAGE_SVG = {
+  pending: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle class="ring-track" cx="12" cy="12" r="10"/></svg>',
+  active: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle class="ring-track" cx="12" cy="12" r="10"/><path class="spin arc" d="M12 2a10 10 0 0 1 7.07 2.93"/></svg>',
+  done: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle class="disc" cx="12" cy="12" r="11" fill="var(--accent)"/><path class="tick" d="M7 12.4l3.3 3.3L17 8.6"/></svg>',
+};
+let _stageSig = '';
 function renderStages(stages, current, status) {
   const ol = $('stages');
   const names = stages.map((s) => s.id);
   const idx = names.indexOf(current);
+  // Memo: only rebuild (and re-fire the done/check animations) when state actually changes.
+  const sig = idx + '|' + status + '|' + names.join(',');
+  if (sig === _stageSig && ol.childElementCount === stages.length) return;
+  _stageSig = sig;
   ol.innerHTML = '';
   stages.forEach((s, i) => {
     const li = document.createElement('li');
     li.className = 'stage';
-    let mark = '';
-    if (status === 'done' || i < idx) { li.classList.add('done'); mark = '✓'; }
-    else if (i === idx && status !== 'error') { li.classList.add('active'); }
+    let state = 'pending';
+    if (status === 'done' || i < idx) { li.classList.add('done'); state = 'done'; }
+    else if (i === idx && status !== 'error') { li.classList.add('active'); state = 'active'; }
     const dot = document.createElement('span');
     dot.className = 'dot';
-    dot.textContent = mark;
+    dot.innerHTML = STAGE_SVG[state];
     const label = document.createElement('span');
     label.textContent = s.label;
     li.append(dot, label);

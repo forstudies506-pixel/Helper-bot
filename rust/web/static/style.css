@@ -46,10 +46,12 @@ code,.mono{font-family:var(--mono)}
 /* top bar */
 .top{position:relative}
 .top-row{display:flex;align-items:center;gap:14px;padding:22px 26px}
-.mark{display:flex;align-items:center;gap:10px;font-family:var(--mono);font-weight:700;font-size:14px;
-  letter-spacing:.14em;text-transform:uppercase;color:var(--ink)}
-.top .tag{font-family:var(--mono);font-size:12px;letter-spacing:.12em;text-transform:uppercase;color:var(--ink-faint);
-  padding:4px 10px;border:1px solid var(--line);border-radius:999px}
+.mark{display:flex;align-items:center;gap:11px}
+.wm{font-family:var(--disp);font-weight:700;font-size:21px;letter-spacing:-.02em;color:var(--ink);line-height:1}
+.wm-r{position:relative}
+.wm-plus{color:var(--accent);font-weight:800;font-size:.6em;position:relative;top:-.5em;margin-left:-.06em;
+  text-shadow:0 0 12px rgba(239,108,26,.6)}
+.wm-bot{font-weight:500;color:transparent;-webkit-text-stroke:1.3px var(--ink);text-stroke:1.3px var(--ink)}
 
 /* hero */
 .hero{padding:30px 0 10px;max-width:900px}
@@ -84,12 +86,22 @@ h1 em{font-style:normal;color:var(--accent)}
 .meta{font-family:var(--mono);font-size:12px;color:var(--ink-faint)}
 .stages{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:2px}
 .stage{display:flex;align-items:center;gap:12px;padding:9px 0;color:var(--ink-faint);font-size:14.5px}
-.stage .dot{width:22px;height:22px;border-radius:50%;border:2px solid var(--line);flex:none;display:grid;place-items:center;font-size:11px;color:var(--accent-ink)}
+.stage .dot{width:24px;height:24px;flex:none;display:grid;place-items:center;position:relative}
+.stage .dot svg{width:24px;height:24px;display:block;overflow:visible}
+/* pending: faint ring */
+.stage .ring-track{fill:none;stroke:var(--line);stroke-width:2}
 .stage.active{color:var(--ink);font-weight:600}
-.stage.active .dot{border-color:var(--accent);box-shadow:0 0 0 4px rgba(239,108,26,.18);animation:pulse 1.1s ease-in-out infinite}
+/* active: rotating arc spinner */
+.stage.active .dot .spin{transform-origin:12px 12px;animation:stage-spin .9s linear infinite}
+.stage.active .ring-track{stroke:rgba(239,108,26,.2)}
+.stage .arc{fill:none;stroke:var(--accent);stroke-width:2.4;stroke-linecap:round}
+@keyframes stage-spin{to{transform:rotate(360deg)}}
 .stage.done{color:var(--ink)}
-.stage.done .dot{background:var(--accent);border-color:var(--accent)}
-@keyframes pulse{0%,100%{box-shadow:0 0 0 2px rgba(239,108,26,.18)}50%{box-shadow:0 0 0 7px rgba(239,108,26,.04)}}
+/* done: filled disc pops in, check draws */
+.stage.done .disc{transform-origin:12px 12px;animation:disc-pop .34s cubic-bezier(.34,1.56,.64,1) both}
+.stage.done .tick{stroke:var(--accent-ink);stroke-width:2.6;stroke-linecap:round;stroke-linejoin:round;fill:none;stroke-dasharray:16;stroke-dashoffset:16;animation:tick-draw .3s .12s ease-out forwards}
+@keyframes disc-pop{0%{transform:scale(0);opacity:0}100%{transform:scale(1);opacity:1}}
+@keyframes tick-draw{to{stroke-dashoffset:0}}
 
 /* result */
 .result{margin-top:10px}
@@ -169,8 +181,13 @@ h1 em{font-style:normal;color:var(--accent)}
 .how-grid p{margin:0;font-size:14.5px;color:var(--ink-soft)}
 .error{color:var(--crit);font-size:14px;margin:12px 0 0}
 
-.foot{border-top:1px solid var(--line);padding:22px 0;margin-top:40px}
-.foot .wrap{font-family:var(--mono);font-size:12px;letter-spacing:.03em;color:var(--ink-faint)}
+.foot{border-top:1px solid var(--line);margin-top:40px}
+.ticker{overflow:hidden;white-space:nowrap;padding:16px 0;-webkit-mask-image:linear-gradient(90deg,transparent,#000 8%,#000 92%,transparent);mask-image:linear-gradient(90deg,transparent,#000 8%,#000 92%,transparent)}
+.ticker-track{display:inline-flex;align-items:center;will-change:transform;animation:ticker 34s linear infinite}
+.ticker:hover .ticker-track{animation-play-state:paused}
+.ticker-copy{display:inline-flex;align-items:center;font-family:var(--mono);font-size:12.5px;letter-spacing:.04em;color:var(--ink-faint);flex:none}
+.ticker-copy b{color:var(--accent);font-weight:700;margin:0 20px;opacity:.85}
+@keyframes ticker{from{transform:translateX(0)}to{transform:translateX(-50%)}}
 
-@media (prefers-reduced-motion:reduce){.lfill,.download,#go{transition:none}#grain{animation:none}.run,.proof{animation:none}.stage.active .dot{animation:none}}
+@media (prefers-reduced-motion:reduce){.lfill,.download,#go{transition:none}#grain{animation:none}.run,.proof{animation:none}.stage.active .spin{animation:none}.stage.done .disc,.stage.done .tick{animation:none;stroke-dashoffset:0}.ticker-track{animation:none}}
 @media (max-width:760px){.cols,.how-grid{grid-template-columns:1fr}.launch{flex-direction:column}.scorepanel{gap:22px}.proof{flex-wrap:wrap}.download{margin-left:0;width:100%;text-align:center}.lstep{grid-template-columns:120px 1fr 38px}}

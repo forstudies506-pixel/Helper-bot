@@ -49,11 +49,12 @@ body{margin:0;min-height:100vh;background:transparent;color:var(--ink);
 
 /* ---- top bar ---- */
 .top{position:relative;max-width:1080px;margin:0 auto;padding:22px 26px;display:flex;align-items:center;gap:14px}
-.brand{display:flex;align-items:center;gap:10px;font-family:var(--mono);font-weight:700;font-size:14px;
-  letter-spacing:.14em;text-transform:uppercase;color:var(--ink)}
+.brand{display:flex;align-items:center;gap:11px}
 .brand svg{display:block}
-.brand-tag{font-family:var(--mono);font-size:12px;letter-spacing:.12em;text-transform:uppercase;color:var(--ink-faint);
-  padding:4px 10px;border:1px solid var(--line);border-radius:999px}
+.wm{font-family:var(--disp,"Bricolage Grotesque",serif);font-weight:700;font-size:21px;letter-spacing:-.02em;color:var(--ink);line-height:1}
+.wm-r{position:relative}
+.wm-plus{color:var(--accent);font-weight:800;font-size:.6em;position:relative;top:-.5em;margin-left:-.06em;text-shadow:0 0 12px rgba(239,108,26,.6)}
+.wm-bot{font-weight:500;color:transparent;-webkit-text-stroke:1.3px var(--ink);text-stroke:1.3px var(--ink)}
 
 /* ---- layout ---- */
 .wrap{max-width:1080px;margin:0 auto;padding:30px 26px 90px;position:relative}
@@ -118,8 +119,14 @@ button.cta:active,button.cta.lit{background:var(--accent);color:var(--accent-ink
 .step .v{text-align:right;font-family:var(--mono);font-variant-numeric:tabular-nums;font-weight:700}
 .note{margin-top:24px;font-size:12.5px;color:var(--ink-faint);text-align:center;max-width:60ch;margin-left:auto;margin-right:auto}
 
-.foot{margin-top:40px;font-family:var(--mono);font-size:12.5px;letter-spacing:.03em;color:var(--ink-faint);
-  border-top:1px solid var(--line);padding-top:20px}
+.foot{margin-top:40px;border-top:1px solid var(--line)}
+.ticker{overflow:hidden;white-space:nowrap;padding:16px 0;-webkit-mask-image:linear-gradient(90deg,transparent,#000 8%,#000 92%,transparent);mask-image:linear-gradient(90deg,transparent,#000 8%,#000 92%,transparent)}
+.ticker-track{display:inline-flex;align-items:center;will-change:transform;animation:ticker 34s linear infinite}
+.ticker:hover .ticker-track{animation-play-state:paused}
+.ticker-copy{display:inline-flex;align-items:center;font-family:var(--mono);font-size:12.5px;letter-spacing:.04em;color:var(--ink-faint);flex:none}
+.ticker-copy b{color:var(--accent);font-weight:700;margin:0 20px;opacity:.85}
+@keyframes ticker{from{transform:translateX(0)}to{transform:translateX(-50%)}}
+@media (prefers-reduced-motion:reduce){.ticker-track{animation:none}}
 @media (prefers-reduced-motion:reduce){.fill{transition:none}#grain{animation:none}.panel{animation:none}}
 @media(max-width:600px){.row{flex-direction:column}.step{grid-template-columns:120px 1fr 40px}.gaugewrap{gap:24px}}
 </style>
@@ -137,9 +144,8 @@ button.cta:active,button.cta.lit{background:var(--accent);color:var(--accent-ink
       <rect x="1.5" y="13.5" width="7" height="7" rx="2" fill="var(--accent)" opacity=".45"/>
       <rect x="13.5" y="13.5" width="7" height="7" rx="2" fill="var(--accent)"/>
     </svg>
-    Helper Bot
+    <span class="wm">Helpe<span class="wm-r">r<span class="wm-plus">+</span></span>&nbsp;<span class="wm-bot">Bot</span></span>
   </span>
-  <span class="brand-tag">security companion</span>
 </header>
 
 <main class="wrap">
@@ -189,7 +195,14 @@ button.cta:active,button.cta.lit{background:var(--accent);color:var(--accent-ink
     <p class="note" id="noteLine"></p>
   </section>
 
-  <p class="foot">Sample front end · real styling placeholder · scores come from Helper Bot's live analysis.</p>
+  <footer class="foot">
+    <div class="ticker" aria-label="Helper Bot — a scanner and add-only hardening agent, built in Rust">
+      <div class="ticker-track">
+        <span class="ticker-copy">A scanner &amp; add-only hardening agent<b>+</b>Your code is never changed<b>+</b>Proven by SHA-256, with rollback<b>+</b>Firewalls, headers &amp; CI added as new files<b>+</b>No AI writes code — fixed, tested templates<b>+</b>Built in Rust<b>+</b></span>
+        <span class="ticker-copy" aria-hidden="true">A scanner &amp; add-only hardening agent<b>+</b>Your code is never changed<b>+</b>Proven by SHA-256, with rollback<b>+</b>Firewalls, headers &amp; CI added as new files<b>+</b>No AI writes code — fixed, tested templates<b>+</b>Built in Rust<b>+</b></span>
+      </div>
+    </div>
+  </footer>
 </main>
 <script>
 /* ---- animated grainy neon-code background ----
