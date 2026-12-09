@@ -6,7 +6,7 @@
 <title>Helper Bot — your cybersecurity companion (sample)</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700;12..96,800&family=Hanken+Grotesk:wght@400;500;600&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,400;0,9..144,600;0,9..144,700;1,9..144,500;1,9..144,600&family=Hanken+Grotesk:wght@400;500;600&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
 <style>
 /* SAMPLE / placeholder styling — the real content stays; this is the redesigned shell. */
 :root{
@@ -15,8 +15,10 @@
   --accent:#ff8a3d; --accent-strong:#ef6c1a; --accent-ink:#1c0d03;
   --bad:#ff5a4d; --mid:#ffb23a; --good:#ff9e3d;
   --glass:rgba(255,255,255,.055); --glass-brd:rgba(255,236,220,.14);
-  --disp:"Bricolage Grotesque",system-ui,sans-serif;
+  --disp:"Fraunces",Georgia,"Times New Roman",serif;
+  --sans:"Hanken Grotesk",system-ui,sans-serif;
   --mono:"JetBrains Mono",ui-monospace,monospace;
+  --cell:76px; --grid-ln:rgba(255,168,104,.045);
 }
 *{box-sizing:border-box}
 html{background:var(--bg);caret-color:var(--accent);scrollbar-color:var(--accent-strong) transparent}
@@ -28,15 +30,26 @@ body{margin:0;min-height:100vh;background:transparent;color:var(--ink);
 ::-webkit-scrollbar-thumb{background:var(--accent-strong);border-radius:8px}
 ::-webkit-scrollbar-track{background:transparent}
 
-/* ---- animated background (unchanged engine) ---- */
-#bg{position:fixed;inset:0;width:100%;height:100%;z-index:-3;display:block;
-  filter:blur(2.5px) saturate(1.15);transform:scale(1.08);will-change:transform;transform-origin:center;
-  image-rendering:pixelated;image-rendering:crisp-edges}
-#grain{position:fixed;inset:-50%;width:200%;height:200%;z-index:-2;pointer-events:none;opacity:.055;
+/* ---- subtle structural grid background ---- */
+#grid{position:fixed;inset:0;z-index:-3;pointer-events:none;
+  background-image:
+    linear-gradient(var(--grid-ln) 1px,transparent 1px),
+    linear-gradient(90deg,var(--grid-ln) 1px,transparent 1px);
+  background-size:var(--cell) var(--cell);
+  -webkit-mask-image:radial-gradient(135% 100% at 50% -8%,#000 48%,rgba(0,0,0,.35) 82%,transparent 100%);
+  mask-image:radial-gradient(135% 100% at 50% -8%,#000 48%,rgba(0,0,0,.35) 82%,transparent 100%)}
+#grid::before{content:"";position:absolute;inset:0;
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='152' height='152'%3E%3Cg stroke='%23ffb98a' stroke-opacity='0.26' stroke-width='1' stroke-linecap='round'%3E%3Cline x1='71' y1='76' x2='81' y2='76'/%3E%3Cline x1='76' y1='71' x2='76' y2='81'/%3E%3C/g%3E%3C/svg%3E");
+  background-size:calc(var(--cell)*2) calc(var(--cell)*2)}
+#glow{position:fixed;inset:0;z-index:-2;pointer-events:none;opacity:0;transition:opacity .7s ease;
+  --mx:50%;--my:38%;
+  background:radial-gradient(280px circle at var(--mx) var(--my),rgba(255,138,61,.09),rgba(255,138,61,.03) 42%,transparent 70%)}
+#glow.on{opacity:1}
+#grain{position:fixed;inset:-50%;width:200%;height:200%;z-index:-2;pointer-events:none;opacity:.03;
   background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
-  animation:grain 1s steps(4) infinite}
+  animation:grain 1.4s steps(4) infinite}
 #vignette{position:fixed;inset:0;z-index:-1;pointer-events:none;
-  background:radial-gradient(105% 62% at 40% 22%,rgba(10,7,5,.85),transparent 76%),linear-gradient(rgba(10,7,5,.44),rgba(10,7,5,.44))}
+  background:radial-gradient(120% 70% at 50% 8%,transparent 46%,rgba(10,7,5,.5) 100%),linear-gradient(rgba(10,7,5,.2),rgba(10,7,5,.5))}
 @keyframes grain{0%{transform:translate(0,0)}25%{transform:translate(-4%,3%)}50%{transform:translate(3%,-5%)}75%{transform:translate(-3%,-2%)}100%{transform:translate(0,0)}}
 @keyframes rise{from{opacity:0;transform:translateY(12px)}to{opacity:1;transform:none}}
 
@@ -54,13 +67,19 @@ body{margin:0;min-height:100vh;background:transparent;color:var(--ink);
 .wm{font-family:var(--disp,"Bricolage Grotesque",serif);font-weight:700;font-size:21px;letter-spacing:-.02em;color:var(--ink);line-height:1}
 .wm-r{position:relative}
 .wm-plus{color:var(--accent);font-weight:800;font-size:.6em;position:relative;top:-.5em;margin-left:-.06em;text-shadow:0 0 12px rgba(239,108,26,.6)}
-.wm-bot{font-weight:500;color:transparent;-webkit-text-stroke:1.3px var(--ink);text-stroke:1.3px var(--ink)}
+.wm-bot{font-weight:500;color:transparent;-webkit-text-stroke:1.1px var(--ink);text-stroke:1.1px var(--ink)}
+.brandmark{margin-left:auto;display:flex;align-items:center;gap:11px}
+.bm-label{font-family:var(--mono);font-size:11.5px;letter-spacing:.14em;text-transform:uppercase;color:var(--ink-faint)}
+.sparkle{display:block;flex:none;opacity:.8;transform-origin:50% 50%;animation:sparkle-spin 14s linear infinite}
+@keyframes sparkle-spin{to{transform:rotate(360deg)}}
+@media (max-width:620px){.bm-label{display:none}}
 
 /* ---- layout ---- */
 .wrap{max-width:1080px;margin:0 auto;padding:30px 26px 90px;position:relative}
 .hero{padding:26px 0 8px;max-width:880px}
-h1{font-family:var(--disp);font-weight:700;font-size:clamp(2.7rem,7.2vw,5.3rem);line-height:.96;
-  letter-spacing:-.035em;margin:0 0 22px;text-wrap:balance;text-shadow:0 4px 40px rgba(0,0,0,.55)}
+h1{font-family:var(--disp);font-weight:600;font-size:clamp(2.8rem,7.2vw,5.4rem);line-height:1.0;
+  letter-spacing:-.012em;margin:0 0 22px;text-wrap:balance;font-optical-sizing:auto;text-shadow:0 4px 40px rgba(0,0,0,.45)}
+h1 em{font-style:italic;color:inherit;font-weight:600;font-variation-settings:"SOFT" 0,"WONK" 1}
 .lead{font-size:clamp(1.02rem,1.6vw,1.22rem);color:var(--ink-soft);margin:0 0 32px;max-width:60ch;
   text-shadow:0 1px 16px rgba(0,0,0,.7)}
 
@@ -69,8 +88,8 @@ h1{font-family:var(--disp);font-weight:700;font-size:clamp(2.7rem,7.2vw,5.3rem);
   font-family:var(--mono);font-size:15px;color:var(--ink)}
 #url::placeholder{color:var(--ink-faint)}
 #url:focus{outline:none;border-color:var(--accent);background:rgba(255,138,61,.1);box-shadow:0 0 0 4px rgba(239,108,26,.22)}
-button.cta{padding:0 24px;border-radius:14px;color:var(--ink);font-family:var(--disp);font-size:15px;font-weight:700;
-  letter-spacing:-.01em;cursor:pointer;white-space:nowrap}
+button.cta{padding:0 24px;border-radius:14px;color:var(--ink);font-family:var(--sans);font-size:15px;font-weight:600;
+  letter-spacing:.005em;cursor:pointer;white-space:nowrap}
 button.cta:hover{transform:translateY(-2px)}
 button.cta:active,button.cta.lit{background:var(--accent);color:var(--accent-ink);border-color:var(--accent-strong);box-shadow:0 10px 28px -6px rgba(239,108,26,.6)}
 
@@ -127,12 +146,13 @@ button.cta:active,button.cta.lit{background:var(--accent);color:var(--accent-ink
 .ticker-copy b{color:var(--accent);font-weight:700;margin:0 20px;opacity:.85}
 @keyframes ticker{from{transform:translateX(0)}to{transform:translateX(-50%)}}
 @media (prefers-reduced-motion:reduce){.ticker-track{animation:none}}
-@media (prefers-reduced-motion:reduce){.fill{transition:none}#grain{animation:none}.panel{animation:none}}
+@media (prefers-reduced-motion:reduce){.fill{transition:none}#grain{animation:none}.panel{animation:none}.sparkle{animation:none}}
 @media(max-width:600px){.row{flex-direction:column}.step{grid-template-columns:120px 1fr 40px}.gaugewrap{gap:24px}}
 </style>
 </head>
 <body>
-<canvas id="bg"></canvas>
+<div id="grid" aria-hidden="true"></div>
+<div id="glow" aria-hidden="true"></div>
 <div id="grain"></div>
 <div id="vignette"></div>
 
@@ -146,11 +166,20 @@ button.cta:active,button.cta.lit{background:var(--accent);color:var(--accent-ink
     </svg>
     <span class="wm">Helpe<span class="wm-r">r<span class="wm-plus">+</span></span>&nbsp;<span class="wm-bot">Bot</span></span>
   </span>
+  <span class="brandmark" aria-hidden="true">
+    <span class="bm-label">on-device · no server</span>
+    <svg class="sparkle" viewBox="0 0 24 24" width="18" height="18">
+      <g stroke="var(--accent)" stroke-width="1.1" stroke-linecap="round">
+        <line x1="12" y1="2" x2="12" y2="22"/><line x1="2" y1="12" x2="22" y2="12"/>
+        <line x1="5" y1="5" x2="19" y2="19"/><line x1="19" y1="5" x2="5" y2="19"/>
+      </g>
+    </svg>
+  </span>
 </header>
 
 <main class="wrap">
   <section class="hero">
-    <h1>Your cybersecurity companion.</h1>
+    <h1>Your cybersecurity <em>companion.</em></h1>
     <p class="lead">Helper Bot handles your primary security needs — starting with your code. Point it at a public GitHub repo and it rates your security out of 100, then hardens it by adding files only, never changing a line of yours.</p>
 
     <div class="row">
@@ -205,121 +234,19 @@ button.cta:active,button.cta.lit{background:var(--accent);color:var(--accent-ink
   </footer>
 </main>
 <script>
-/* ---- animated grainy neon-code background ----
-   Optimised: glyphs are baked once into GPU sprites and blitted (no per-frame paths or
-   shadowBlur); each frame touches only the lit band of each column (a small part of the grid);
-   requestAnimationFrame is uncapped so it runs at the display's native rate (120fps on a 120Hz
-   screen); state is held in typed arrays; it pauses when the tab is hidden. */
+/* ---- subtle cursor light-pool over the grid (no canvas, idle = zero cost) ---- */
 (function(){
-  const cv = document.getElementById('bg');
-  const ctx = cv.getContext('2d', {alpha:false, desynchronized:true});
-  const reduce = matchMedia('(prefers-reduced-motion:reduce)').matches;
-  const HUES = [320, 182, 50, 128, 0, 210, 280]; // magenta cyan yellow green red blue violet
-  let dpr, W, H, cell, cols, rows, col, sprites, spW, half, base, running=false;
-  let mx=-1, my=-1, lx=0, ly=0, hasPointer=false; // cursor + eased follow
-  const rnd = s => (Math.sin(s*127.1)*43758.5453)%1;
-
-  function rr(g,x,y,w,h,r){ g.beginPath(); g.moveTo(x+r,y);
-    g.arcTo(x+w,y,x+w,y+h,r); g.arcTo(x+w,y+h,x,y+h,r); g.arcTo(x,y+h,x,y,r); g.arcTo(x,y,x+w,y,r); g.closePath(); }
-
-  // Bake one glowing pixel-block sprite per hue, once. Per-cell size scales the blit; brightness = alpha.
-  function bakeSprites(){
-    sprites = {}; spW = Math.round(cell*2.0); half = spW/2;
-    for(const hue of HUES){
-      const o = document.createElement('canvas'); o.width = o.height = spW;
-      const g = o.getContext('2d');
-      g.translate(half, half);
-      const s = cell*0.8, r = s*0.16;
-      g.shadowBlur = cell*0.6; g.shadowColor = `hsl(${hue},95%,60%)`;
-      g.fillStyle = `hsl(${hue},90%,60%)`;
-      rr(g,-s/2,-s/2,s,s,r); g.fill();        // block + soft glow
-      g.shadowBlur = 0;
-      rr(g,-s/2,-s/2,s,s,r); g.fill();        // brighter solid core over the glow
-      sprites[hue] = o;
-    }
+  const glow = document.getElementById('glow');
+  if(!glow || matchMedia('(prefers-reduced-motion:reduce)').matches) return;
+  let tx=innerWidth/2, ty=innerHeight*0.38, cx=tx, cy=ty, raf=0, shown=false;
+  function loop(){
+    cx+=(tx-cx)*0.12; cy+=(ty-cy)*0.12;
+    glow.style.setProperty('--mx', cx.toFixed(1)+'px');
+    glow.style.setProperty('--my', cy.toFixed(1)+'px');
+    if(Math.abs(tx-cx)>0.4 || Math.abs(ty-cy)>0.4) raf=requestAnimationFrame(loop); else raf=0;
   }
-
-  function build(){
-    dpr = Math.min(1, devicePixelRatio||1) * 0.5; // low-res + pixelated upscale → chunky pixels
-    W = cv.width = Math.floor(innerWidth*dpr);
-    H = cv.height = Math.floor(innerHeight*dpr);
-    cell = Math.max(14, Math.round(18*dpr));
-    cols = Math.ceil(W/cell)+1; rows = Math.ceil(H/cell)+1;
-    const n = cols*rows;
-    col = { on:new Uint8Array(n), hue:new Uint8Array(n), sz:new Float32Array(n),
-            ph:new Float32Array(n), sp:new Float32Array(n), am:new Float32Array(n) };
-    for(let c=0;c<cols;c++) for(let r=0;r<rows;r++){
-      const i=c*rows+r;
-      if(Math.abs(rnd(c*31.7+r*7.3))>0.4){
-        col.on[i]=1;
-        col.hue[i]=(Math.abs(rnd(c*5.1+r*2.9))*HUES.length)|0;
-        col.sz[i]=0.4+Math.abs(rnd(c*7.7+r*3.1))*0.6;   // block size, 0.4..1.0 of a cell
-        col.ph[i]=Math.abs(rnd(c*2.2+r*9.1))*6.28;
-        col.sp[i]=0.35+Math.abs(rnd(c*1.7+r*5.5))*1.2;  // independent twinkle speed
-        const a=Math.abs(rnd(c*4.3+r*2.7)); col.am[i]=a*a; // few strong glowers, many faint
-      }
-    }
-    bakeSprites();
-    buildBase();
-  }
-
-  // Dim always-on layer so the whole grid is faintly covered; rendered once, blitted per frame.
-  function buildBase(){
-    base = document.createElement('canvas'); base.width=W; base.height=H;
-    const g = base.getContext('2d'); g.globalCompositeOperation='lighter';
-    for(let c=0;c<cols;c++) for(let r=0;r<rows;r++){
-      const i=c*rows+r; if(!col.on[i]) continue;
-      const s=spW*col.sz[i];
-      g.globalAlpha = 0.12 + 0.05*col.am[i];
-      g.drawImage(sprites[HUES[col.hue[i]]], c*cell+cell/2-s/2, r*cell+cell/2-s/2, s, s);
-    }
-  }
-
-  function frame(t){
-    const tt = t/1000;
-    ctx.globalCompositeOperation='source-over'; ctx.globalAlpha=1;
-    ctx.fillStyle='#06080c'; ctx.fillRect(0,0,W,H);
-    ctx.drawImage(base,0,0);            // dim coverage layer (single cheap blit)
-    ctx.globalCompositeOperation='lighter';
-    for(let c=0;c<cols;c++) for(let r=0;r<rows;r++){   // only blocks currently glowing are drawn
-      const i=c*rows+r; if(!col.on[i]) continue;
-      const pulse = Math.sin(tt*col.sp[i]+col.ph[i]);
-      if(pulse<=0.55) continue;                         // scattered — "here and there"
-      let b = (pulse-0.55)/0.45 * (0.5+0.5*col.am[i]);
-      if(b<=0.04) continue;
-      ctx.globalAlpha = b>1?1:b;
-      const s=spW*col.sz[i];
-      ctx.drawImage(sprites[HUES[col.hue[i]]], c*cell+cell/2-s/2, r*cell+cell/2-s/2, s, s);
-    }
-    // cursor-reactive pool of light — eased follow for fluidity, small window so it's cheap
-    if(hasPointer){
-      lx += (mx-lx)*0.16; ly += (my-ly)*0.16;
-      const bx=lx*dpr, by=ly*dpr, R=5;
-      const cc0=(bx/cell)|0, cr0=(by/cell)|0;
-      for(let dc=-R;dc<=R;dc++) for(let dr=-R;dr<=R;dr++){
-        const c=cc0+dc, r=cr0+dr; if(c<0||r<0||c>=cols||r>=rows) continue;
-        const i=c*rows+r; if(!col.on[i]) continue;
-        const ex=(c*cell+cell/2-bx)/cell, ey=(r*cell+cell/2-by)/cell;
-        const d=Math.sqrt(ex*ex+ey*ey); if(d>R) continue;
-        let b=1-d/R; b*=b; if(b<=0.04) continue;
-        ctx.globalAlpha=b;
-        const s=spW*col.sz[i];
-        ctx.drawImage(sprites[HUES[col.hue[i]]], c*cell+cell/2-s/2, r*cell+cell/2-s/2, s, s);
-      }
-    }
-    ctx.globalAlpha=1;
-    if(running) requestAnimationFrame(frame);
-  }
-  addEventListener('pointermove', e=>{ if(!hasPointer){ lx=e.clientX; ly=e.clientY; } mx=e.clientX; my=e.clientY; hasPointer=true; }, {passive:true});
-  addEventListener('pointerleave', ()=>{ hasPointer=false; });
-  function start(){ if(running||reduce) return; running=true; requestAnimationFrame(frame); }
-  function stop(){ running=false; }
-
-  build();
-  if(reduce){ frame(0); }           // one static frame, no loop
-  else start();
-  document.addEventListener('visibilitychange', ()=>{ document.hidden ? stop() : start(); });
-  let rz; addEventListener('resize', ()=>{ clearTimeout(rz); rz=setTimeout(()=>{ build(); if(reduce) frame(0); }, 200); });
+  addEventListener('pointermove', (e)=>{ tx=e.clientX; ty=e.clientY; if(!shown){shown=true; cx=tx; cy=ty; glow.classList.add('on');} if(!raf) raf=requestAnimationFrame(loop); }, {passive:true});
+  addEventListener('pointerleave', ()=>{ glow.classList.remove('on'); });
 })();
 
 /* ---- score demo ---- */

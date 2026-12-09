@@ -223,93 +223,22 @@ document.addEventListener('click', (e) => {
   g.classList.add('lit');
 });
 
-/* ---- animated grainy neon pixel-block background (cursor-reactive, low-RAM) ---- */
+/* ---- subtle cursor light-pool over the grid (no canvas, idle = zero cost) ---- */
 (function () {
-  const cv = document.getElementById('bg');
-  if (!cv) return;
-  const ctx = cv.getContext('2d', { alpha: false, desynchronized: true });
-  const reduce = matchMedia('(prefers-reduced-motion:reduce)').matches;
-  const HUES = [320, 182, 50, 128, 0, 210, 280];
-  let dpr, W, H, cell, cols, rows, col, sprites, spW, half, base, running = false;
-  let mx = -1, my = -1, lx = 0, ly = 0, hasPointer = false;
-  const rnd = (s) => (Math.sin(s * 127.1) * 43758.5453) % 1;
-  function rr(g, x, y, w, h, r) { g.beginPath(); g.moveTo(x + r, y); g.arcTo(x + w, y, x + w, y + h, r); g.arcTo(x + w, y + h, x, y + h, r); g.arcTo(x, y + h, x, y, r); g.arcTo(x, y, x + w, y, r); g.closePath(); }
-  function bakeSprites() {
-    sprites = {}; spW = Math.round(cell * 2.0); half = spW / 2;
-    for (const hue of HUES) {
-      const o = document.createElement('canvas'); o.width = o.height = spW;
-      const g = o.getContext('2d'); g.translate(half, half);
-      const s = cell * 0.8, r = s * 0.16;
-      g.shadowBlur = cell * 0.6; g.shadowColor = `hsl(${hue},95%,60%)`; g.fillStyle = `hsl(${hue},90%,60%)`;
-      rr(g, -s / 2, -s / 2, s, s, r); g.fill(); g.shadowBlur = 0; rr(g, -s / 2, -s / 2, s, s, r); g.fill();
-      sprites[hue] = o;
-    }
+  const glow = document.getElementById('glow');
+  if (!glow || matchMedia('(prefers-reduced-motion:reduce)').matches) return;
+  let tx = innerWidth / 2, ty = innerHeight * 0.38, cx = tx, cy = ty, raf = 0, shown = false;
+  function loop() {
+    cx += (tx - cx) * 0.12; cy += (ty - cy) * 0.12;
+    glow.style.setProperty('--mx', cx.toFixed(1) + 'px');
+    glow.style.setProperty('--my', cy.toFixed(1) + 'px');
+    if (Math.abs(tx - cx) > 0.4 || Math.abs(ty - cy) > 0.4) raf = requestAnimationFrame(loop);
+    else raf = 0;
   }
-  function build() {
-    dpr = Math.min(1, devicePixelRatio || 1) * 0.5;
-    W = cv.width = Math.floor(innerWidth * dpr); H = cv.height = Math.floor(innerHeight * dpr);
-    cell = Math.max(14, Math.round(18 * dpr));
-    cols = Math.ceil(W / cell) + 1; rows = Math.ceil(H / cell) + 1;
-    const n = cols * rows;
-    col = { on: new Uint8Array(n), hue: new Uint8Array(n), sz: new Float32Array(n), ph: new Float32Array(n), sp: new Float32Array(n), am: new Float32Array(n) };
-    for (let c = 0; c < cols; c++) for (let r = 0; r < rows; r++) {
-      const i = c * rows + r;
-      if (Math.abs(rnd(c * 31.7 + r * 7.3)) > 0.4) {
-        col.on[i] = 1;
-        col.hue[i] = (Math.abs(rnd(c * 5.1 + r * 2.9)) * HUES.length) | 0;
-        col.sz[i] = 0.4 + Math.abs(rnd(c * 7.7 + r * 3.1)) * 0.6;
-        col.ph[i] = Math.abs(rnd(c * 2.2 + r * 9.1)) * 6.28;
-        col.sp[i] = 0.35 + Math.abs(rnd(c * 1.7 + r * 5.5)) * 1.2;
-        const a = Math.abs(rnd(c * 4.3 + r * 2.7)); col.am[i] = a * a;
-      }
-    }
-    bakeSprites(); buildBase();
-  }
-  function buildBase() {
-    base = document.createElement('canvas'); base.width = W; base.height = H;
-    const g = base.getContext('2d'); g.globalCompositeOperation = 'lighter';
-    for (let c = 0; c < cols; c++) for (let r = 0; r < rows; r++) {
-      const i = c * rows + r; if (!col.on[i]) continue;
-      const s = spW * col.sz[i]; g.globalAlpha = 0.12 + 0.05 * col.am[i];
-      g.drawImage(sprites[HUES[col.hue[i]]], c * cell + cell / 2 - s / 2, r * cell + cell / 2 - s / 2, s, s);
-    }
-  }
-  function frame(t) {
-    const tt = t / 1000;
-    ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = 1;
-    ctx.fillStyle = '#0a0705'; ctx.fillRect(0, 0, W, H);
-    ctx.drawImage(base, 0, 0);
-    ctx.globalCompositeOperation = 'lighter';
-    for (let c = 0; c < cols; c++) for (let r = 0; r < rows; r++) {
-      const i = c * rows + r; if (!col.on[i]) continue;
-      const pulse = Math.sin(tt * col.sp[i] + col.ph[i]); if (pulse <= 0.55) continue;
-      let b = (pulse - 0.55) / 0.45 * (0.5 + 0.5 * col.am[i]); if (b <= 0.04) continue;
-      ctx.globalAlpha = b > 1 ? 1 : b;
-      const s = spW * col.sz[i];
-      ctx.drawImage(sprites[HUES[col.hue[i]]], c * cell + cell / 2 - s / 2, r * cell + cell / 2 - s / 2, s, s);
-    }
-    if (hasPointer) {
-      lx += (mx - lx) * 0.16; ly += (my - ly) * 0.16;
-      const bx = lx * dpr, by = ly * dpr, R = 5, cc0 = (bx / cell) | 0, cr0 = (by / cell) | 0;
-      for (let dc = -R; dc <= R; dc++) for (let dr = -R; dr <= R; dr++) {
-        const c = cc0 + dc, r = cr0 + dr; if (c < 0 || r < 0 || c >= cols || r >= rows) continue;
-        const i = c * rows + r; if (!col.on[i]) continue;
-        const ex = (c * cell + cell / 2 - bx) / cell, ey = (r * cell + cell / 2 - by) / cell;
-        const d = Math.sqrt(ex * ex + ey * ey); if (d > R) continue;
-        let b = 1 - d / R; b *= b; if (b <= 0.04) continue;
-        ctx.globalAlpha = b; const s = spW * col.sz[i];
-        ctx.drawImage(sprites[HUES[col.hue[i]]], c * cell + cell / 2 - s / 2, r * cell + cell / 2 - s / 2, s, s);
-      }
-    }
-    ctx.globalAlpha = 1;
-    if (running) requestAnimationFrame(frame);
-  }
-  addEventListener('pointermove', (e) => { if (!hasPointer) { lx = e.clientX; ly = e.clientY; } mx = e.clientX; my = e.clientY; hasPointer = true; }, { passive: true });
-  addEventListener('pointerleave', () => { hasPointer = false; });
-  function start() { if (running || reduce) return; running = true; requestAnimationFrame(frame); }
-  function stop() { running = false; }
-  build();
-  if (reduce) frame(0); else start();
-  document.addEventListener('visibilitychange', () => { document.hidden ? stop() : start(); });
-  let rz; addEventListener('resize', () => { clearTimeout(rz); rz = setTimeout(() => { build(); if (reduce) frame(0); }, 200); });
+  addEventListener('pointermove', (e) => {
+    tx = e.clientX; ty = e.clientY;
+    if (!shown) { shown = true; cx = tx; cy = ty; glow.classList.add('on'); }
+    if (!raf) raf = requestAnimationFrame(loop);
+  }, { passive: true });
+  addEventListener('pointerleave', () => { glow.classList.remove('on'); });
 })();
