@@ -1,7 +1,7 @@
 /* Helper Bot — live site. Technical-grotesk, orange, glass, animated pixel-block background. */
 :root{
-  --bg:#faf8f4; --panel:rgba(255,255,255,.72); --panel-solid:#ffffff;
-  --line:rgba(28,18,10,.12); --ink:#1a140f; --ink-soft:#5f534a; --ink-faint:#8a7c6f;
+  --bg:#ffffff; --panel:rgba(255,255,255,.72); --panel-solid:#ffffff;
+  --line:rgba(28,18,10,.12); --ink:#1a140f; --ink-soft:#5f534a; --ink-faint:#736657;
   --accent:#ec6a1a; --accent-strong:#d2590f; --accent-ink:#2a1505;
   --crit:#e0463a; --high:#c6821c; --mid:#c6821c; --good:#cf6e16;
   --sage:#d2590f; --sage-deep:#cf6e16; --ivory:rgba(28,18,10,.05);
