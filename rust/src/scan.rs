@@ -233,7 +233,9 @@ fn project_checks(_root: &str, files: &[String], texts: &HashMap<String, String>
         .iter()
         .filter(|f| [".js", ".mjs", ".cjs", ".ts"].iter().any(|e| f.ends_with(e)))
         .collect();
-    let alltext: String = js.iter().map(|f| texts.get(*f).cloned().unwrap_or_default()).collect::<Vec<_>>().join("\n");
+    // Ask "does any JS file contain X?" by scanning lazily and stopping at the first hit,
+    // instead of copying every JS file into one big string (saves a full second copy of the code).
+    let any_js = |pat: &str| js.iter().any(|f| texts.get(*f).map(|t| is_match(pat, t)).unwrap_or(false));
 
     let express = rx(r#"=\s*express\(\s*\)"#);
     let mut app_file = None;
@@ -254,7 +256,7 @@ fn project_checks(_root: &str, files: &[String], texts: &HashMap<String, String>
     };
 
     if let Some(ref af) = app_file {
-        if !is_match(r#"\bhelmet\b"#, &alltext) {
+        if !any_js(r#"\bhelmet\b"#) {
             out.push(pf("PRJ-NO-HEADERS", "high", "Security headers are missing",
                 "Without headers such as Content-Security-Policy and HSTS, browsers give fewer protections against XSS, clickjacking and sniffing.",
                 "Add helmet as middleware.", af, app_line, "CWE-693", "A05 Security Misconfiguration", Some("security_middleware"), "auto"));
@@ -270,7 +272,7 @@ fn project_checks(_root: &str, files: &[String], texts: &HashMap<String, String>
             }
         }
         if let Some((lf, ll)) = login {
-            if !is_match(r#"rateLimit|rate-limit|express-slow-down"#, &alltext) {
+            if !any_js(r#"rateLimit|rate-limit|express-slow-down"#) {
                 out.push(pf("PRJ-NO-RATELIMIT", "high", "Login has no rate limit",
                     "An attacker can try thousands of passwords per minute against this login.",
                     "Limit login, signup and reset attempts per IP.", &lf, ll, "CWE-307",

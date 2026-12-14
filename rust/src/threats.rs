@@ -232,8 +232,11 @@ fn tf(rid: &str, sev: &str, cwe: &str, title: &str, explain: &str, fix: &str, fi
 
 pub fn extra_checks(files: &[String], texts: &HashMap<String, String>, eps: &[EntryPoint]) -> Vec<Finding> {
     let mut out = Vec::new();
-    let alltext: String = texts.values().cloned().collect::<Vec<_>>().join("\n");
-    let has_rate = rx(RATE_HINT).is_match(&alltext).unwrap_or(false);
+    // Answer whole-repo yes/no questions by scanning files lazily and stopping at the first
+    // hit, instead of cloning every file into one giant string (which doubled peak memory).
+    let any_file = |pat: &str| texts.values().any(|t| rx(pat).is_match(t).unwrap_or(false));
+    let has_rate = any_file(RATE_HINT);
+    let has_prod_server = any_file(r#"gunicorn|waitress|uwsgi"#);
     let login_rx = rx(r#"(?i)login|signin|signup|register|reset"#);
 
     let mut seen_paths: HashSet<(String, String)> = HashSet::new();
@@ -342,7 +345,7 @@ pub fn extra_checks(files: &[String], texts: &HashMap<String, String>, eps: &[En
                 }
             }
         }
-        if ext == ".py" && rx(r#"\.run\("#).is_match(text).unwrap_or(false) && text.contains("Flask(") && !rx(r#"gunicorn|waitress|uwsgi"#).is_match(&alltext).unwrap_or(false) {
+        if ext == ".py" && rx(r#"\.run\("#).is_match(text).unwrap_or(false) && text.contains("Flask(") && !has_prod_server {
             let line = lines.iter().position(|l| rx(r#"app\.run\("#).is_match(l).unwrap_or(false)).map(|i| i + 1).unwrap_or(0);
             if line > 0 {
                 out.push(tf("TH-DEV-SERVER", "low", "CWE-497", "Flask development server used to serve the app",
