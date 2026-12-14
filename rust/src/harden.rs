@@ -288,6 +288,22 @@ fn plan_additions(target: &str, findings: &[Finding], _texts: &HashMap<String, S
             vec![], false));
     }
 
+    // Application-layer (L7) DoS hardening for Express: global rate limit, progressive
+    // slow-down, and slow-loris timeouts. Honest about not stopping a volumetric DDoS.
+    if let Some((app_file, line, var)) = &app.express {
+        let d = dirname(app_file);
+        let rel = if d.is_empty() { "helperbot-dos.js".to_string() } else { format!("{d}/helperbot-dos.js") };
+        adds.push(addition(&rel, EXPRESS_DOS.to_string(),
+            "Application-layer DoS protection: per-IP rate limit, progressive slow-down and slow-loris timeouts (not volumetric DDoS — see the notes)",
+            &[], &["TH-PUBLIC-NO-LIMIT"],
+            vec![
+                format!("In `{app_file}`, right after line {line} (`const {var} = express()`), add:\n\n  ```js\n  const dosProtect = require('./helperbot-dos'); dosProtect({var});\n  ```"),
+                format!("Cap request body size on your parsers, e.g. `{var}.use(express.json({{ limit: '100kb' }}));` (and the same `limit` on `express.urlencoded`)."),
+                format!("Where you call `{var}.listen(...)`, keep the server and guard it:\n\n  ```js\n  const server = {var}.listen(PORT);\n  dosProtect.guardServer(server);\n  ```"),
+                "Install its package: `npm install express-rate-limit` (optional: `express-slow-down` for progressive delays).".to_string(),
+            ], vec![], false));
+    }
+
     let firewall_rules: Vec<String> = rules.iter().filter(|r| r.starts_with("INFRA-FIREWALL")).map(|s| s.to_string()).collect();
     if app.server || !firewall_rules.is_empty() || !app.dockerfiles.is_empty() || rules.contains("PY-BIND-ALL") {
         let ports: Vec<String> = app.ports.iter().filter(|p| **p != 80 && **p != 443).map(|p| p.to_string()).collect();
@@ -314,10 +330,15 @@ fn plan_additions(target: &str, findings: &[Finding], _texts: &HashMap<String, S
             vec!["Copy to `/etc/nginx/helperbot-http.conf` and add `include /etc/nginx/helperbot-http.conf;` inside `http { }`".to_string()],
             vec![], false));
         adds.push(addition(&format!("{OUT}/nginx/helperbot-server.conf"), NGINX_SERVER.replace("__PORT__", &port.to_string()),
-            "nginx: security headers, rate limiting, and blocks requests for .env, .git and backups",
+            "nginx: security headers, rate + connection limits, slow-loris timeouts, and blocks requests for .env, .git and backups",
             &[], &["PRJ-NO-HEADERS", "TH-PUBLIC-NO-LIMIT", "SEC-ENV-COMMITTED", "EXPOSED-FILE"],
             vec!["Copy to `/etc/nginx/helperbot-server.conf`, add `include /etc/nginx/helperbot-server.conf;` inside each `server { }`, then `nginx -t && systemctl reload nginx`".to_string()],
             vec![], false));
+
+        // Honest explainer: what the L7 files cover, and why volumetric DDoS needs a CDN/WAF.
+        adds.push(addition(&format!("{OUT}/ddos-and-dos.md"), DOS_NOTES.to_string(),
+            "How the added files handle application-layer DoS, and why a real volumetric DDoS needs a CDN/WAF in front",
+            &[], &[], vec![], vec![], false));
     }
 
     if !firewall_rules.is_empty() {

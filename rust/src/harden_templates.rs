@@ -47,6 +47,115 @@ def harden(app, login_limit=10, window_seconds=900):
     return app
 "#;
 
+pub const EXPRESS_DOS: &str = r#"// Added by Helper Bot — application-layer (L7) DoS hardening for an Express app.
+//
+// What this does: caps how fast any one address can hit your routes, slows abusive
+// clients down as they approach the limit, and drops connections that open and then
+// stall (slow-loris). It raises the cost of abuse and stops a single misbehaving
+// client from taking you down.
+//
+// What this does NOT do: stop a large volumetric DDoS. A flood big enough to saturate
+// your bandwidth has to be absorbed upstream by a CDN / WAF (Cloudflare, AWS Shield +
+// WAF, Vercel Firewall). See helperbot-hardening/ddos-and-dos.md for that side.
+//
+// Switch on: see the report. Undo: delete this file and the lines that use it.
+
+let rateLimit = null, slowDown = null;
+try { rateLimit = require('express-rate-limit'); }
+catch (e) { console.warn('[helperbot] global rate limit OFF — run: npm install express-rate-limit'); }
+try { slowDown = require('express-slow-down'); }
+catch (e) { /* optional: npm install express-slow-down to enable progressive delays */ }
+
+const WINDOW_MS = 60 * 1000;
+const MAX_PER_MIN = Number(process.env.HELPERBOT_RATE_MAX || 120); // requests per address per minute
+
+// Mount global rate limiting (and progressive slow-down, if installed) on every route.
+function dosProtect(app) {
+  if (rateLimit) {
+    app.use(rateLimit({
+      windowMs: WINDOW_MS,
+      limit: MAX_PER_MIN,
+      standardHeaders: 'draft-7',
+      legacyHeaders: false,
+      message: { error: 'Too many requests — slow down.' },
+    }));
+  }
+  if (slowDown) {
+    const softAt = Math.max(1, Math.floor(MAX_PER_MIN / 2));
+    app.use(slowDown({
+      windowMs: WINDOW_MS,
+      delayAfter: softAt,
+      delayMs: (used) => (used - softAt) * 50, // +50ms per request over the soft limit
+      maxDelayMs: 2000,
+    }));
+  }
+  return app;
+}
+
+// Apply to the http.Server that app.listen() returns, so connections that open and
+// then send their request slowly (slow-loris) are dropped instead of tying up a worker.
+dosProtect.guardServer = function guardServer(server) {
+  server.headersTimeout = 15 * 1000;   // headers must arrive within 15s
+  server.requestTimeout = 30 * 1000;   // the whole request must arrive within 30s
+  server.keepAliveTimeout = 10 * 1000; // close idle keep-alive sockets after 10s
+  return server;
+};
+
+module.exports = dosProtect;
+"#;
+
+pub const DOS_NOTES: &str = r#"# Blocking and handling DoS / DDoS
+
+Helper Bot can harden the **application layer** of your app against abuse, but it
+cannot, on its own, stop a large **volumetric** DDoS. This note explains the
+difference and what to do about each — honestly, so the score and the files don't
+imply a shield that isn't there.
+
+## Two different attacks
+
+**Application-layer (L7) DoS** — someone hammers an expensive endpoint, or opens
+many slow connections to exhaust your workers. This is the part Helper Bot reduces
+**in your code**, with the files it added:
+
+- Per-address request rate limiting on every route (`helperbot-dos.js` for an
+  Express app; the `limit_req` zones under `helperbot-hardening/nginx/` for nginx).
+- Progressive slow-down and a per-address cap on simultaneous connections.
+- Request body-size caps, so one request can't exhaust memory.
+- Short header / request / keep-alive timeouts, which drop slow-loris connections.
+
+These are real protection: they raise the cost of abuse and stop a single
+misbehaving client from taking you down.
+
+**Volumetric / network-layer (L3–L4) DDoS** — a flood from many machines, large
+enough to saturate your bandwidth or your load balancer before a request ever
+reaches your code. **No file in your repository can absorb this.** It can only be
+handled *upstream*, by infrastructure in front of your app that has the capacity to
+soak up or scrub the flood.
+
+## For the volumetric side (outside the code)
+
+Put your app behind a network that does DDoS mitigation for you:
+
+- **Cloudflare** — proxy your DNS through it; its network absorbs L3/L4 floods, and
+  you can turn on "Under Attack" mode and WAF rate rules.
+- **AWS** — AWS Shield (Standard is automatic; Advanced for larger targets) plus
+  AWS WAF in front of CloudFront / ALB / API Gateway.
+- **Vercel / Netlify / Fastly** — if you deploy there, enable their edge firewall /
+  DDoS protection and rate rules.
+
+Also help yourself absorb spikes: turn on autoscaling, cache aggressively at the
+CDN so most requests never reach your origin, and keep the origin's real IP hidden
+so an attacker can't bypass the proxy.
+
+## Honest summary
+
+- Added files + the switch-on steps → good L7 protection against abuse and small floods.
+- A CDN / WAF in front → the only thing that handles a real volumetric DDoS.
+
+Helper Bot does the first and points you at the second. It does not pretend to block
+a DDoS it cannot see.
+"#;
+
 pub const UFW_SCRIPT: &str = r#"#!/usr/bin/env bash
 # Added by Helper Bot: host firewall for the server this app runs on (ufw).
 # Nothing here has been run. Review it, then run it ON THE SERVER:
@@ -100,7 +209,10 @@ pub const NGINX_HTTP: &str = r#"# Added by Helper Bot. Put this inside the http 
 server_tokens off;
 limit_req_zone $binary_remote_addr zone=helperbot_general:10m rate=20r/s;
 limit_req_zone $binary_remote_addr zone=helperbot_login:10m rate=5r/m;
+# Cap how many connections one address can hold open at once (slow-loris / socket exhaustion).
+limit_conn_zone $binary_remote_addr zone=helperbot_conn:10m;
 limit_req_status 429;
+limit_conn_status 429;
 "#;
 
 pub const NGINX_SERVER: &str = r#"# Added by Helper Bot. Put this inside each server { } block:
@@ -109,6 +221,11 @@ pub const NGINX_SERVER: &str = r#"# Added by Helper Bot. Put this inside each se
 
 client_max_body_size 10m;
 limit_req zone=helperbot_general burst=40 nodelay;
+limit_conn helperbot_conn 20;            # at most 20 simultaneous connections per address
+# Drop clients that open a connection and then send their request slowly (slow-loris DoS):
+client_body_timeout 10s;
+client_header_timeout 10s;
+send_timeout 10s;
 
 add_header X-Content-Type-Options "nosniff" always;
 add_header X-Frame-Options "DENY" always;
