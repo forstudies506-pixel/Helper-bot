@@ -4,6 +4,7 @@ pub mod guard;
 pub mod harden;
 pub mod infra;
 pub mod model;
+pub mod profile;
 pub mod rules;
 pub mod scan;
 pub mod threats;

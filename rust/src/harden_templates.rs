@@ -331,6 +331,23 @@ helperbot-out
 helperbot-hardening
 "#;
 
+pub const STATIC_HEADERS: &str = r#"# Added by Helper Bot — security headers for a static site.
+# Netlify and Cloudflare Pages read a file named "_headers" at the publish root.
+# Copy this file there (next to your built index.html). For Vercel, put the same
+# values in a "headers" block in vercel.json instead.
+#
+# Tighten the Content-Security-Policy to the hosts your site actually uses before
+# relying on it — a too-strict CSP will block your own scripts/styles.
+/*
+  Content-Security-Policy: default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
+  Permissions-Policy: camera=(), microphone=(), geolocation=()
+  X-Frame-Options: DENY
+  # Turn on once the whole site is served over HTTPS:
+  # Strict-Transport-Security: max-age=31536000; includeSubDomains
+"#;
+
 pub const SECURITY_MD: &str = r#"# Security policy
 
 <!-- Added by Helper Bot. Replace the placeholder below with a real address you read. -->

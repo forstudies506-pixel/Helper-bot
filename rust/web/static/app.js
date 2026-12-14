@@ -75,12 +75,78 @@ async function poll(id) {
     const j = await r.json();
     renderStages(j.stages || [], j.stage, j.status);
     if (j.status === 'error') { showError(j.error || 'Something went wrong.'); go.disabled = false; return; }
-    if (j.status === 'done') { renderResult(j); go.disabled = false; return; }
+    if (j.status === 'awaiting_profile') { renderProfileConfirm(id, j.detection || {}); return; }
+    if (j.status === 'done') { hideProfileConfirm(); renderResult(j); go.disabled = false; return; }
     setTimeout(() => poll(id), 900);
   } catch (err) {
     showError('Lost contact with the server. ' + err.message);
     go.disabled = false;
   }
+}
+
+let _profileShownFor = null;
+function hideProfileConfirm() {
+  const box = $('profile-confirm');
+  box.classList.add('hidden');
+  box.innerHTML = '';
+  _profileShownFor = null;
+}
+function renderProfileConfirm(id, det) {
+  if (_profileShownFor === id) return; // already shown; don't rebuild under the poll
+  _profileShownFor = id;
+  const box = $('profile-confirm');
+  box.innerHTML = '';
+  const opts = det.options || [];
+  const chosen = det.detected || 'generic';
+  const confident = !!det.confident;
+
+  const head = el('div', 'pc-head');
+  head.append(el('span', 'pc-eyebrow', 'What is this project?'));
+  const chosenLabel = (opts.find((o) => o.slug === chosen) || {}).label || 'General web project';
+  head.append(el('h3', 'pc-title', confident ? `Detected: ${chosenLabel}` : `Best guess: ${chosenLabel}`));
+  head.append(el('p', 'pc-sub', confident
+    ? 'Confirm the type so the hardening is tailored to it, or pick another.'
+    : 'Not fully sure — pick the closest type so the measures fit your product.'));
+  box.append(head);
+
+  const grid = el('div', 'pc-grid');
+  opts.forEach((o) => {
+    const card = el('button', 'pc-opt glass');
+    card.type = 'button';
+    card.dataset.slug = o.slug;
+    if (o.slug === chosen) card.classList.add('sel');
+    card.append(el('span', 'pc-opt-label', o.label));
+    card.append(el('span', 'pc-opt-sum', o.summary || ''));
+    card.addEventListener('click', () => {
+      grid.querySelectorAll('.pc-opt').forEach((c) => c.classList.remove('sel'));
+      card.classList.add('sel');
+    });
+    grid.append(card);
+  });
+  box.append(grid);
+
+  const btn = el('button', 'pc-go glass', 'Harden for this type →');
+  btn.type = 'button';
+  btn.addEventListener('click', async () => {
+    const sel = grid.querySelector('.pc-opt.sel');
+    const slug = sel ? sel.dataset.slug : chosen;
+    btn.disabled = true;
+    btn.textContent = 'Hardening…';
+    try {
+      const r = await fetch('/api/jobs/' + id + '/profile', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ profile: slug }),
+      });
+      if (!r.ok) { const e = await r.json().catch(() => ({})); throw new Error(e.error || 'could not start hardening'); }
+      hideProfileConfirm();
+      poll(id);
+    } catch (err) {
+      btn.disabled = false;
+      btn.textContent = 'Harden for this type →';
+      showError(err.message);
+    }
+  });
+  box.append(btn);
+  box.classList.remove('hidden');
 }
 
 function el(tag, cls, text) {
@@ -95,8 +161,9 @@ function renderResult(j) {
   $('run-meta').textContent = `${d.ref} · ${d.commit} · ${(d.zip_bytes / 1024).toFixed(0)} KB`;
   resultSec.classList.remove('hidden');
 
+  const tailored = d.profile && d.profile.label ? `Tailored for a ${d.profile.label.toLowerCase()} · ` : '';
   $('proof-sub').textContent =
-    `${d.files_checked} files checked, ${d.files_changed} changed · ${d.added.length} files added · ${d.total} findings across ${d.entry_points} entry points`;
+    `${tailored}${d.files_checked} files checked, ${d.files_changed} changed · ${d.added.length} files added · ${d.total} findings across ${d.entry_points} entry points`;
   const dl = $('download');
   dl.setAttribute('href', j.download);
   dl.setAttribute('download', '');

@@ -56,6 +56,38 @@
         ],
         "createdAt": "2026-12-06T19:07:06.951Z",
         "reason": "user confirmed: orange neon-glow aesthetic requested; glow shadows are the intended look"
+      },
+      {
+        "rule": "marquee",
+        "value": "*",
+        "files": [
+          "rust/web/static/index.html"
+        ],
+        "createdAt": "2026-12-07T13:46:36.521Z"
+      },
+      {
+        "rule": "marquee",
+        "value": "*",
+        "files": [
+          "rust/web/static/sample.html"
+        ],
+        "createdAt": "2026-12-07T13:46:36.530Z"
+      },
+      {
+        "rule": "italic-serif-display",
+        "value": "*",
+        "files": [
+          "rust/web/static/index.html"
+        ],
+        "createdAt": "2026-12-09T16:31:39.964Z"
+      },
+      {
+        "rule": "italic-serif-display",
+        "value": "*",
+        "files": [
+          "rust/web/static/sample.html"
+        ],
+        "createdAt": "2026-12-09T16:31:39.973Z"
       }
     ]
   }

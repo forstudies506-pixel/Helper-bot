@@ -43,6 +43,7 @@ fn limits() -> Limits {
 
 const STAGES: &[(&str, &str)] = &[
     ("clone", "Fetch the repository"),
+    ("profile", "Recognise what kind of project it is"),
     ("map", "Map entry points and vulnerabilities"),
     ("harden", "Add protections as new files"),
     ("verify", "Prove no existing file changed"),
@@ -51,7 +52,7 @@ const STAGES: &[(&str, &str)] = &[
 
 struct Job {
     repo: String,
-    status: String, // running | done | error
+    status: String, // running | awaiting_profile | done | error
     stage: String,
     error: Option<String>,
     dir: PathBuf,
@@ -59,6 +60,13 @@ struct Job {
     zip_name: String,
     result: Option<Value>,
     updated: Instant,
+    // carried between phase 1 (clone + detect) and phase 2 (harden + package)
+    repo_name: String,
+    url: String,
+    sha: String,
+    branch: String,
+    src: Option<PathBuf>,
+    detection: Option<Value>,
 }
 type Jobs = Arc<Mutex<HashMap<String, Job>>>;
 type Recent = Arc<Mutex<HashMap<String, Vec<Instant>>>>;
@@ -227,6 +235,7 @@ fn summarise(spec: &Spec, sha: &str, branch: &str, th: &threats::ThreatResult, h
         "url": spec.url.trim_end_matches(".git"),
         "ref": branch,
         "commit": sha.chars().take(12).collect::<String>(),
+        "profile": { "slug": hr.arch_slug, "label": hr.arch_label, "measures": hr.measures },
         "files_checked": hr.checked,
         "files_changed": hr.changed.len(),
         "entry_points": th.entry_points.len(),
@@ -245,7 +254,17 @@ fn summarise(spec: &Spec, sha: &str, branch: &str, th: &threats::ThreatResult, h
     })
 }
 
-fn run_job(jobs: Jobs, id: String, spec: Spec, work: PathBuf) {
+fn fail_job(jobs: &Jobs, id: &str, base: &Path, msg: String) {
+    if let Some(j) = jobs.lock().unwrap().get_mut(id) {
+        j.status = "error".into();
+        j.error = Some(msg);
+        j.updated = Instant::now();
+    }
+    let _ = std::fs::remove_dir_all(base);
+}
+
+/// Phase 1: fetch the repo and recognise its archetype, then pause for the user to confirm.
+fn run_detect(jobs: Jobs, id: String, spec: Spec) {
     let lim = limits();
     let base = jobs.lock().unwrap().get(&id).map(|j| j.dir.clone()).unwrap();
     let set_stage = |s: &str| {
@@ -254,61 +273,98 @@ fn run_job(jobs: Jobs, id: String, spec: Spec, work: PathBuf) {
             j.updated = Instant::now();
         }
     };
-    let fail = |msg: String| {
-        if let Some(j) = jobs.lock().unwrap().get_mut(&id) {
-            j.status = "error".into();
-            j.error = Some(msg);
-            j.updated = Instant::now();
-        }
-        let _ = std::fs::remove_dir_all(&base);
-    };
 
     set_stage("clone");
     let src = base.join("src").join(&spec.repo);
     if let Err(e) = std::fs::create_dir_all(src.parent().unwrap()) {
-        return fail(format!("workspace error: {e}"));
+        return fail_job(&jobs, &id, &base, format!("workspace error: {e}"));
     }
     let (sha, branch) = match clone(&spec, &src, &lim) {
         Ok(v) => v,
-        Err(e) => return fail(e),
+        Err(e) => return fail_job(&jobs, &id, &base, e),
     };
     let src_str = src.to_string_lossy().into_owned();
+
+    set_stage("profile");
+    let det = crate::profile::detect_path(&src_str);
+    let det_json = json!({
+        "detected": det.chosen,
+        "label": det.label,
+        "confident": det.confident,
+        "options": crate::profile::ALL.iter().map(|a| json!({"slug": a.slug(), "label": a.label(), "summary": a.summary()})).collect::<Vec<_>>(),
+        "ranked": det.ranked,
+    });
+
+    if let Some(j) = jobs.lock().unwrap().get_mut(&id) {
+        j.sha = sha;
+        j.branch = branch;
+        j.src = Some(src);
+        j.detection = Some(det_json);
+        j.status = "awaiting_profile".into();
+        j.stage = "profile".into();
+        j.updated = Instant::now();
+    }
+}
+
+/// Phase 2: harden with the chosen archetype, verify nothing changed, and package the zip.
+fn run_harden(jobs: Jobs, id: String, arch: crate::profile::Archetype) {
+    let (base, src, repo_name, url, sha, branch) = {
+        let map = jobs.lock().unwrap();
+        let j = match map.get(&id) {
+            Some(j) => j,
+            None => return,
+        };
+        (j.dir.clone(), j.src.clone(), j.repo_name.clone(), j.url.clone(), j.sha.clone(), j.branch.clone())
+    };
+    let src = match src {
+        Some(s) => s,
+        None => return fail_job(&jobs, &id, &base, "internal error: the fetched project was lost; please try again.".into()),
+    };
+    let src_str = src.to_string_lossy().into_owned();
+    let spec = Spec { owner: String::new(), repo: repo_name.clone(), reff: None, url: url.clone(), display: jobs.lock().unwrap().get(&id).map(|j| j.repo.clone()).unwrap_or_default() };
+    let set_stage = |s: &str| {
+        if let Some(j) = jobs.lock().unwrap().get_mut(&id) {
+            j.status = "running".into();
+            j.stage = s.to_string();
+            j.updated = Instant::now();
+        }
+    };
 
     set_stage("map");
     let th = threats::analyse(&src_str);
 
     set_stage("harden");
     let out = base.join("out");
-    let hr = match harden::run(&src_str, Some(&out.to_string_lossy()), false) {
+    let hr = match harden::run_profiled(&src_str, Some(&out.to_string_lossy()), false, Some(arch)) {
         Ok(h) => h,
-        Err(e) => return fail(e),
+        Err(e) => return fail_job(&jobs, &id, &base, e),
     };
 
     set_stage("verify");
     if !hr.changed.is_empty() || !hr.original_untouched {
-        return fail("Safety check failed: an existing file changed, so nothing was produced.".into());
+        return fail_job(&jobs, &id, &base, "Safety check failed: an existing file changed, so nothing was produced.".into());
     }
     let original = harden::snapshot(&src_str);
     let hardened = harden::snapshot(&hr.target);
     if original.iter().any(|(k, v)| hardened.get(k) != Some(v)) {
-        return fail("Safety check failed: the hardened copy differs from the original.".into());
+        return fail_job(&jobs, &id, &base, "Safety check failed: the hardened copy differs from the original.".into());
     }
 
     set_stage("package");
-    let zname = format!("{}-helperbot.zip", spec.repo);
+    let zname = format!("{repo_name}-helperbot.zip");
     let zpath = base.join(&zname);
-    if let Err(e) = make_zip(&hr.target, &zpath, &format!("{}-helperbot", spec.repo)) {
-        return fail(format!("could not package the zip: {e}"));
+    if let Err(e) = make_zip(&hr.target, &zpath, &format!("{repo_name}-helperbot")) {
+        return fail_job(&jobs, &id, &base, format!("could not package the zip: {e}"));
     }
     let _ = std::fs::remove_dir_all(base.join("src"));
     let _ = std::fs::remove_dir_all(&out);
     let bytes = std::fs::metadata(&zpath).map(|m| m.len()).unwrap_or(0);
     let summary = summarise(&spec, &sha, &branch, &th, &hr, bytes);
-    let _ = work;
     if let Some(j) = jobs.lock().unwrap().get_mut(&id) {
         j.zip = Some(zpath);
         j.zip_name = zname;
         j.result = Some(summary);
+        j.src = None;
         j.status = "done".into();
         j.updated = Instant::now();
     }
@@ -386,6 +442,11 @@ fn handle(req: tiny_http::Request, jobs: &Jobs, recent: &Recent, work: &Path) {
     if method == Method::Post && path == "/api/jobs" {
         return create(req, jobs, recent, work);
     }
+    if method == Method::Post {
+        if let Some(id) = path.strip_prefix("/api/jobs/").and_then(|s| s.strip_suffix("/profile")) {
+            return choose_profile(req, jobs, id);
+        }
+    }
     let _ = req.respond(security_headers(Response::from_string("not found").with_status_code(404)));
 }
 
@@ -429,12 +490,45 @@ fn create(mut req: tiny_http::Request, jobs: &Jobs, recent: &Recent, work: &Path
         zip_name: String::new(),
         result: None,
         updated: Instant::now(),
+        repo_name: spec.repo.clone(),
+        url: spec.url.clone(),
+        sha: String::new(),
+        branch: String::new(),
+        src: None,
+        detection: None,
     });
     let jobs2 = jobs.clone();
-    let work2 = work.to_path_buf();
     let id2 = id.clone();
-    std::thread::spawn(move || run_job(jobs2, id2, spec, work2));
+    let _ = work;
+    std::thread::spawn(move || run_detect(jobs2, id2, spec));
     respond(req, json_resp(202, json!({"id": id, "repo": display})));
+}
+
+fn choose_profile(mut req: tiny_http::Request, jobs: &Jobs, id: &str) {
+    let mut body = String::new();
+    let _ = req.as_reader().take(1024).read_to_string(&mut body);
+    let slug = serde_json::from_str::<Value>(&body).ok().and_then(|v| v.get("profile").and_then(|p| p.as_str()).map(|s| s.to_string())).unwrap_or_default();
+    let arch = match crate::profile::Archetype::from_slug(&slug) {
+        Some(a) => a,
+        None => return respond(req, json_resp(400, json!({"error": "unknown project type"}))),
+    };
+    // Only a job that is paused waiting for a profile can be advanced, and only once.
+    {
+        let mut map = jobs.lock().unwrap();
+        match map.get_mut(id) {
+            Some(j) if j.status == "awaiting_profile" && j.src.is_some() => {
+                j.status = "running".into();
+                j.stage = "map".into();
+                j.updated = Instant::now();
+            }
+            Some(_) => return respond(req, json_resp(409, json!({"error": "this job is not waiting for a project type"}))),
+            None => return respond(req, json_resp(404, json!({"error": "no such job"}))),
+        }
+    }
+    let jobs2 = jobs.clone();
+    let id2 = id.to_string();
+    std::thread::spawn(move || run_harden(jobs2, id2, arch));
+    respond(req, json_resp(202, json!({"id": id, "profile": slug})));
 }
 
 fn status(req: tiny_http::Request, jobs: &Jobs, id: &str) {
@@ -448,6 +542,9 @@ fn status(req: tiny_http::Request, jobs: &Jobs, id: &str) {
         "stages": STAGES.iter().map(|(i, l)| json!({"id": i, "label": l})).collect::<Vec<_>>(),
         "error": job.error,
     });
+    if job.status == "awaiting_profile" {
+        body["detection"] = job.detection.clone().unwrap_or(Value::Null);
+    }
     if job.status == "done" {
         body["result"] = job.result.clone().unwrap_or(Value::Null);
         body["download"] = json!(format!("/api/jobs/{id}/download"));

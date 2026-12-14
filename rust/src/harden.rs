@@ -252,7 +252,7 @@ fn addition(path: &str, content: String, title: &str, fixes: &[&str], mitigates:
     }
 }
 
-fn plan_additions(target: &str, findings: &[Finding], _texts: &HashMap<String, String>, app: &App, fixer_new_files: &[(String, String)]) -> Vec<Addition> {
+fn plan_additions(target: &str, findings: &[Finding], _texts: &HashMap<String, String>, app: &App, fixer_new_files: &[(String, String)], arch: crate::profile::Archetype) -> Vec<Addition> {
     let rules: HashSet<&str> = findings.iter().map(|f| f.rule.as_str()).collect();
     let mut adds: Vec<Addition> = Vec::new();
 
@@ -396,6 +396,22 @@ fn plan_additions(target: &str, findings: &[Finding], _texts: &HashMap<String, S
         adds.push(addition("SECURITY.md", SECURITY_MD.to_string(), "Tells people how to report a security problem privately",
             &[], &[], vec![], vec!["the contact address (security-contact@your-domain)".to_string()], false));
     }
+
+    // Tailored blue-team checklist for the detected archetype.
+    use crate::profile::Archetype;
+    if arch != Archetype::Generic {
+        adds.push(addition(&format!("{OUT}/blue-team-measures.md"), crate::profile::measures_markdown(arch),
+            &format!("Blue-team checklist tailored to a {} project", arch.label().to_lowercase()),
+            &[], &[], vec![], vec![], false));
+    }
+    // A static site gets few server-side files, so give it edge security headers directly.
+    if arch == Archetype::StaticSite {
+        adds.push(addition(&format!("{OUT}/static-site/_headers"), STATIC_HEADERS.to_string(),
+            "Security headers for a static host (Netlify / Cloudflare Pages _headers format)",
+            &[], &["TH-DEPLOY-HEADERS", "TH-NO-SRI"],
+            vec!["Copy `_headers` to your site's publish root (Netlify and Cloudflare Pages read it automatically). For Vercel, put the same values in a headers block in vercel.json.".to_string()],
+            vec![], false));
+    }
     adds
 }
 
@@ -430,6 +446,10 @@ pub struct HardenResult {
     pub patch_rel: Option<String>,
     pub patch_guard_passed: bool,
     pub edits: Vec<String>,
+    pub detection: crate::profile::Detection,
+    pub arch_slug: String,
+    pub arch_label: String,
+    pub measures: Vec<crate::profile::Measure>,
 }
 
 fn remove_all(root: &str, written: &[String], created_dirs: &[String]) {
@@ -444,6 +464,12 @@ fn remove_all(root: &str, written: &[String], created_dirs: &[String]) {
 }
 
 pub fn run(project: &str, out: Option<&str>, in_place: bool) -> Result<HardenResult, String> {
+    run_profiled(project, out, in_place, None)
+}
+
+/// Like `run`, but with the project archetype chosen by the caller (web confirm / CLI
+/// --profile). When `profile_override` is None the archetype is auto-detected.
+pub fn run_profiled(project: &str, out: Option<&str>, in_place: bool, profile_override: Option<crate::profile::Archetype>) -> Result<HardenResult, String> {
     let project = fs::canonicalize(project).map_err(|_| format!("{project} is not a folder"))?.to_string_lossy().into_owned();
     if !Path::new(&project).is_dir() {
         return Err(format!("{project} is not a folder"));
@@ -471,6 +497,16 @@ pub fn run(project: &str, out: Option<&str>, in_place: bool) -> Result<HardenRes
     let texts: HashMap<String, String> = files.iter().map(|f| (f.clone(), scan::read_text(&target, f))).collect();
     let deps = project_deps(&target);
     let app = detect_app(&texts);
+
+    // Recognise what kind of project this is, then layer archetype-specific measures on top.
+    let eps = crate::threats::find_entry_points(&files, &texts);
+    let detection = crate::profile::detect(&texts, &app, &deps, &eps);
+    let arch = profile_override.unwrap_or_else(|| detection.archetype());
+    for f in crate::profile::extra_findings(arch, &texts, &eps) {
+        if !findings.iter().any(|g| g.rule == f.rule && g.file == f.file && g.line == f.line) {
+            findings.push(f);
+        }
+    }
 
     // Deterministic fixers compute every change; split into additions vs suggested edits.
     let fixable: HashSet<String> = findings.iter().filter(|f| f.fixer.is_some()).map(|f| f.id.clone()).collect();
@@ -510,7 +546,7 @@ pub fn run(project: &str, out: Option<&str>, in_place: bool) -> Result<HardenRes
     }
 
     let fixer_new_files: Vec<(String, String)> = ctx.new_files.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-    let plan = plan_additions(&target, &findings, &texts, &app, &fixer_new_files);
+    let plan = plan_additions(&target, &findings, &texts, &app, &fixer_new_files, arch);
 
     let mut written: Vec<String> = Vec::new();
     let mut created_dirs: Vec<String> = Vec::new();
@@ -611,6 +647,9 @@ pub fn run(project: &str, out: Option<&str>, in_place: bool) -> Result<HardenRes
             patch_rel: patch_rel.clone(),
             patch_guard_passed: patch_guard.passed,
             edits: &edit_rels,
+            arch,
+            confident: detection.confident,
+            ranked: &detection.ranked,
         });
 
         if let Some(ref pr) = patch_rel {
@@ -649,6 +688,10 @@ pub fn run(project: &str, out: Option<&str>, in_place: bool) -> Result<HardenRes
             patch_rel,
             patch_guard_passed: patch_guard.passed,
             edits: edit_rels,
+            detection: detection.clone(),
+            arch_slug: arch.slug().to_string(),
+            arch_label: arch.label().to_string(),
+            measures: crate::profile::measures(arch),
         })
     })();
 
@@ -769,6 +812,9 @@ struct ReportCtx<'a> {
     patch_rel: Option<String>,
     patch_guard_passed: bool,
     edits: &'a [String],
+    arch: crate::profile::Archetype,
+    confident: bool,
+    ranked: &'a [crate::profile::Candidate],
 }
 
 fn render_report(c: &ReportCtx) -> String {
@@ -798,6 +844,33 @@ fn render_report(c: &ReportCtx) -> String {
     l.push(String::new());
     l.push("Most real fixes need a change to your code, which this agent does not make. They are listed below for you to do.".into());
     l.push(String::new());
+
+    // Tailored blue-team measures for the detected archetype.
+    if c.arch != crate::profile::Archetype::Generic {
+        l.push("## Tailored blue-team measures".into());
+        l.push(String::new());
+        l.push(format!("Detected project type: **{}** — {}", c.arch.label(), if c.confident { "high confidence." } else { "best guess; re-run and choose the type if this is wrong." }));
+        l.push(String::new());
+        l.push(c.arch.summary().into());
+        l.push(String::new());
+        if !c.confident {
+            let alts: Vec<String> = c.ranked.iter().skip(1).take(2).map(|r| r.label.clone()).collect();
+            if !alts.is_empty() {
+                l.push(format!("Other possibilities: {}.", alts.join(", ")));
+                l.push(String::new());
+            }
+        }
+        l.push("Each measure is tagged `added` (a file here covers it), `code` (change your code), `infra` (host / CDN / WAF) or `check` (confirm a setting):".into());
+        l.push(String::new());
+        l.push("| | Measure | What to do |".into());
+        l.push("| --- | --- | --- |".into());
+        for me in crate::profile::measures(c.arch) {
+            l.push(format!("| `{}` | **{}** | {} |", me.kind, me.title, me.detail));
+        }
+        l.push(String::new());
+        l.push(format!("This checklist is also saved as `{OUT}/blue-team-measures.md`. The archetype-specific gaps it found are in the code-change list below (rules starting ECOM-, AUTH-, SAAS-, ADMIN-).").to_string());
+        l.push(String::new());
+    }
 
     l.push("## What was added (new files only)".into());
     l.push(String::new());

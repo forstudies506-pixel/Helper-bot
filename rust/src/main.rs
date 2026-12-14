@@ -116,10 +116,21 @@ fn cmd_harden(args: &[String]) -> i32 {
         };
         let out = opt(args, "--out").unwrap_or_else(|| "helperbot-harden-out".to_string());
         let in_place = flag(args, "--in-place");
-        match harden::run(&project, Some(&out), in_place) {
+        let profile = match opt(args, "--profile") {
+            Some(p) => match helperbot::profile::Archetype::from_slug(&p) {
+                Some(a) => Some(a),
+                None => {
+                    eprintln!("unknown --profile '{p}'. Options: ecommerce, saas-api, auth-app, file-upload, static-site, internal-admin, cms, generic");
+                    return 2;
+                }
+            },
+            None => None,
+        };
+        match harden::run_profiled(&project, Some(&out), in_place, profile) {
             Ok(r) => {
                 let count = |s: &str| r.findings.iter().filter(|f| f.status == s).count();
-                println!("\nExisting files checked: {}   changed: {}   original project untouched: {}", r.checked, r.changed.len(), if r.original_untouched { "yes" } else { "NO" });
+                println!("\nProject type: {}{}", r.arch_label, if r.detection.confident || profile.is_some() { "" } else { " (best guess — pass --profile to override)" });
+                println!("Existing files checked: {}   changed: {}   original project untouched: {}", r.checked, r.changed.len(), if r.original_untouched { "yes" } else { "NO" });
                 println!("Added {} new files:", r.added.len());
                 for a in &r.added {
                     println!("  + {}", a.path);
