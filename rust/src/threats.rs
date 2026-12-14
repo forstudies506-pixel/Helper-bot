@@ -38,7 +38,7 @@ fn cwe_groups(cwe: &str) -> BTreeSet<&'static str> {
             add(RUN_CODE);
         }
         "CWE-538" | "CWE-209" | "CWE-200" | "CWE-319" | "CWE-922" | "CWE-328" | "CWE-295" | "CWE-497" | "CWE-532" | "CWE-311" | "CWE-312" | "CWE-530" | "CWE-527" => add(WAY_OUT),
-        "CWE-78" | "CWE-95" | "CWE-502" | "CWE-98" | "CWE-434" | "CWE-494" => add(RUN_CODE),
+        "CWE-78" | "CWE-94" | "CWE-95" | "CWE-502" | "CWE-98" | "CWE-434" | "CWE-494" | "CWE-506" | "CWE-507" => add(RUN_CODE),
         "CWE-829" => {
             add(RUN_CODE);
             add(WAY_OUT);

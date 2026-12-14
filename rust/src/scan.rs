@@ -68,7 +68,15 @@ pub fn iter_files(root: &str) -> Vec<String> {
 
 pub fn read_text(root: &str, rel: &str) -> String {
     match std::fs::read(Path::new(root).join(rel)) {
-        Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+        Ok(bytes) => {
+            // Don't hold binary blobs in memory as giant strings: a NUL byte in the first
+            // chunk means this isn't source we can scan, so skip it (keeps RAM to real code).
+            let probe = &bytes[..bytes.len().min(8192)];
+            if probe.contains(&0) {
+                return String::new();
+            }
+            String::from_utf8_lossy(&bytes).into_owned()
+        }
         Err(_) => String::new(),
     }
 }
@@ -460,6 +468,7 @@ pub fn scan(root: &str) -> ScanResult {
     findings.extend(project_checks(&root, &files, &texts, env_ignored));
     findings.extend(dep_checks(&root, &files));
     findings.extend(infra::infra_checks(&root, &files, &texts));
+    findings.extend(crate::malware::checks(&files, &texts));
     let mut findings = dedupe(findings);
     sort_findings(&mut findings);
     let counts = Counts::of(&findings);

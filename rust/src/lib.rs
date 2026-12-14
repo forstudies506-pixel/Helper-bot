@@ -3,6 +3,7 @@ pub mod fixers;
 pub mod guard;
 pub mod harden;
 pub mod infra;
+pub mod malware;
 pub mod model;
 pub mod profile;
 pub mod rules;

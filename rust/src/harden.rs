@@ -547,6 +547,10 @@ pub fn run_profiled(project: &str, out: Option<&str>, in_place: bool, profile_ov
 
     let fixer_new_files: Vec<(String, String)> = ctx.new_files.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
     let plan = plan_additions(&target, &findings, &texts, &app, &fixer_new_files, arch);
+    // The in-memory copy of every file's text isn't needed past this point; free it now so
+    // peak memory tracks the plan and findings, not the whole repo, however large the repo is.
+    drop(texts);
+    drop(proposed);
 
     let mut written: Vec<String> = Vec::new();
     let mut created_dirs: Vec<String> = Vec::new();
@@ -1004,5 +1008,7 @@ fn render_report(c: &ReportCtx) -> String {
     l.push("## What this does not cover".into());
     l.push(String::new());
     l.push("Static checks only see what is in the code and config. They cannot see a firewall or setting that exists only on a running server, and they cannot judge business logic.".into());
+    l.push(String::new());
+    l.push("**Malware:** Helper Bot flags malicious code it can see statically — obfuscated eval, reverse shells, webshells, crypto-miners, remote-payload loaders and known-bad dependencies (rules starting `MAL-`) — and adds a weekly dependency-vulnerability check. It is not a runtime antivirus: for a server that could already be running untrusted code, pair this with host anti-malware / EDR and rebuild from a known-clean source if anything above fired.".into());
     l.join("\n") + "\n"
 }
