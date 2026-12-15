@@ -340,3 +340,140 @@ document.addEventListener('click', (e) => {
   document.addEventListener('mouseleave', () => { cursor.style.opacity = '0'; if (glow) glow.classList.remove('on'); });
   document.addEventListener('mouseenter', () => { cursor.style.opacity = '1'; });
 })();
+
+/* ---- generated hero animation: a rotating particle sphere in WebGL ---- */
+(function () {
+  const canvas = document.getElementById('hero-fx');
+  if (!canvas) return;
+  const gl = canvas.getContext('webgl', { alpha: true, antialias: true, premultipliedAlpha: false });
+  if (!gl) return; // no WebGL → the page keeps its static grid, nothing added
+  const reduce = matchMedia('(prefers-reduced-motion:reduce)').matches;
+
+  // --- point cloud: a Fibonacci sphere, plus a sparser outer orbit shell ---
+  const N = 3400;
+  const pos = new Float32Array(N * 3);
+  const rnd = new Float32Array(N);
+  const golden = Math.PI * (3 - Math.sqrt(5));
+  for (let i = 0; i < N; i++) {
+    const outer = i % 7 === 0;            // ~1 in 7 sits on a larger, looser shell
+    const r = outer ? 1.32 + Math.random() * 0.1 : 1.0;
+    const y = 1 - (i / (N - 1)) * 2;
+    const rad = Math.sqrt(Math.max(0, 1 - y * y));
+    const th = golden * i;
+    pos[i * 3] = Math.cos(th) * rad * r;
+    pos[i * 3 + 1] = y * r;
+    pos[i * 3 + 2] = Math.sin(th) * rad * r;
+    rnd[i] = Math.random();
+  }
+
+  const vsrc = `
+    attribute vec3 aPos; attribute float aRnd;
+    uniform mat3 uRot; uniform vec2 uView; uniform float uOffset;
+    varying float vDepth; varying float vRnd;
+    void main(){
+      vec3 p = uRot * aPos;
+      float z = p.z + 3.0;
+      float persp = 1.9 / z;
+      vec2 xy = p.xy * persp * 0.62;
+      xy.x *= uView.y / uView.x;
+      xy.x += uOffset;
+      gl_Position = vec4(xy, 0.0, 1.0);
+      vDepth = p.z; vRnd = aRnd;
+      gl_PointSize = persp * (2.4 + aRnd * 2.6) * (uView.y / 620.0);
+    }`;
+  const fsrc = `
+    precision mediump float;
+    varying float vDepth; varying float vRnd;
+    uniform vec3 uColor; uniform float uTime;
+    void main(){
+      vec2 c = gl_PointCoord - 0.5;
+      float d = length(c);
+      if (d > 0.5) discard;
+      float soft = smoothstep(0.5, 0.06, d);
+      float front = clamp((vDepth + 1.35) * 0.43, 0.0, 1.0); // back ~0 .. front ~1
+      vec3 deep = vec3(0.80, 0.29, 0.03);   // burnt orange (near points)
+      vec3 lite = vec3(0.97, 0.66, 0.34);   // light orange (far points)
+      vec3 col = mix(lite, deep, front);
+      float a = soft * mix(0.20, 1.0, front);
+      a *= 0.80 + 0.20 * sin(uTime * 1.3 + vRnd * 28.0); // gentle twinkle
+      gl_FragColor = vec4(col, a);
+    }`;
+  function sh(t, s) { const o = gl.createShader(t); gl.shaderSource(o, s); gl.compileShader(o); return o; }
+  const prog = gl.createProgram();
+  gl.attachShader(prog, sh(gl.VERTEX_SHADER, vsrc));
+  gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, fsrc));
+  gl.linkProgram(prog);
+  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) return;
+  gl.useProgram(prog);
+
+  const bp = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, bp); gl.bufferData(gl.ARRAY_BUFFER, pos, gl.STATIC_DRAW);
+  const aPos = gl.getAttribLocation(prog, 'aPos'); gl.enableVertexAttribArray(aPos); gl.vertexAttribPointer(aPos, 3, gl.FLOAT, false, 0, 0);
+  const br = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, br); gl.bufferData(gl.ARRAY_BUFFER, rnd, gl.STATIC_DRAW);
+  const aRnd = gl.getAttribLocation(prog, 'aRnd'); gl.enableVertexAttribArray(aRnd); gl.vertexAttribPointer(aRnd, 1, gl.FLOAT, false, 0, 0);
+
+  const uRot = gl.getUniformLocation(prog, 'uRot');
+  const uView = gl.getUniformLocation(prog, 'uView');
+  const uColor = gl.getUniformLocation(prog, 'uColor');
+  const uTime = gl.getUniformLocation(prog, 'uTime');
+  const uOffset = gl.getUniformLocation(prog, 'uOffset');
+  gl.uniform3f(uColor, 0.925, 0.416, 0.102); // #ec6a1a
+  gl.enable(gl.BLEND);
+  gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+
+  let W = 0, H = 0;
+  function resize() {
+    const dpr = Math.min(1.5, devicePixelRatio || 1);
+    W = Math.floor(innerWidth * dpr); H = Math.floor(innerHeight * dpr);
+    canvas.width = W; canvas.height = H;
+    gl.viewport(0, 0, W, H);
+    gl.uniform2f(uView, W, H);
+    gl.uniform1f(uOffset, innerWidth > 900 ? 0.4 : 0.0); // push the sphere right of the text on desktop
+  }
+  resize();
+  addEventListener('resize', resize, { passive: true });
+
+  // rotation state: auto yaw + a tilt that eases toward the cursor
+  let yaw = 0.4, pitch = -0.15, tYaw = 0.4, tPitch = -0.15, last = performance.now();
+  addEventListener('pointermove', (e) => {
+    const nx = e.clientX / innerWidth - 0.5, ny = e.clientY / innerHeight - 0.5;
+    tYaw = 0.4 + nx * 0.9;
+    tPitch = -0.15 - ny * 0.7;
+  }, { passive: true });
+
+  function rotMat(y, p) {
+    const cy = Math.cos(y), sy = Math.sin(y), cx = Math.cos(p), sx = Math.sin(p);
+    // Ry * Rx  (column-major mat3)
+    return new Float32Array([
+      cy, sy * sx, -sy * cx,
+      0, cx, sx,
+      sy, -cy * sx, cy * cx,
+    ]);
+  }
+
+  function frame(now) {
+    const dt = Math.min(0.05, (now - last) / 1000); last = now;
+    yaw += dt * 0.12 + (tYaw - yaw) * 0.04;      // steady spin + eased pull toward cursor
+    pitch += (tPitch - pitch) * 0.05;
+    gl.uniformMatrix3fv(uRot, false, rotMat(yaw, pitch));
+    gl.uniform1f(uTime, now / 1000);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.drawArrays(gl.POINTS, 0, N);
+    if (running) raf = requestAnimationFrame(frame);
+  }
+
+  // run only when visible: pause off-tab, and fade/stop once scrolled past the hero
+  let running = false, raf = 0;
+  function start() { if (!running) { running = true; last = performance.now(); raf = requestAnimationFrame(frame); } }
+  function stop() { running = false; cancelAnimationFrame(raf); }
+  gl.clearColor(0, 0, 0, 0);
+
+  if (reduce) { gl.uniformMatrix3fv(uRot, false, rotMat(0.5, -0.15)); gl.uniform1f(uTime, 0); gl.clear(gl.COLOR_BUFFER_BIT); gl.drawArrays(gl.POINTS, 0, N); canvas.classList.add('on'); return; }
+
+  requestAnimationFrame(() => { canvas.classList.add('on'); start(); });
+  document.addEventListener('visibilitychange', () => { document.hidden ? stop() : start(); });
+  addEventListener('scroll', () => {
+    const f = Math.max(0, 1 - scrollY / (innerHeight * 0.7));
+    canvas.style.opacity = f.toFixed(2);
+    if (f <= 0.02) stop(); else start();
+  }, { passive: true });
+})();
