@@ -1,7 +1,7 @@
 /* Helper Bot — live site. Technical-grotesk, orange, glass, animated pixel-block background. */
 :root{
-  --bg:#ffffff; --panel:rgba(255,255,255,.72); --panel-solid:#ffffff;
-  --line:rgba(28,18,10,.12); --ink:#1a140f; --ink-soft:#5f534a; --ink-faint:#736657;
+  --bg:#f2eee7; --panel:rgba(255,253,248,.66); --panel-solid:#fbf9f4;
+  --line:rgba(28,18,10,.13); --ink:#1a140f; --ink-soft:#5f534a; --ink-faint:#736657;
   --accent:#ec6a1a; --accent-strong:#d2590f; --accent-ink:#2a1505;
   --crit:#e0463a; --high:#c6821c; --mid:#c6821c; --good:#cf6e16;
   --sage:#d2590f; --sage-deep:#cf6e16; --ivory:rgba(28,18,10,.05);
@@ -41,6 +41,37 @@ code,.mono{font-family:var(--mono)}
   --mx:50%;--my:38%;
   background:radial-gradient(280px circle at var(--mx) var(--my),rgba(255,138,61,.09),rgba(255,138,61,.03) 42%,transparent 70%)}
 #glow.on{opacity:1}
+
+/* ---- custom cursor: a precise dot + a ring that eases behind it ---- */
+#cursor{position:fixed;top:0;left:0;z-index:1000;pointer-events:none;display:none}
+.c-dot{position:fixed;top:0;left:0;width:7px;height:7px;margin:-3.5px 0 0 -3.5px;border-radius:50%;
+  background:var(--accent-strong);will-change:transform;transition:opacity .2s ease,width .2s ease,height .2s ease}
+.c-ring{position:fixed;top:0;left:0;width:34px;height:34px;margin:-17px 0 0 -17px;border-radius:50%;
+  border:1.4px solid var(--ink);opacity:.55;will-change:transform;
+  transition:width .22s cubic-bezier(.22,1,.36,1),height .22s cubic-bezier(.22,1,.36,1),border-color .22s ease,opacity .22s ease,background .22s ease}
+/* over something interactive: the ring grows and warms, the dot tucks away */
+#cursor.hot .c-ring{width:58px;height:58px;margin:-29px 0 0 -29px;border-color:var(--accent);opacity:1;background:rgba(236,106,26,.08)}
+#cursor.hot .c-dot{opacity:0}
+#cursor.down .c-ring{width:26px;height:26px;margin:-13px 0 0 -13px;opacity:.9}
+/* only take over the pointer on real mouse devices */
+@media (hover:hover) and (pointer:fine){
+  html.has-cursor,html.has-cursor a,html.has-cursor button,html.has-cursor input,html.has-cursor label,html.has-cursor .chip,html.has-cursor [role=button]{cursor:none}
+  html.has-cursor #cursor{display:block}
+}
+
+/* ---- choreographed intro reveal (JS adds .anim, then .ready on load) ---- */
+.anim .top-row>*,.anim .hero>*{opacity:0;transform:translateY(15px)}
+.anim.ready .top-row>*,.anim.ready .hero>*{opacity:1;transform:none;
+  transition:opacity .8s cubic-bezier(.22,1,.36,1),transform .8s cubic-bezier(.22,1,.36,1)}
+.anim.ready .top-row>*:nth-child(1){transition-delay:.05s}
+.anim.ready .top-row>*:nth-child(2){transition-delay:.12s}
+.anim.ready .hero>*:nth-child(1){transition-delay:.20s}
+.anim.ready .hero>*:nth-child(2){transition-delay:.32s}
+.anim.ready .hero>*:nth-child(3){transition-delay:.42s}
+.anim.ready .hero>*:nth-child(4){transition-delay:.50s}
+.anim.ready .hero>*:nth-child(5){transition-delay:.56s}
+@media (prefers-reduced-motion:reduce){.anim .top-row>*,.anim .hero>*{opacity:1;transform:none;transition:none}}
+
 #grain{position:fixed;inset:-50%;width:200%;height:200%;z-index:-2;pointer-events:none;opacity:.03;
   background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
   animation:grain 1.4s steps(4) infinite}

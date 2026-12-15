@@ -290,22 +290,53 @@ document.addEventListener('click', (e) => {
   g.classList.add('lit');
 });
 
-/* ---- subtle cursor light-pool over the grid (no canvas, idle = zero cost) ---- */
+/* ---- choreographed intro reveal ---- */
 (function () {
+  const root = document.documentElement;
+  root.classList.add('anim');
+  const start = () => requestAnimationFrame(() => requestAnimationFrame(() => root.classList.add('ready')));
+  if (document.readyState === 'complete') start();
+  else addEventListener('load', start, { once: true });
+  // safety net: never leave content hidden
+  setTimeout(() => root.classList.add('ready'), 1200);
+})();
+
+/* ---- custom cursor (precise dot + eased trailing ring) + background light-pool ---- */
+(function () {
+  const fine = matchMedia('(hover:hover) and (pointer:fine)').matches;
+  const reduce = matchMedia('(prefers-reduced-motion:reduce)').matches;
+  if (!fine || reduce) return;
   const glow = document.getElementById('glow');
-  if (!glow || matchMedia('(prefers-reduced-motion:reduce)').matches) return;
-  let tx = innerWidth / 2, ty = innerHeight * 0.38, cx = tx, cy = ty, raf = 0, shown = false;
+  const cursor = document.getElementById('cursor');
+  const dot = cursor && cursor.querySelector('.c-dot');
+  const ring = cursor && cursor.querySelector('.c-ring');
+  if (!cursor || !dot || !ring) return;
+  document.documentElement.classList.add('has-cursor');
+
+  const HOT = 'a,button,input,label,select,textarea,.chip,[role=button]';
+  let tx = innerWidth / 2, ty = innerHeight / 2;   // true pointer (dot)
+  let rx = tx, ry = ty;                             // ring, eased behind
+  let gx = tx, gy = ty;                             // glow, eased softer
+  let raf = 0, shown = false;
+
   function loop() {
-    cx += (tx - cx) * 0.12; cy += (ty - cy) * 0.12;
-    glow.style.setProperty('--mx', cx.toFixed(1) + 'px');
-    glow.style.setProperty('--my', cy.toFixed(1) + 'px');
-    if (Math.abs(tx - cx) > 0.4 || Math.abs(ty - cy) > 0.4) raf = requestAnimationFrame(loop);
-    else raf = 0;
+    rx += (tx - rx) * 0.2;  ry += (ty - ry) * 0.2;   // ring catches up quickly but with lag
+    gx += (tx - gx) * 0.1;  gy += (ty - gy) * 0.1;   // glow trails more softly
+    dot.style.transform = `translate3d(${tx}px,${ty}px,0)`;
+    ring.style.transform = `translate3d(${rx}px,${ry}px,0)`;
+    if (glow) { glow.style.setProperty('--mx', gx.toFixed(1) + 'px'); glow.style.setProperty('--my', gy.toFixed(1) + 'px'); }
+    const settled = Math.abs(tx - rx) < 0.3 && Math.abs(ty - ry) < 0.3 && Math.abs(tx - gx) < 0.3 && Math.abs(ty - gy) < 0.3;
+    raf = settled ? 0 : requestAnimationFrame(loop);
   }
   addEventListener('pointermove', (e) => {
     tx = e.clientX; ty = e.clientY;
-    if (!shown) { shown = true; cx = tx; cy = ty; glow.classList.add('on'); }
+    if (!shown) { shown = true; rx = gx = tx; ry = gy = ty; if (glow) glow.classList.add('on'); }
     if (!raf) raf = requestAnimationFrame(loop);
   }, { passive: true });
-  addEventListener('pointerleave', () => { glow.classList.remove('on'); });
+  addEventListener('pointerover', (e) => { if (e.target.closest && e.target.closest(HOT)) cursor.classList.add('hot'); }, { passive: true });
+  addEventListener('pointerout', (e) => { if (e.target.closest && e.target.closest(HOT)) cursor.classList.remove('hot'); }, { passive: true });
+  addEventListener('pointerdown', () => cursor.classList.add('down'), { passive: true });
+  addEventListener('pointerup', () => cursor.classList.remove('down'), { passive: true });
+  document.addEventListener('mouseleave', () => { cursor.style.opacity = '0'; if (glow) glow.classList.remove('on'); });
+  document.addEventListener('mouseenter', () => { cursor.style.opacity = '1'; });
 })();
