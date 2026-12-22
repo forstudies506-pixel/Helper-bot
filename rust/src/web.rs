@@ -4,12 +4,14 @@
 //! proves nothing existing changed) -> zip. Jobs live in memory; their files are reaped after a TTL.
 use crate::model::Finding;
 use crate::util::rx;
-use crate::{harden, threats};
+use crate::{assistant, harden, secrets, store, threats};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tiny_http::{Header, Method, Response, Server};
@@ -43,6 +45,7 @@ fn limits() -> Limits {
 
 const STAGES: &[(&str, &str)] = &[
     ("clone", "Fetch the repository"),
+    ("leaks", "Look for exposed keys, in files and git history"),
     ("profile", "Recognise what kind of project it is"),
     ("map", "Map entry points and vulnerabilities"),
     ("harden", "Add protections as new files"),
@@ -67,6 +70,8 @@ struct Job {
     branch: String,
     src: Option<PathBuf>,
     detection: Option<Value>,
+    leaks: Vec<secrets::Leak>,
+    history: secrets::History,
 }
 type Jobs = Arc<Mutex<HashMap<String, Job>>>;
 type Recent = Arc<Mutex<HashMap<String, Vec<Instant>>>>;
@@ -122,9 +127,31 @@ fn du(path: &Path) -> (u64, usize) {
     (total, files)
 }
 
+/// Fetch recent history too, since that is where deleted keys survive. If that is too big or too
+/// slow, fall back to the latest files alone rather than failing.
 fn clone(spec: &Spec, dest: &Path, lim: &Limits) -> Result<(String, String), String> {
+    let depth = env_usize("HELPERBOT_HISTORY", 500).max(1);
+    if depth > 1 {
+        match clone_at(spec, dest, lim, depth) {
+            Err(CloneError::TooBig(_)) => { let _ = std::fs::remove_dir_all(dest); }
+            Err(CloneError::Other(e)) => return Err(e),
+            Ok(v) => return Ok(v),
+        }
+    }
+    clone_at(spec, dest, lim, 1).map_err(|e| match e { CloneError::TooBig(m) | CloneError::Other(m) => m })
+}
+
+enum CloneError { TooBig(String), Other(String) }
+impl From<String> for CloneError { fn from(s: String) -> Self { CloneError::Other(s) } }
+impl From<&str> for CloneError { fn from(s: &str) -> Self { CloneError::Other(s.into()) } }
+
+fn clone_at(spec: &Spec, dest: &Path, lim: &Limits, depth: usize) -> Result<(String, String), CloneError> {
+    use CloneError::TooBig;
+    let depth_arg = depth.to_string();
+    // The limit is on the project's own files; its history may take as much again.
+    let on_disk = lim.max_repo_mb * 1024 * 1024 * if depth > 1 { 2 } else { 1 };
     let mut cmd = Command::new("git");
-    cmd.args(["-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "-c", "core.hooksPath=/dev/null", "-c", "credential.helper=", "clone", "--depth", "1", "--single-branch", "--no-tags", "--quiet"]);
+    cmd.args(["-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "-c", "core.hooksPath=/dev/null", "-c", "credential.helper=", "clone", "--depth", &depth_arg, "--single-branch", "--no-tags", "--quiet"]);
     if let Some(ref r) = spec.reff {
         cmd.args(["--branch", r]);
     }
@@ -146,7 +173,7 @@ fn clone(spec: &Spec, dest: &Path, lim: &Limits) -> Result<(String, String), Str
                         return Err("That repository couldn't be found. It may be private, or the link may be wrong. Only public repositories are supported.".into());
                     }
                     if low.contains("remote branch") && low.contains("not found") {
-                        return Err(format!("The branch '{}' doesn't exist in that repository.", spec.reff.clone().unwrap_or_default()));
+                        return Err(format!("The branch '{}' doesn't exist in that repository.", spec.reff.clone().unwrap_or_default()).into());
                     }
                     return Err("GitHub refused the download. Check the link and try again.".into());
                 }
@@ -156,26 +183,29 @@ fn clone(spec: &Spec, dest: &Path, lim: &Limits) -> Result<(String, String), Str
                 std::thread::sleep(Duration::from_millis(400));
                 if start.elapsed().as_secs() > lim.clone_timeout {
                     let _ = child.kill();
-                    return Err(format!("The repository took longer than {} seconds to download.", lim.clone_timeout));
+                    let _ = child.wait();
+                    return Err(TooBig(format!("The repository took longer than {} seconds to download.", lim.clone_timeout)));
                 }
-                if dest.is_dir() && du(dest).0 > lim.max_repo_mb * 1024 * 1024 {
+                if dest.is_dir() && du(dest).0 > on_disk {
                     let _ = child.kill();
-                    return Err(format!("The repository is larger than {} MB, the limit for this site.", lim.max_repo_mb));
+                    let _ = child.wait();
+                    return Err(TooBig(format!("The repository is larger than {} MB, the limit for this site.", lim.max_repo_mb)));
                 }
             }
-            Err(e) => return Err(format!("git failed: {e}")),
+            Err(e) => return Err(format!("git failed: {e}").into()),
         }
     }
-    let (size, count) = du(dest);
+    let (all, all_count) = du(dest);
+    let (git, git_count) = du(&dest.join(".git"));
+    let (size, count) = (all - git, all_count - git_count);
     if size > lim.max_repo_mb * 1024 * 1024 {
-        return Err(format!("The repository is larger than {} MB, the limit for this site.", lim.max_repo_mb));
+        return Err(format!("The repository is larger than {} MB, the limit for this site.", lim.max_repo_mb).into());
     }
     if count > lim.max_files {
-        return Err(format!("The repository has more than {} files, the limit for this site.", lim.max_files));
+        return Err(format!("The repository has more than {} files, the limit for this site.", lim.max_files).into());
     }
     let sha = git_out(dest, &["rev-parse", "HEAD"]);
     let branch = git_out(dest, &["rev-parse", "--abbrev-ref", "HEAD"]);
-    let _ = std::fs::remove_dir_all(dest.join(".git"));
     Ok((sha, branch))
 }
 
@@ -217,7 +247,7 @@ fn make_zip(src: &str, zpath: &Path, top: &str) -> std::io::Result<()> {
 fn brief(f: &Finding) -> Value {
     json!({
         "severity": f.severity, "title": f.title, "file": f.file, "line": f.line, "cwe": f.cwe,
-        "explain": f.explain, "fix": f.fix, "suggested": f.suggested,
+        "explain": f.explain, "fix": f.fix, "suggested": f.suggested.as_deref().map(secrets::redact),
         "snippet": f.snippet.chars().take(200).collect::<String>(),
         "mitigated_by": f.mitigated_by, "example": harden::example(&f.rule),
         "rotate": f.rule.starts_with("SEC-") || f.rule.starts_with("GITLEAKS"),
@@ -230,7 +260,21 @@ fn summarise(spec: &Spec, sha: &str, branch: &str, th: &threats::ThreatResult, h
     fs.sort_by(|a, b| order(&a.severity).cmp(&order(&b.severity)).then(a.file.cmp(&b.file)).then(a.line.cmp(&b.line)));
     let by = |s: &str| -> Vec<Value> { fs.iter().filter(|f| f.status == s).map(brief).collect() };
     let counts = &th.counts;
+    // One numbered to-do list for the page and the assistant. The id ignores the line number, so a
+    // finding keeps its identity when code above it moves.
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    let issues: Vec<Value> = fs.iter().filter(|f| f.status != "fixed" && f.status != "hygiene").enumerate().map(|(i, f)| {
+        let base = format!("{}|{}|{}", f.rule, f.file, f.snippet);
+        let k = seen.entry(base.clone()).or_default();
+        *k += 1;
+        let id: String = Sha256::digest(format!("{base}|{k}").as_bytes()).iter().take(8).map(|b| format!("{b:02x}")).collect();
+        let mut v = brief(f);
+        v["n"] = json!(i + 1);
+        v["id"] = json!(id);
+        v
+    }).collect();
     json!({
+        "issues": issues,
         "repo": spec.display,
         "url": spec.url.trim_end_matches(".git"),
         "ref": branch,
@@ -285,6 +329,14 @@ fn run_detect(jobs: Jobs, id: String, spec: Spec) {
     };
     let src_str = src.to_string_lossy().into_owned();
 
+    set_stage("leaks");
+    let mut found = secrets::Leaks::default();
+    // This is a fresh clone, so any .env in it was committed, whatever .gitignore says.
+    secrets::scan_files(&src_str, false, &mut found);
+    let history = secrets::scan_history(&src_str, Duration::from_secs(env_usize("HELPERBOT_HISTORY_SECONDS", 40) as u64), &mut found);
+    let leaks = found.finish();
+    let _ = std::fs::remove_dir_all(src.join(".git"));
+
     set_stage("profile");
     let det = crate::profile::detect_path(&src_str);
     let det_json = json!({
@@ -300,6 +352,8 @@ fn run_detect(jobs: Jobs, id: String, spec: Spec) {
         j.branch = branch;
         j.src = Some(src);
         j.detection = Some(det_json);
+        j.leaks = leaks;
+        j.history = history;
         j.status = "awaiting_profile".into();
         j.stage = "profile".into();
         j.updated = Instant::now();
@@ -308,13 +362,13 @@ fn run_detect(jobs: Jobs, id: String, spec: Spec) {
 
 /// Phase 2: harden with the chosen archetype, verify nothing changed, and package the zip.
 fn run_harden(jobs: Jobs, id: String, arch: crate::profile::Archetype) {
-    let (base, src, repo_name, url, sha, branch) = {
+    let (base, src, repo_name, url, sha, branch, leaks, history) = {
         let map = jobs.lock().unwrap();
         let j = match map.get(&id) {
             Some(j) => j,
             None => return,
         };
-        (j.dir.clone(), j.src.clone(), j.repo_name.clone(), j.url.clone(), j.sha.clone(), j.branch.clone())
+        (j.dir.clone(), j.src.clone(), j.repo_name.clone(), j.url.clone(), j.sha.clone(), j.branch.clone(), j.leaks.clone(), j.history.clone())
     };
     let src = match src {
         Some(s) => s,
@@ -335,7 +389,7 @@ fn run_harden(jobs: Jobs, id: String, arch: crate::profile::Archetype) {
 
     set_stage("harden");
     let out = base.join("out");
-    let hr = match harden::run_profiled(&src_str, Some(&out.to_string_lossy()), false, Some(arch)) {
+    let hr = match harden::run_full(&src_str, Some(&out.to_string_lossy()), false, Some(arch), &leaks) {
         Ok(h) => h,
         Err(e) => return fail_job(&jobs, &id, &base, e),
     };
@@ -359,7 +413,9 @@ fn run_harden(jobs: Jobs, id: String, arch: crate::profile::Archetype) {
     let _ = std::fs::remove_dir_all(base.join("src"));
     let _ = std::fs::remove_dir_all(&out);
     let bytes = std::fs::metadata(&zpath).map(|m| m.len()).unwrap_or(0);
-    let summary = summarise(&spec, &sha, &branch, &th, &hr, bytes);
+    let mut summary = summarise(&spec, &sha, &branch, &th, &hr, bytes);
+    summary["leaks"] = json!(leaks);
+    summary["history"] = json!(history);
     if let Some(j) = jobs.lock().unwrap().get_mut(&id) {
         j.zip = Some(zpath);
         j.zip_name = zname;
@@ -406,7 +462,7 @@ fn security_headers<R: Read>(mut resp: Response<R>) -> Response<R> {
     resp
 }
 
-fn handle(req: tiny_http::Request, jobs: &Jobs, recent: &Recent, work: &Path) {
+fn handle(req: tiny_http::Request, jobs: &Jobs, recent: &Recent, work: &Path, store: &Option<Arc<store::Store>>) {
     let method = req.method().clone();
     let url = req.url().to_string();
     let path = url.split('?').next().unwrap_or("/").to_string();
@@ -428,6 +484,10 @@ fn handle(req: tiny_http::Request, jobs: &Jobs, recent: &Recent, work: &Path) {
             let _ = req.respond(security_headers(r));
             return;
         }
+        if path == "/api/config" {
+            let ai = assistant::Model::from_env().map(|m| m.describe());
+            return respond(req, json_resp(200, json!({"ai": ai, "storage": if store.is_some() { "server" } else { "browser" }})));
+        }
         if path == "/healthz" {
             let _ = req.respond(Response::from_string("ok"));
             return;
@@ -446,6 +506,12 @@ fn handle(req: tiny_http::Request, jobs: &Jobs, recent: &Recent, work: &Path) {
         if let Some(id) = path.strip_prefix("/api/jobs/").and_then(|s| s.strip_suffix("/profile")) {
             return choose_profile(req, jobs, id);
         }
+        if let Some(id) = path.strip_prefix("/api/jobs/").and_then(|s| s.strip_suffix("/ask")) {
+            return ask(req, jobs, recent, id);
+        }
+    }
+    if path == "/api/records" {
+        return records(req, method, store);
     }
     let _ = req.respond(security_headers(Response::from_string("not found").with_status_code(404)));
 }
@@ -496,6 +562,8 @@ fn create(mut req: tiny_http::Request, jobs: &Jobs, recent: &Recent, work: &Path
         branch: String::new(),
         src: None,
         detection: None,
+        leaks: Vec::new(),
+        history: Default::default(),
     });
     let jobs2 = jobs.clone();
     let id2 = id.clone();
@@ -529,6 +597,84 @@ fn choose_profile(mut req: tiny_http::Request, jobs: &Jobs, id: &str) {
     let id2 = id.to_string();
     std::thread::spawn(move || run_harden(jobs2, id2, arch));
     respond(req, json_resp(202, json!({"id": id, "profile": slug})));
+}
+
+static ASKING: AtomicUsize = AtomicUsize::new(0);
+
+/// A question about one finished job. Answered on its own thread: a model can take a minute.
+fn ask(mut req: tiny_http::Request, jobs: &Jobs, recent: &Recent, id: &str) {
+    let mut body = String::new();
+    let _ = req.as_reader().take(64 * 1024).read_to_string(&mut body);
+    let v: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+    let question: String = v["question"].as_str().unwrap_or("").trim().chars().take(2000).collect();
+    if question.is_empty() {
+        return respond(req, json_resp(400, json!({"error": "Type a question first."})));
+    }
+    let result = match jobs.lock().unwrap().get(id).and_then(|j| j.result.clone()) {
+        Some(r) => r,
+        None => return respond(req, json_resp(404, json!({"error": "This scan has expired. Scan the repository again to keep asking about it."}))),
+    };
+    let model = assistant::Model::from_env();
+    {
+        // The second limit covers everyone together, so a shared model can't run up a surprise bill.
+        let mut rec = recent.lock().unwrap();
+        let now = Instant::now();
+        let limits = [(format!("ask:{}", client_ip(&req)), env_usize("HELPERBOT_ASK_RATE", 60)), ("ask-model-total".to_string(), env_usize("HELPERBOT_AI_HOURLY", 300))];
+        for (key, max) in limits.iter().take(if model.is_some() { 2 } else { 1 }) {
+            let q = rec.entry(key.clone()).or_default();
+            q.retain(|t| now.duration_since(*t) < Duration::from_secs(3600));
+            if q.len() >= *max {
+                return respond(req, json_resp(429, json!({"error": "The assistant has reached its hourly limit. Try again later."})));
+            }
+            q.push(now);
+        }
+    }
+    if ASKING.fetch_add(1, Ordering::SeqCst) >= 16 {
+        ASKING.fetch_sub(1, Ordering::SeqCst);
+        return respond(req, json_resp(503, json!({"error": "The assistant is busy. Try again in a moment."})));
+    }
+    std::thread::spawn(move || {
+        // Mask before anything else touches it: people do paste the key they are asking about.
+        let clean = secrets::redact(&question);
+        let history = v["history"].as_array().cloned().unwrap_or_default();
+        let a = assistant::ask(model.as_ref(), &result, &history, &clean);
+        ASKING.fetch_sub(1, Ordering::SeqCst);
+        respond(req, json_resp(200, json!({"question": clean, "masked": clean != question, "text": a.text, "from": a.from, "note": a.note})));
+    });
+}
+
+fn records(mut req: tiny_http::Request, method: Method, store: &Option<Arc<store::Store>>) {
+    let store = match store {
+        Some(s) => s,
+        None => return respond(req, json_resp(404, json!({"error": "This server doesn't store projects."}))),
+    };
+    let owner = req.headers().iter().find(|h| h.field.equiv("X-Helperbot-Owner")).and_then(|h| store::owner_hash(h.value.as_str()));
+    let owner = match owner {
+        Some(o) => o,
+        None => return respond(req, json_resp(401, json!({"error": "missing owner key"}))),
+    };
+    let mut body = String::new();
+    if method != Method::Get {
+        let _ = req.as_reader().take(store::MAX_BODY as u64 + 1).read_to_string(&mut body);
+        if body.len() > store::MAX_BODY {
+            return respond(req, json_resp(413, json!({"error": "That project is too large to save."})));
+        }
+    }
+    let v: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+    let repo = v["repo"].as_str().unwrap_or("").to_string();
+    if method != Method::Get && (repo.is_empty() || repo.len() > 200) {
+        return respond(req, json_resp(400, json!({"error": "missing repo"})));
+    }
+    let done = match method {
+        Method::Get => store.all(&owner).map(|r| json!({"records": r})),
+        Method::Put => store.put(&owner, &repo, &body).map(|_| json!({"ok": true})),
+        Method::Delete => store.remove(&owner, &repo).map(|_| json!({"ok": true})),
+        _ => return respond(req, json_resp(405, json!({"error": "method not allowed"}))),
+    };
+    match done {
+        Ok(b) => respond(req, json_resp(200, b)),
+        Err(e) => respond(req, json_resp(507, json!({"error": e}))),
+    }
 }
 
 fn status(req: tiny_http::Request, jobs: &Jobs, id: &str) {
@@ -578,6 +724,10 @@ fn respond(req: tiny_http::Request, resp: Response<std::io::Cursor<Vec<u8>>>) {
 pub fn serve(addr: &str) -> std::io::Result<()> {
     let work = std::env::var("HELPERBOT_WORKDIR").map(PathBuf::from).unwrap_or_else(|_| std::env::temp_dir().join("helperbot-jobs"));
     std::fs::create_dir_all(&work)?;
+    let store = match std::env::var("HELPERBOT_DATA").ok().filter(|d| !d.is_empty()) {
+        Some(dir) => Some(Arc::new(store::Store::open(&dir).map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, format!("data folder: {e}")))?)),
+        None => None,
+    };
     let jobs: Jobs = Arc::new(Mutex::new(HashMap::new()));
     let recent: Recent = Arc::new(Mutex::new(HashMap::new()));
 
@@ -588,7 +738,7 @@ pub fn serve(addr: &str) -> std::io::Result<()> {
         std::thread::spawn(move || loop {
             std::thread::sleep(Duration::from_secs(60));
             let mut map = jobs.lock().unwrap();
-            let old: Vec<String> = map.iter().filter(|(_, j)| (j.status == "done" || j.status == "error") && j.updated.elapsed().as_secs() > ttl).map(|(k, _)| k.clone()).collect();
+            let old: Vec<String> = map.iter().filter(|(_, j)| j.status != "running" && j.updated.elapsed().as_secs() > ttl).map(|(k, _)| k.clone()).collect();
             for k in old {
                 if let Some(j) = map.remove(&k) {
                     let _ = std::fs::remove_dir_all(&j.dir);
@@ -606,9 +756,10 @@ pub fn serve(addr: &str) -> std::io::Result<()> {
         let jobs = jobs.clone();
         let recent = recent.clone();
         let work = work.clone();
+        let store = store.clone();
         handles.push(std::thread::spawn(move || {
             for req in server.incoming_requests() {
-                handle(req, &jobs, &recent, &work);
+                handle(req, &jobs, &recent, &work, &store);
             }
         }));
     }

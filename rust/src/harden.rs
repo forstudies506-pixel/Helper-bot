@@ -464,12 +464,17 @@ fn remove_all(root: &str, written: &[String], created_dirs: &[String]) {
 }
 
 pub fn run(project: &str, out: Option<&str>, in_place: bool) -> Result<HardenResult, String> {
-    run_profiled(project, out, in_place, None)
+    run_full(project, out, in_place, None, &[])
 }
 
 /// Like `run`, but with the project archetype chosen by the caller (web confirm / CLI
 /// --profile). When `profile_override` is None the archetype is auto-detected.
 pub fn run_profiled(project: &str, out: Option<&str>, in_place: bool, profile_override: Option<crate::profile::Archetype>) -> Result<HardenResult, String> {
+    run_full(project, out, in_place, profile_override, &[])
+}
+
+/// `leaks` are credentials found outside this folder's files, i.e. in its git history.
+pub fn run_full(project: &str, out: Option<&str>, in_place: bool, profile_override: Option<crate::profile::Archetype>, leaks: &[crate::secrets::Leak]) -> Result<HardenResult, String> {
     let project = fs::canonicalize(project).map_err(|_| format!("{project} is not a folder"))?.to_string_lossy().into_owned();
     if !Path::new(&project).is_dir() {
         return Err(format!("{project} is not a folder"));
@@ -507,6 +512,9 @@ pub fn run_profiled(project: &str, out: Option<&str>, in_place: bool, profile_ov
             findings.push(f);
         }
     }
+
+    let leaked = crate::secrets::to_findings(leaks, &findings);
+    findings.extend(leaked);
 
     // Deterministic fixers compute every change; split into additions vs suggested edits.
     let fixable: HashSet<String> = findings.iter().filter(|f| f.fixer.is_some()).map(|f| f.id.clone()).collect();
@@ -628,7 +636,7 @@ pub fn run_profiled(project: &str, out: Option<&str>, in_place: bool, profile_ov
 
         let sc = |pred: &dyn Fn(&Finding) -> bool| -> i64 { score(&findings.iter().filter(|f| pred(f)).cloned().collect::<Vec<_>>()) };
         let scores = Scores {
-            before: res.score,
+            before: score(&findings),
             now: sc(&|f| f.status != "fixed"),
             switched_on: sc(&|f| f.status != "fixed" && f.status != "switch_on"),
             with_patch: sc(&|f| f.status != "fixed" && f.status != "switch_on" && f.suggested.is_none()),

@@ -325,6 +325,8 @@ fn dockerfile_checks(rel: &str, text: &str) -> Vec<Finding> {
     out
 }
 
+pub const KEY_FILE: &str = "Private key or certificate committed to the repo";
+
 struct Exposed {
     rx: &'static str,
     sev: &'static str,
@@ -337,7 +339,7 @@ struct Exposed {
 fn exposed_patterns() -> Vec<Exposed> {
     vec![
         Exposed { rx: r#"(?i)(^|[._-])id_rsa$|\.(pem|key|p12|pfx|keystore|jks|ppk)$"#, sev: "critical", cwe: "CWE-312",
-            title: "Private key or certificate committed to the repo",
+            title: KEY_FILE,
             explain: "A committed private key can be used to impersonate the server or decrypt traffic, and it stays in git history forever.",
             fix: "Remove it, rotate the key, and keep keys out of the repo (use a secrets manager)." },
         Exposed { rx: r#"(?i)\.(sql|dump|bak|backup|old|orig|rdb)$|\.sqlite3?$|\.mdb$"#, sev: "high", cwe: "CWE-530",

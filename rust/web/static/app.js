@@ -169,6 +169,8 @@ function renderResult(j) {
   dl.setAttribute('download', '');
 
   renderScore(d);
+  renderLeaks(d);
+  openDesk(j.id, d);
 
   // added files
   $('added-n').textContent = d.added.length;
@@ -208,10 +210,13 @@ function renderResult(j) {
   // outside-the-code actions
   const out = $('outside');
   out.innerHTML = '';
-  if (d.outside.length) {
-    out.append(el('h4', null, 'Outside the code (' + d.outside.length + ')'));
+  // Leaked keys have their own panel above.
+  const shown = new Set((d.leaks || []).flatMap((l) => l.places.map(where)));
+  const outside = d.outside.filter((f) => !shown.has(where(f)));
+  if (outside.length) {
+    out.append(el('h4', null, 'Outside the code (' + outside.length + ')'));
     const ul = el('ul');
-    d.outside.forEach((f) => ul.appendChild(el('li', null, f.title + ' — ' + f.fix)));
+    outside.forEach((f) => ul.appendChild(el('li', null, `${f.title} (${where(f)}): ${f.fix}`)));
     out.appendChild(ul);
   }
 
@@ -309,3 +314,203 @@ document.addEventListener('click', (e) => {
   }, { passive: true });
   addEventListener('pointerleave', () => { glow.classList.remove('on'); });
 })();
+
+/* ---- exposed keys ---- */
+function where(p) { return (p.file || 'project') + (p.line ? ':' + p.line : ''); }
+function plural(n, one, many) { return n + ' ' + (n === 1 ? one : many || one + 's'); }
+
+// Show the first few of a long list, with a button for the rest.
+function shortList(ul, more, items, n, draw) {
+  const show = (all) => {
+    ul.replaceChildren(...(all ? items : items.slice(0, n)).map(draw));
+    more.classList.toggle('hidden', all || items.length <= n);
+    more.textContent = 'Show all ' + items.length;
+  };
+  more.onclick = () => show(true);
+  show(false);
+}
+
+function renderLeaks(d) {
+  const leaks = d.leaks || [], h = d.history || {};
+  $('leaks-n').textContent = leaks.length;
+  const looked = h.commits
+    ? `Checked every file and ${plural(h.commits, 'commit')} on this branch${h.complete ? '' : ' (older history was not read)'}.`
+    : 'Checked every file. The git history was too large to read.';
+  $('leaks-sub').textContent = leaks.length
+    ? looked + ' Replace each key where it was issued first: deleting it here does not undo the leak. Keys are masked and were never tried.'
+    : looked + ' Nothing found. An unusual key format could still slip through.';
+  shortList($('leaks-list'), $('leaks-more'), leaks, 6, (l) => {
+    const li = el('li', l.severity);
+    const cap = el('div', 'cap');
+    cap.append(el('span', 'sev', l.severity), el('span', 'ttl', l.name), el('span', 'tag', l.in_files ? 'In your files' : 'Only in git history'));
+    if (l.sample_only) cap.append(el('span', 'tag', 'Test or docs, may be fake'));
+    li.append(cap, el('code', 'mask', l.preview));
+    const p = l.places[0], extra = l.place_count - 1;
+    li.append(el('div', 'where', where(p) + (p.commit ? ` · commit ${p.commit}, ${p.date}` : '') + (extra > 0 ? ` · and ${plural(extra, 'other place')}` : '')));
+    const how = el('div', 'how', l.revoke + ' ');
+    if (/^https:\/\//.test(l.revoke_url)) {
+      const a = el('a', null, 'Open the page to replace it');
+      a.href = l.revoke_url; a.target = '_blank'; a.rel = 'noopener noreferrer';
+      how.append(a);
+    }
+    li.append(how);
+    return li;
+  });
+}
+
+/* ---- saved projects: the visitor's own browser, or their own server if it has a data folder ---- */
+const Saved = (() => {
+  let config = null, db = null;
+  const ready = fetch('/api/config').then((r) => r.json()).catch(() => ({ ai: null, storage: 'browser' })).then((c) => (config = c));
+  const owner = () => {
+    let k = localStorage.getItem('helperbot-owner');
+    if (!/^[0-9a-f]{64}$/.test(k || '')) {
+      k = [...crypto.getRandomValues(new Uint8Array(32))].map((b) => b.toString(16).padStart(2, '0')).join('');
+      localStorage.setItem('helperbot-owner', k);
+    }
+    return k;
+  };
+  const server = async (method, body) => {
+    const r = await fetch('/api/records', { method, headers: { 'Content-Type': 'application/json', 'X-Helperbot-Owner': owner() }, body: body && JSON.stringify(body) });
+    const v = await r.json();
+    if (!r.ok) throw new Error(v.error);
+    return v;
+  };
+  const open = () => db || (db = new Promise((ok, no) => {
+    const q = indexedDB.open('helperbot', 1);
+    q.onupgradeneeded = () => q.result.createObjectStore('records', { keyPath: 'repo' });
+    q.onsuccess = () => ok(q.result);
+    q.onerror = () => no(q.error);
+  }));
+  const local = async (mode, run) => {
+    const store = (await open()).transaction('records', mode).objectStore('records');
+    return new Promise((ok, no) => { const q = run(store); q.onsuccess = () => ok(q.result); q.onerror = () => no(q.error); });
+  };
+  const onServer = () => config.storage === 'server';
+  return {
+    config: () => ready,
+    async all() { await ready; return (onServer() ? (await server('GET')).records : await local('readonly', (s) => s.getAll())).sort((a, b) => b.at - a.at); },
+    async put(rec) { await ready; return onServer() ? server('PUT', rec) : local('readwrite', (s) => s.put(rec)); },
+    async remove(repo) { await ready; return onServer() ? server('DELETE', { repo }) : local('readwrite', (s) => s.delete(repo)); },
+  };
+})();
+
+async function renderSaved() {
+  const cfg = await Saved.config();
+  let recs = [];
+  try { recs = await Saved.all(); } catch (e) { /* storage is blocked: the page still works, nothing is remembered */ }
+  $('saved').classList.toggle('hidden', !recs.length);
+  $('saved-where').textContent = cfg.storage === 'server' ? 'Saved in this server’s own database.' : 'Saved in this browser only.';
+  $('saved-list').replaceChildren(...recs.map((r) => {
+    const li = el('li'), left = r.issues.filter((i) => !i.done).length;
+    const again = el('button', 'linkish', 'Scan again');
+    again.type = 'button';
+    again.onclick = () => { urlInput.value = r.url; form.requestSubmit(); };
+    const rm = el('button', 'linkish quiet', 'Remove');
+    rm.type = 'button';
+    rm.setAttribute('aria-label', 'Remove ' + r.repo);
+    rm.onclick = async () => { await Saved.remove(r.repo); if (desk && desk.rec.repo === r.repo) desk.rec.chat = []; renderSaved(); };
+    li.append(el('span', 'ttl', r.repo), el('span', 'where', `${r.score}/100 · ${left} to do · ${new Date(r.at).toLocaleDateString()}`), again, rm);
+    return li;
+  }));
+}
+
+/* ---- to-do list and assistant for the scan on screen ---- */
+let desk = null;
+
+async function openDesk(jobId, d) {
+  const cfg = await Saved.config();
+  let before = null;
+  try { before = (await Saved.all()).find((r) => r.repo === d.repo) || null; } catch (e) { /* see renderSaved */ }
+  const old = new Map((before ? before.issues : []).map((i) => [i.id, i]));
+  const now = new Set(d.issues.map((i) => i.id));
+  const gone = [...old.keys()].filter((k) => !now.has(k)).length;
+  const stillThere = d.issues.filter((i) => old.has(i.id) && old.get(i.id).done).length;
+  desk = {
+    jobId, busy: false, full: d.issues,
+    rec: {
+      repo: d.repo, url: d.url, at: Date.now(), score: d.scores.before,
+      // Ticks are cleared on a new scan: if a finding is still here, it isn't fixed yet.
+      issues: d.issues.map((i) => ({ id: i.id, n: i.n, title: i.title, severity: i.severity, file: i.file, line: i.line, done: false })),
+      chat: before ? before.chat || [] : [],
+    },
+  };
+  desk.since = before ? [gone ? `${gone} fixed since your last scan.` : '', stillThere ? `${plural(stillThere, 'item')} you ticked ${stillThere === 1 ? 'is' : 'are'} still in the code.` : ''].filter(Boolean).join(' ') : '';
+  $('chat-sub').textContent = !cfg.ai ? 'Answers come straight from your scan results. No AI model is connected.'
+    : cfg.ai.local ? `Answered by ${cfg.ai.model} on this server. Your findings stay here.`
+    : `Answered by ${cfg.ai.model}. Your question and findings are sent to ${cfg.ai.host}, with keys masked.`;
+  $('chat-ideas').replaceChildren(...['What should I fix first?', 'Are any keys exposed?', 'How do I switch on the added files?'].map((q) => {
+    const b = el('button', 'idea', q); b.type = 'button'; b.onclick = () => askDesk(q); return b;
+  }));
+  renderTodo();
+  renderChat();
+  await saveDesk();
+  renderSaved();
+}
+
+async function saveDesk() {
+  try { await Saved.put(desk.rec); } catch (e) { desk.unsaved = true; renderTodo(); }
+}
+
+function renderTodo() {
+  const items = desk.rec.issues, left = items.filter((i) => !i.done).length;
+  $('todo-n').textContent = left;
+  $('todo-sub').textContent = [desk.since, desk.unsaved ? 'This browser is blocking storage, so ticks won’t be remembered.' : 'Tick things off as you fix them. Scan again to confirm.'].filter(Boolean).join(' ');
+  shortList($('todo-list'), $('todo-more'), items, 8, (i) => {
+    const li = el('li', i.severity + (i.done ? ' did' : ''));
+    const label = el('label'), box = el('input');
+    box.type = 'checkbox'; box.checked = i.done;
+    box.onchange = () => { i.done = box.checked; li.classList.toggle('did', i.done); $('todo-n').textContent = items.filter((x) => !x.done).length; saveDesk().then(renderSaved); };
+    const text = el('span');
+    text.append(el('span', 'num', '#' + i.n), document.createTextNode(' ' + i.title), el('span', 'where', where(i)));
+    label.append(box, text);
+    const ask = el('button', 'linkish', 'Explain');
+    ask.type = 'button';
+    ask.setAttribute('aria-label', 'Explain #' + i.n);
+    ask.onclick = () => askDesk('Explain #' + i.n);
+    li.append(label, ask);
+    return li;
+  });
+}
+
+function bubble(m) {
+  const b = el('div', 'msg ' + (m.role === 'assistant' ? 'bot' : 'me'));
+  b.append(frag(m.text));
+  if (m.note) b.append(el('div', 'note', m.note));
+  return b;
+}
+function renderChat(waiting) {
+  const log = $('chat-log'), chat = desk.rec.chat;
+  log.replaceChildren(...chat.map(bubble));
+  if (waiting) log.append(bubble({ role: 'user', text: waiting }), el('div', 'msg bot wait', 'Reading your results…'));
+  log.classList.toggle('hidden', !chat.length && !waiting);
+  log.scrollTop = log.scrollHeight;
+}
+
+async function askDesk(q) {
+  q = q.trim();
+  if (!desk || desk.busy || !q) return;
+  const mine = desk;
+  mine.busy = true;
+  $('chat-go').disabled = true;
+  renderChat(q);
+  let failed = null;
+  try {
+    const history = mine.rec.chat.slice(-8).map((m) => ({ role: m.role, text: m.text }));
+    const r = await fetch(`/api/jobs/${mine.jobId}/ask`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ question: q, history }) });
+    const a = await r.json();
+    if (!r.ok) throw new Error(a.error);
+    // Save the server's masked copy of the question, never what was typed.
+    mine.rec.chat.push({ role: 'user', text: a.question, note: a.masked ? 'A key in your message was masked before it was sent on or saved.' : undefined }, { role: 'assistant', text: a.text, note: a.note || undefined });
+    mine.rec.chat = mine.rec.chat.slice(-60);
+    $('chat-q').value = '';
+  } catch (err) { failed = err.message || 'The assistant could not be reached.'; }
+  mine.busy = false;
+  if (desk !== mine) return;
+  $('chat-go').disabled = false;
+  renderChat();
+  if (failed) { $('chat-log').classList.remove('hidden'); $('chat-log').append(el('div', 'msg bot fail', failed)); }
+  else saveDesk();
+}
+$('chat-form').addEventListener('submit', (e) => { e.preventDefault(); askDesk($('chat-q').value); });
+renderSaved();

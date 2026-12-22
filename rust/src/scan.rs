@@ -471,6 +471,18 @@ pub fn scan(root: &str) -> ScanResult {
     findings.extend(dep_checks(&root, &files));
     findings.extend(infra::infra_checks(&root, &files, &texts));
     findings.extend(crate::malware::checks(&files, &texts));
+    // Provider keys in any file, including bundles and key files the code rules don't read.
+    let mut leaks = crate::secrets::Leaks::default();
+    crate::secrets::scan_files(&root, env_ignored, &mut leaks);
+    let more = crate::secrets::to_findings(&leaks.finish(), &findings);
+    findings.extend(more);
+    // A key file whose contents were recognised is already reported with its line; don't list it twice.
+    let read: std::collections::HashSet<String> = findings.iter().filter(|f| f.rule.starts_with("SEC-") && f.line > 0).map(|f| f.file.clone()).collect();
+    findings.retain(|f| !(f.title == infra::KEY_FILE && read.contains(&f.file)));
+    // A rule masks only its own match; a line can hold a second credential.
+    for f in findings.iter_mut() {
+        f.snippet = crate::secrets::redact(&f.snippet);
+    }
     let mut findings = dedupe(findings);
     sort_findings(&mut findings);
     let counts = Counts::of(&findings);

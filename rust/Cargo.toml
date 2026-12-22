@@ -22,6 +22,10 @@ walkdir = "2"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 tiny_http = "0.12"
 similar = "2"
+rusqlite = { version = "0.44.0", features = ["bundled"] }
+regex = "1"
+ureq = { version = "2", features = ["json"] }
+aho-corasick = "1"
 
 [profile.release]
 opt-level = 2

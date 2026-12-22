@@ -4,8 +4,9 @@
 //!   helperbot threats <project> [--out FILE]
 //!   helperbot harden  <project> [--out DIR] [--in-place]
 //!   helperbot harden  --undo <project>
-//!   helperbot serve   [--addr 0.0.0.0:8080]
-use helperbot::{harden, scan, threats, web};
+//!   helperbot leaks   <project> [--json]      (exposed keys: files, .env and git history)
+//!   helperbot serve   [--addr 0.0.0.0:8080] [--data DIR]
+use helperbot::{harden, scan, secrets, threats, web};
 use std::process::exit;
 
 fn flag(args: &[String], name: &str) -> bool {
@@ -21,13 +22,14 @@ fn positional(args: &[String]) -> Option<String> {
 fn main() {
     let argv: Vec<String> = std::env::args().collect();
     if argv.len() < 2 {
-        eprintln!("usage: helperbot <scan|threats|harden|serve> ...");
+        eprintln!("usage: helperbot <scan|leaks|threats|harden|serve> ...");
         exit(2);
     }
     let cmd = argv[1].as_str();
     let rest: Vec<String> = argv[2..].to_vec();
     let code = match cmd {
         "scan" => cmd_scan(&rest),
+        "leaks" => cmd_leaks(&rest),
         "threats" => cmd_threats(&rest),
         "harden" => cmd_harden(&rest),
         "serve" => cmd_serve(&rest),
@@ -60,6 +62,39 @@ fn cmd_scan(args: &[String]) -> i32 {
     let c = &res.counts;
     println!("\nScore: {}/100   critical: {}  high: {}  medium: {}  low: {}", res.score, c.critical, c.high, c.medium, c.low);
     0
+}
+
+fn find_leaks(project: &str) -> (Vec<secrets::Leak>, secrets::History) {
+    let mut l = secrets::Leaks::default();
+    secrets::scan_files(project, scan::gitignored_env(project), &mut l);
+    let h = secrets::scan_history(project, std::time::Duration::from_secs(300), &mut l);
+    (l.finish(), h)
+}
+
+/// Exits 1 when something is exposed, so it can be used as a check before a push.
+fn cmd_leaks(args: &[String]) -> i32 {
+    let project = match positional(args) {
+        Some(p) if std::path::Path::new(&p).is_dir() => p,
+        _ => {
+            eprintln!("usage: helperbot leaks <project folder> [--json]");
+            return 2;
+        }
+    };
+    let (found, h) = find_leaks(&project);
+    if flag(args, "--json") {
+        println!("{}", serde_json::to_string_pretty(&serde_json::json!({"history": h, "leaks": found})).unwrap());
+    } else {
+        for l in &found {
+            println!("[{:8}] {}  {}", l.severity.to_uppercase(), l.name, l.preview);
+            for p in &l.places {
+                println!("             {}:{}{}", p.file, p.line, if p.commit.is_empty() { String::new() } else { format!("  (commit {}, {})", p.commit, p.date) });
+            }
+            println!("             {}", if l.in_files { "In the current files." } else { "Deleted from the files, still in git history." });
+            println!("             {} {}", l.revoke, l.revoke_url);
+        }
+        println!("\n{} exposed credential(s). Git history: {} commits read{}.", found.len(), h.commits, if h.commits > 0 && !h.complete { ", not all of it" } else { "" });
+    }
+    i32::from(!found.is_empty())
 }
 
 fn cmd_threats(args: &[String]) -> i32 {
@@ -126,7 +161,8 @@ fn cmd_harden(args: &[String]) -> i32 {
             },
             None => None,
         };
-        match harden::run_profiled(&project, Some(&out), in_place, profile) {
+        let (leaks, _) = find_leaks(&project);
+        match harden::run_full(&project, Some(&out), in_place, profile, &leaks) {
             Ok(r) => {
                 let count = |s: &str| r.findings.iter().filter(|f| f.status == s).count();
                 println!("\nProject type: {}{}", r.arch_label, if r.detection.confident || profile.is_some() { "" } else { " (best guess — pass --profile to override)" });
@@ -158,6 +194,9 @@ fn cmd_harden(args: &[String]) -> i32 {
 
 fn cmd_serve(args: &[String]) -> i32 {
     let addr = opt(args, "--addr").unwrap_or_else(|| "0.0.0.0:8080".to_string());
+    if let Some(dir) = opt(args, "--data") {
+        std::env::set_var("HELPERBOT_DATA", dir);
+    }
     match web::serve(&addr) {
         Ok(()) => 0,
         Err(e) => {

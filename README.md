@@ -16,7 +16,8 @@ cargo run --release -- serve --addr 127.0.0.1:8080
 
 Open `http://127.0.0.1:8080`, paste a public GitHub repository link, and Helper Bot will:
 
-1. **clone** it (shallow, HTTPS only, with size and time limits),
+1. **clone** it (HTTPS only, with size and time limits) and look for **exposed keys** in the files and
+   the recent git history,
 2. **map** every entry point and vulnerability,
 3. **harden** it — adding firewalls, security headers, a dependency-audit workflow, `.gitignore`
    and more as *new files*,
@@ -31,10 +32,39 @@ is included; the binary serves the whole site, so there is nothing else to host)
 
 ```
 cargo run --release -- scan    <project> [--json]     # list findings
+cargo run --release -- leaks   <project> [--json]     # exposed keys, in files and git history
 cargo run --release -- threats <project> [--out FILE]  # entry points + way-in / way-out / run-code
 cargo run --release -- harden  <project> [--out DIR] [--in-place]
 cargo run --release -- harden  --undo <project>        # remove what a run added (if unchanged)
 ```
+
+## Exposed keys
+
+`leaks` recognises about 35 kinds of credential (cloud, AI, payment, chat and git providers, database
+URLs, private keys) plus passwords and tokens in general, and exits with status 1 if it finds any.
+Values are masked everywhere and are never tried against the provider, so a listed key may already be
+dead. The website reads the latest 500 commits by default (`HELPERBOT_HISTORY`).
+
+## The assistant
+
+It answers questions about one scan's findings. It has no tools and cannot edit anything. With no
+model configured, a built-in guide answers from the findings, and the page says so. To connect any
+OpenAI-compatible model:
+
+```
+HELPERBOT_AI_URL=http://localhost:11434/v1     # e.g. Ollama on your own machine
+HELPERBOT_AI_MODEL=<model name>
+HELPERBOT_AI_KEY=<key>                         # only if the provider needs one
+```
+
+With a hosted model, questions and findings go to that provider (credentials masked) and you pay for
+the use. Limits: `HELPERBOT_ASK_RATE` per visitor and `HELPERBOT_AI_HOURLY` in total, both per hour.
+
+## Where to-do lists and chats are stored
+
+By default, in the visitor's own browser; the server keeps nothing. Running it yourself, add
+`serve --data <folder>` to keep them in a SQLite database on your machine instead. Records belong to
+a random key held in the browser, so clearing the browser's data loses access to them.
 
 ## What the hardening agent adds (new files only)
 
@@ -58,7 +88,7 @@ The rule is enforced by the program, not promised by it:
 1. Every file is written with **exclusive-create** — the OS refuses to overwrite an existing file.
 2. Every existing file is **SHA-256 hashed before and after**. If any differ, everything the run
    added is removed and the run fails.
-3. **No language model writes code.** Every added file comes from a fixed, tested template, so
+3. **No language model touches your files.** The assistant can only talk. Every added file comes from a fixed, tested template, so
    nothing can be hallucinated.
 4. A **diff guard** independently checks any suggested patch: it may only edit lines a finding
    points at (keeping ≥70% of the original line's code), never deletes unrelated code, and rejects

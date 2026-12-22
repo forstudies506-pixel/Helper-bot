@@ -27,7 +27,7 @@
       <span class="wm">Helpe<span class="wm-r">r<span class="wm-plus">+</span></span>&nbsp;<span class="wm-bot">Bot</span></span>
     </span>
     <span class="brandmark" aria-hidden="true">
-      <span class="bm-label">on-device · no server</span>
+      <span class="bm-label">reads only · never edits</span>
       <svg class="sparkle" viewBox="0 0 24 24" width="18" height="18">
         <g stroke="var(--accent)" stroke-width="1.1" stroke-linecap="round">
           <line x1="12" y1="2" x2="12" y2="22"/><line x1="2" y1="12" x2="22" y2="12"/>
@@ -51,10 +51,16 @@
              placeholder="https://github.com/owner/repo" aria-label="GitHub repository URL">
       <button id="go" class="glass" type="submit">Harden it</button>
     </form>
-    <p id="hint" class="hint">Public repositories only. Nothing you submit is stored after an hour.</p>
+    <p id="hint" class="hint">Public repositories only. The copy on our server is deleted after about an hour.</p>
     <p class="samples"><span class="samples-label">Try</span>
       <button type="button" class="chip glass" data-url="https://github.com/OWASP/NodeGoat">OWASP/NodeGoat</button>
       <button type="button" class="chip glass" data-url="https://github.com/juice-shop/juice-shop">juice-shop</button></p>
+
+    <div id="saved" class="saved hidden">
+      <h2>Your projects</h2>
+      <p id="saved-where" class="col-sub"></p>
+      <ul id="saved-list"></ul>
+    </div>
   </section>
 
   <section id="run" class="run hidden" aria-live="polite">
@@ -93,6 +99,32 @@
       </div>
     </div>
 
+    <section class="leaks" aria-labelledby="leaks-h">
+      <h3 id="leaks-h">Exposed keys <span id="leaks-n" class="count"></span></h3>
+      <p id="leaks-sub" class="col-sub"></p>
+      <ul id="leaks-list"></ul>
+      <button id="leaks-more" type="button" class="linkish hidden"></button>
+    </section>
+
+    <section class="desk">
+      <div class="todo">
+        <h3>Your to-do list <span id="todo-n" class="count"></span></h3>
+        <p id="todo-sub" class="col-sub"></p>
+        <ul id="todo-list"></ul>
+        <button id="todo-more" type="button" class="linkish hidden"></button>
+      </div>
+      <div class="chat">
+        <h3>Ask about your results</h3>
+        <p id="chat-sub" class="col-sub"></p>
+        <div id="chat-log" class="chat-log" role="log" aria-live="polite" tabindex="0" aria-label="Conversation"></div>
+        <div id="chat-ideas" class="chat-ideas"></div>
+        <form id="chat-form" class="chat-form" autocomplete="off">
+          <input id="chat-q" class="glass" maxlength="2000" placeholder="What should I fix first?" aria-label="Ask the assistant">
+          <button id="chat-go" class="glass" type="submit">Ask</button>
+        </form>
+      </div>
+    </section>
+
     <div class="cols">
       <div class="col">
         <h3>Added as new files <span id="added-n" class="count"></span></h3>
@@ -121,7 +153,7 @@
     <div class="how-grid">
       <div><span class="n">1</span><p>Every file is written with <strong>exclusive-create</strong> — the OS refuses to overwrite an existing file.</p></div>
       <div><span class="n">2</span><p>Every existing file is <strong>SHA-256 hashed</strong> before and after. If any differ, everything added is removed and the run fails.</p></div>
-      <div><span class="n">3</span><p><strong>No AI writes code.</strong> Added files come from fixed, tested templates, so nothing can be hallucinated.</p></div>
+      <div><span class="n">3</span><p><strong>No AI touches your files.</strong> Added files come from fixed, tested templates. The assistant can only talk.</p></div>
       <div><span class="n">4</span><p>Code-change fixes become a <strong>report and a reviewable patch</strong>. You apply them; Helper Bot won’t.</p></div>
     </div>
   </section>
@@ -130,8 +162,8 @@
 <footer class="foot">
   <div class="ticker" aria-label="Helper Bot — a scanner and add-only hardening agent, built in Rust">
     <div class="ticker-track">
-      <span class="ticker-copy">A scanner &amp; add-only hardening agent<b>+</b>Your code is never changed<b>+</b>Proven by SHA-256, with rollback<b>+</b>Firewalls, headers &amp; CI added as new files<b>+</b>No AI writes code — fixed, tested templates<b>+</b>Built in Rust<b>+</b></span>
-      <span class="ticker-copy" aria-hidden="true">A scanner &amp; add-only hardening agent<b>+</b>Your code is never changed<b>+</b>Proven by SHA-256, with rollback<b>+</b>Firewalls, headers &amp; CI added as new files<b>+</b>No AI writes code — fixed, tested templates<b>+</b>Built in Rust<b>+</b></span>
+      <span class="ticker-copy">A scanner &amp; add-only hardening agent<b>+</b>Your code is never changed<b>+</b>Proven by SHA-256, with rollback<b>+</b>Firewalls, headers &amp; CI added as new files<b>+</b>Finds exposed keys, even in git history<b>+</b>Built in Rust<b>+</b></span>
+      <span class="ticker-copy" aria-hidden="true">A scanner &amp; add-only hardening agent<b>+</b>Your code is never changed<b>+</b>Proven by SHA-256, with rollback<b>+</b>Firewalls, headers &amp; CI added as new files<b>+</b>Finds exposed keys, even in git history<b>+</b>Built in Rust<b>+</b></span>
     </div>
   </div>
 </footer>
