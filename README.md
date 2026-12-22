@@ -65,18 +65,33 @@ Demo passwords that look like real ones still rank high. Labels come from Samsun
 
 ## The assistant
 
-It answers questions about one scan's findings. It has no tools and cannot edit anything. With no
-model configured, a built-in guide answers from the findings, and the page says so. To connect any
-OpenAI-compatible model:
+The answer to every question comes from the scan itself: exact, instant, and shown first. An AI may add
+an explanation in plain words underneath. It runs **on the visitor's own device**, in the browser, after
+they choose to download it (beta: Qwen3.5 2B, 1.3 GB, or 0.8B, 0.5 GB). Questions and answers are never sent anywhere.
+
+No language model can be trusted never to invent things, so this doesn't rely on that:
+
+- If nothing in the scan matches the question, the AI isn't asked.
+- It never answers yes/no or how-to questions, and never gives instructions. Those come from the scan.
+- Everything it writes is compared with the facts it was given (`rust/src/ground.rs`). A file, number, link,
+  product, command or attack that isn't in them, or a claim that something is safe or fixed, and the
+  explanation is thrown away. This catches invented facts; it can't catch every badly worded sentence.
+- The download is checked against its published SHA-256 before it is used.
+
+The page uses [wllama](https://github.com/ngxson/wllama) (MIT), served by Helper Bot itself.
+`HELPERBOT_DEVICE_MODELS` takes a JSON list to offer other GGUF models, or `[]` to switch this off.
+`rust/device/build.sh` rebuilds the browser module after a change to the shared Rust code.
+
+To use one model on the server for everyone instead, set any OpenAI-compatible endpoint. The same checks apply:
 
 ```
-HELPERBOT_AI_URL=http://localhost:11434/v1     # e.g. Ollama on your own machine
+HELPERBOT_AI_URL=http://localhost:11434/v1     # e.g. Ollama
 HELPERBOT_AI_MODEL=<model name>
 HELPERBOT_AI_KEY=<key>                         # only if the provider needs one
 ```
 
-With a hosted model, questions and findings go to that provider (credentials masked) and you pay for
-the use. Limits: `HELPERBOT_ASK_RATE` per visitor and `HELPERBOT_AI_HOURLY` in total, both per hour.
+With a hosted model, questions and the matching findings go to that provider (credentials masked) and you
+pay for the use. Limits: `HELPERBOT_ASK_RATE` per visitor and `HELPERBOT_AI_HOURLY` in total, both per hour.
 
 ## Where to-do lists and chats are stored
 
@@ -84,20 +99,29 @@ By default, in the visitor's own browser; the server keeps nothing. Running it y
 `serve --data <folder>` to keep them in a SQLite database on your machine instead. Records belong to
 a random key held in the browser, so clearing the browser's data loses access to them.
 
-## What the hardening agent adds (new files only)
+## Knowing what a project is
 
-- **Express apps:** security headers (helmet) plus a login rate limit, wired through one added file.
-- **Flask apps:** the same, as an importable helper.
-- **Server firewall:** a `ufw` script (everything blocked except SSH from your IP and 80/443) and a
-  `fail2ban` jail.
-- **nginx:** headers, rate-limit zones, and rules that block requests for `.env`, `.git` and backups.
+Helper Bot reads what a project declares and contains (dependency files, frameworks, entry points, hosting
+files), never its prose, and shows its reasons. It tells apart 14 kinds, from web apps and online shops to
+libraries, command-line tools, data projects, mobile apps and infrastructure code. When the evidence is thin
+it says "best guess" and asks. `--profile` and `--host managed|own|unknown` override it.
+
+## What the hardening agent adds (new files only, and only those that fit)
+
+- **Express, Flask, FastAPI:** security headers and a login rate limit in one file you connect.
+- **Django, Next.js:** their own security settings and headers, switched on.
+- **Your own server only:** a `ufw` firewall script, a `fail2ban` jail and nginx rules. Hosts such as Vercel
+  and Render handle these, so projects that run there don't get them.
+- **Static sites:** headers in the format your host reads.
+- **Dependencies:** `dependabot.yml` and an audit workflow for the languages the project uses.
 - **Terraform:** a network-ACL example that blocks the exposed admin/database ports it found.
-- **Other:** `.dockerignore`, a dependency-audit GitHub Actions workflow, `SECURITY.md`,
-  and `.gitignore` / `.env.example` when missing.
+- **Other:** `.dockerignore`, `SECURITY.md`, `.gitignore` / `.env.example` when missing, and a checklist for this kind of project.
 
 Fixes that need a change to existing code (SQL injection, hard-coded keys, …) are **not applied**.
 They go into `REPORT.md` — where, why, how, with a suggested line — and the exact edits are bundled
-in a patch you review and `git apply` yourself.
+in a patch you review and `git apply` yourself. If you'd rather have it done, the website offers a second
+download, and the command line `--apply`: a **copy** with those edits made and the added files connected.
+Your own project is never touched either way. Run your tests on the copy first.
 
 ## How “change nothing” is guaranteed
 

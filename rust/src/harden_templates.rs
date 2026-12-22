@@ -390,16 +390,7 @@ jobs:
           git -c http.extraheader="AUTHORIZATION: basic $AUTH" fetch -q --depth 1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$GITHUB_SHA"
           git checkout -q FETCH_HEAD
 
-      - name: Audit npm packages
-        if: hashFiles('**/package-lock.json') != ''
-        run: npm audit --audit-level=high
-
-      - name: Audit Python packages
-        if: hashFiles('**/requirements.txt') != ''
-        run: |
-          python3 -m pip install --quiet pip-audit
-          find . -name requirements.txt -not -path "*/node_modules/*" -print0 | xargs -0 -n1 python3 -m pip_audit -r
-"#;
+__STEPS__"#;
 
 pub fn examples() -> Vec<(&'static str, &'static str)> {
     vec![
@@ -428,3 +419,113 @@ pub fn examples() -> Vec<(&'static str, &'static str)> {
         ("GEN-DEFAULT-CREDS", "password: process.env.ADMIN_PASSWORD   // set a strong one at deploy time"),
     ]
 }
+
+pub const FASTAPI_HELPER: &str = r#""""Added by Helper Bot. Security headers and a small login rate limit for a FastAPI app.
+
+Switch it on right after you create your app:
+
+    harden(app)
+
+Undo: delete this file and the lines that use it.
+The rate limit is counted per process; behind several workers, use a shared store such as Redis.
+"""
+import time
+from collections import defaultdict, deque
+
+from starlette.responses import JSONResponse
+
+LOGIN_WORDS = ("login", "signin", "signup", "register", "reset", "token", "auth")
+_attempts = defaultdict(deque)
+
+
+def harden(app, login_limit=10, window_seconds=900):
+    @app.middleware("http")
+    async def _helperbot(request, call_next):
+        if request.method == "POST" and any(w in request.url.path.lower() for w in LOGIN_WORDS):
+            if len(_attempts) > 10000:
+                _attempts.clear()
+            now = time.monotonic()
+            seen = _attempts[request.client.host if request.client else "unknown"]
+            while seen and now - seen[0] > window_seconds:
+                seen.popleft()
+            if len(seen) >= login_limit:
+                return JSONResponse({"detail": "Too many attempts. Try again later."}, status_code=429)
+            seen.append(now)
+        response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+        response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+        return response
+
+    return app
+"#;
+
+pub const DJANGO_HELPER: &str = r#""""Added by Helper Bot. Django's own security settings, switched on.
+
+At the very end of your settings file, add:
+
+    from .helperbot_security_settings import harden
+    harden(globals())
+
+A setting you have already chosen is kept. Undo: delete this file and those two lines.
+"""
+
+ALWAYS = {
+    "SECURE_CONTENT_TYPE_NOSNIFF": True,
+    "SECURE_REFERRER_POLICY": "strict-origin-when-cross-origin",
+    "X_FRAME_OPTIONS": "DENY",
+    "SESSION_COOKIE_HTTPONLY": True,
+    "SESSION_COOKIE_SAMESITE": "Lax",
+}
+
+# These need HTTPS, so they stay off while DEBUG is on.
+LIVE_ONLY = {
+    "SESSION_COOKIE_SECURE": True,
+    "CSRF_COOKIE_SECURE": True,
+    "SECURE_HSTS_SECONDS": 3600,  # raise to 31536000 once every page works over HTTPS
+}
+
+
+def harden(settings):
+    for name, value in ALWAYS.items():
+        settings.setdefault(name, value)
+    if not settings.get("DEBUG", False):
+        for name, value in LIVE_ONLY.items():
+            settings.setdefault(name, value)
+"#;
+
+pub const NEXT_HEADERS: &str = r#"// Added by Helper Bot. Security headers for every page of a Next.js app.
+// Switch it on inside your Next.js config object:
+//
+//   async headers() { return (await import('./helperbot-headers.mjs')).default; }
+//
+// Undo: delete this file and that line.
+export default [
+  {
+    source: '/:path*',
+    headers: [
+      { key: 'X-Content-Type-Options', value: 'nosniff' },
+      { key: 'X-Frame-Options', value: 'SAMEORIGIN' },
+      { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },
+      { key: 'Permissions-Policy', value: 'camera=(), microphone=(), geolocation=()' },
+      { key: 'Strict-Transport-Security', value: 'max-age=31536000' },
+    ],
+  },
+];
+"#;
+
+pub const VERCEL_HEADERS: &str = r#"{
+  "headers": [
+    {
+      "source": "/(.*)",
+      "headers": [
+        { "key": "X-Content-Type-Options", "value": "nosniff" },
+        { "key": "X-Frame-Options", "value": "DENY" },
+        { "key": "Referrer-Policy", "value": "strict-origin-when-cross-origin" },
+        { "key": "Permissions-Policy", "value": "camera=(), microphone=(), geolocation=()" }
+      ]
+    }
+  ]
+}
+"#;

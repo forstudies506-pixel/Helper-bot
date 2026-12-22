@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -19,6 +20,27 @@ use tiny_http::{Header, Method, Response, Server};
 const INDEX_HTML: &str = include_str!("../web/static/index.html");
 const STYLE_CSS: &str = include_str!("../web/static/style.css");
 const APP_JS: &str = include_str!("../web/static/app.js");
+const DEVICE_JS: &str = include_str!("../web/static/device.js");
+/// Already gzipped, so they cost the server no work and no memory of its own.
+const WASM: &[(&str, &[u8])] = &[
+    ("/static/device.wasm", include_bytes!("../web/vendor/device.wasm.gz")),
+    ("/static/wllama.wasm", include_bytes!("../web/vendor/wllama.wasm.gz")),
+    ("/static/wllama-compat.wasm", include_bytes!("../web/vendor/wllama-compat.wasm.gz")),
+];
+
+/// AI models a visitor can choose to run in their own browser, best first. The address is pinned to
+/// one revision and the page checks the SHA-256 before using the file.
+fn device_models() -> Value {
+    if let Ok(v) = std::env::var("HELPERBOT_DEVICE_MODELS") {
+        return serde_json::from_str(&v).unwrap_or_else(|_| json!([]));
+    }
+    json!([
+        {"name": "Qwen3.5 2B", "bytes": 1280835840u64, "memory_gb": 8, "sha256": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
+         "url": "https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/802854bfd388ed92748de119df31327962811548/Qwen3.5-2B-Q4_K_M.gguf"},
+        {"name": "Qwen3.5 0.8B", "bytes": 533000000u64, "memory_gb": 4, "sha256": "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517",
+         "url": "https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF/resolve/ed4bdcdbcce9f095bb49e8759176c64e45fa294b/Qwen3.5-0.8B-Q4_K_M.gguf"}
+    ])
+}
 
 fn env_usize(key: &str, default: usize) -> usize {
     std::env::var(key).ok().and_then(|v| v.parse().ok()).unwrap_or(default)
@@ -61,6 +83,7 @@ struct Job {
     dir: PathBuf,
     zip: Option<PathBuf>,
     zip_name: String,
+    applied: Option<PathBuf>,
     result: Option<Value>,
     updated: Instant,
     // carried between phase 1 (clone + detect) and phase 2 (harden + package)
@@ -220,7 +243,8 @@ fn git_out(dir: &Path, args: &[&str]) -> String {
         .unwrap_or_default()
 }
 
-fn make_zip(src: &str, zpath: &Path, top: &str) -> std::io::Result<()> {
+/// `changed` replaces the contents of some files on their way into the zip; nothing on disk is edited.
+fn make_zip(src: &str, zpath: &Path, top: &str, changed: &HashMap<String, String>) -> std::io::Result<()> {
     let file = std::fs::File::create(zpath)?;
     let mut zipw = zip::ZipWriter::new(file);
     let opts: zip::write::FileOptions<()> = zip::write::FileOptions::default().compression_method(zip::CompressionMethod::Deflated);
@@ -237,8 +261,10 @@ fn make_zip(src: &str, zpath: &Path, top: &str) -> std::io::Result<()> {
         };
         let arc = format!("{top}/{rel}");
         zipw.start_file(arc, opts)?;
-        let bytes = std::fs::read(e.path())?;
-        zipw.write_all(&bytes)?;
+        match changed.get(&rel) {
+            Some(text) => zipw.write_all(text.as_bytes())?,
+            None => zipw.write_all(&std::fs::read(e.path())?)?,
+        }
     }
     zipw.finish()?;
     Ok(())
@@ -273,13 +299,17 @@ fn summarise(spec: &Spec, sha: &str, branch: &str, th: &threats::ThreatResult, h
         v["id"] = json!(id);
         v
     }).collect();
+    let mut edited: Vec<&String> = hr.applied.keys().collect();
+    edited.sort();
     json!({
         "issues": issues,
         "repo": spec.display,
         "url": spec.url.trim_end_matches(".git"),
         "ref": branch,
         "commit": sha.chars().take(12).collect::<String>(),
-        "profile": { "slug": hr.arch_slug, "label": hr.arch_label, "measures": hr.measures },
+        "profile": { "slug": hr.arch_slug, "label": hr.arch_label, "measures": hr.measures, "stack": hr.detection.stack, "hosting": hr.detection.hosting, "why": hr.detection.ranked.iter().find(|c| c.archetype == hr.arch_slug).map(|c| c.signals.clone()).unwrap_or_default() },
+        "notes": hr.notes,
+        "applied": { "files": edited, "connected": hr.connected, "settings": hr.settings },
         "files_checked": hr.checked,
         "files_changed": hr.changed.len(),
         "entry_points": th.entry_points.len(),
@@ -345,6 +375,7 @@ fn run_detect(jobs: Jobs, id: String, spec: Spec) {
         "confident": det.confident,
         "options": crate::profile::ALL.iter().map(|a| json!({"slug": a.slug(), "label": a.label(), "summary": a.summary()})).collect::<Vec<_>>(),
         "ranked": det.ranked,
+        "stack": det.stack, "hosting": det.hosting, "host": det.host,
     });
 
     if let Some(j) = jobs.lock().unwrap().get_mut(&id) {
@@ -361,7 +392,7 @@ fn run_detect(jobs: Jobs, id: String, spec: Spec) {
 }
 
 /// Phase 2: harden with the chosen archetype, verify nothing changed, and package the zip.
-fn run_harden(jobs: Jobs, id: String, arch: crate::profile::Archetype) {
+fn run_harden(jobs: Jobs, id: String, arch: crate::profile::Archetype, host: Option<crate::stack::Host>) {
     let (base, src, repo_name, url, sha, branch, leaks, history) = {
         let map = jobs.lock().unwrap();
         let j = match map.get(&id) {
@@ -389,7 +420,7 @@ fn run_harden(jobs: Jobs, id: String, arch: crate::profile::Archetype) {
 
     set_stage("harden");
     let out = base.join("out");
-    let hr = match harden::run_full(&src_str, Some(&out.to_string_lossy()), false, Some(arch), &leaks) {
+    let hr = match harden::run_full(&src_str, Some(&out.to_string_lossy()), false, Some(arch), host, &leaks) {
         Ok(h) => h,
         Err(e) => return fail_job(&jobs, &id, &base, e),
     };
@@ -407,9 +438,11 @@ fn run_harden(jobs: Jobs, id: String, arch: crate::profile::Archetype) {
     set_stage("package");
     let zname = format!("{repo_name}-helperbot.zip");
     let zpath = base.join(&zname);
-    if let Err(e) = make_zip(&hr.target, &zpath, &format!("{repo_name}-helperbot")) {
+    if let Err(e) = make_zip(&hr.target, &zpath, &format!("{repo_name}-helperbot"), &HashMap::new()) {
         return fail_job(&jobs, &id, &base, format!("could not package the zip: {e}"));
     }
+    let applied = base.join("applied.zip");
+    let applied = (!hr.applied.is_empty() && make_zip(&hr.target, &applied, &format!("{repo_name}-helperbot-applied"), &hr.applied).is_ok()).then_some(applied);
     let _ = std::fs::remove_dir_all(base.join("src"));
     let _ = std::fs::remove_dir_all(&out);
     let bytes = std::fs::metadata(&zpath).map(|m| m.len()).unwrap_or(0);
@@ -419,6 +452,7 @@ fn run_harden(jobs: Jobs, id: String, arch: crate::profile::Archetype) {
     if let Some(j) = jobs.lock().unwrap().get_mut(&id) {
         j.zip = Some(zpath);
         j.zip_name = zname;
+        j.applied = applied;
         j.result = Some(summary);
         j.src = None;
         j.status = "done".into();
@@ -454,9 +488,20 @@ fn security_headers<R: Read>(mut resp: Response<R>) -> Response<R> {
             r.add_header(h);
         }
     };
-    add(&mut resp, b"Content-Security-Policy", b"default-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+    static CSP: OnceLock<String> = OnceLock::new();
+    add(&mut resp, b"Content-Security-Policy", CSP.get_or_init(|| {
+        // The page may fetch AI models from where they are published, and from nowhere else.
+        let mut from: Vec<String> = device_models().as_array().into_iter().flatten().filter_map(|m| m["url"].as_str())
+            .map(|u| u.split('/').take(3).collect::<Vec<_>>().join("/")).filter(|o| !o.contains([' ', ';', ','])).collect();
+        from.dedup();
+        if from.iter().any(|o| o == "https://huggingface.co") { from.push("https://*.hf.co".into()); }
+        format!("default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; worker-src 'self' blob:; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self' blob: {}; frame-ancestors 'none'; base-uri 'none'; form-action 'self'", from.join(" "))
+    }).as_bytes());
     add(&mut resp, b"X-Content-Type-Options", b"nosniff");
     add(&mut resp, b"X-Frame-Options", b"DENY");
+    // Lets the on-device AI use more than one processor core.
+    add(&mut resp, b"Cross-Origin-Opener-Policy", b"same-origin");
+    add(&mut resp, b"Cross-Origin-Embedder-Policy", b"credentialless");
     add(&mut resp, b"Referrer-Policy", b"no-referrer");
     add(&mut resp, b"Permissions-Policy", b"camera=(), microphone=(), geolocation=()");
     resp
@@ -484,9 +529,23 @@ fn handle(req: tiny_http::Request, jobs: &Jobs, recent: &Recent, work: &Path, st
             let _ = req.respond(security_headers(r));
             return;
         }
+        if path == "/static/device.js" || path == "/static/wllama.js" {
+            let body = if path == "/static/device.js" { DEVICE_JS } else { include_str!("../web/vendor/wllama.js") };
+            let r = Response::from_string(body).with_header(Header::from_bytes(&b"Content-Type"[..], &b"application/javascript; charset=utf-8"[..]).unwrap());
+            let _ = req.respond(security_headers(r));
+            return;
+        }
+        if let Some((_, body)) = WASM.iter().find(|w| w.0 == path) {
+            let mut r = Response::new(tiny_http::StatusCode(200), vec![], *body, Some(body.len()), None);
+            for (k, v) in [("Content-Type", "application/wasm"), ("Content-Encoding", "gzip"), ("Cache-Control", "public, max-age=86400")] {
+                r.add_header(Header::from_bytes(k.as_bytes(), v.as_bytes()).unwrap());
+            }
+            let _ = req.respond(security_headers(r));
+            return;
+        }
         if path == "/api/config" {
             let ai = assistant::Model::from_env().map(|m| m.describe());
-            return respond(req, json_resp(200, json!({"ai": ai, "storage": if store.is_some() { "server" } else { "browser" }})));
+            return respond(req, json_resp(200, json!({"ai": ai, "device": device_models(), "storage": if store.is_some() { "server" } else { "browser" }})));
         }
         if path == "/healthz" {
             let _ = req.respond(Response::from_string("ok"));
@@ -494,7 +553,10 @@ fn handle(req: tiny_http::Request, jobs: &Jobs, recent: &Recent, work: &Path, st
         }
         if let Some(id) = path.strip_prefix("/api/jobs/").map(|s| s.to_string()) {
             if let Some(jid) = id.strip_suffix("/download") {
-                return download(req, jobs, jid);
+                return download(req, jobs, jid, false);
+            }
+            if let Some(jid) = id.strip_suffix("/download-applied") {
+                return download(req, jobs, jid, true);
             }
             return status(req, jobs, &id);
         }
@@ -554,6 +616,7 @@ fn create(mut req: tiny_http::Request, jobs: &Jobs, recent: &Recent, work: &Path
         dir,
         zip: None,
         zip_name: String::new(),
+        applied: None,
         result: None,
         updated: Instant::now(),
         repo_name: spec.repo.clone(),
@@ -575,7 +638,9 @@ fn create(mut req: tiny_http::Request, jobs: &Jobs, recent: &Recent, work: &Path
 fn choose_profile(mut req: tiny_http::Request, jobs: &Jobs, id: &str) {
     let mut body = String::new();
     let _ = req.as_reader().take(1024).read_to_string(&mut body);
-    let slug = serde_json::from_str::<Value>(&body).ok().and_then(|v| v.get("profile").and_then(|p| p.as_str()).map(|s| s.to_string())).unwrap_or_default();
+    let v: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+    let slug = v["profile"].as_str().unwrap_or("").to_string();
+    let host = v["host"].as_str().and_then(crate::stack::Host::from_slug);
     let arch = match crate::profile::Archetype::from_slug(&slug) {
         Some(a) => a,
         None => return respond(req, json_resp(400, json!({"error": "unknown project type"}))),
@@ -595,7 +660,7 @@ fn choose_profile(mut req: tiny_http::Request, jobs: &Jobs, id: &str) {
     }
     let jobs2 = jobs.clone();
     let id2 = id.to_string();
-    std::thread::spawn(move || run_harden(jobs2, id2, arch));
+    std::thread::spawn(move || run_harden(jobs2, id2, arch, host));
     respond(req, json_resp(202, json!({"id": id, "profile": slug})));
 }
 
@@ -639,7 +704,7 @@ fn ask(mut req: tiny_http::Request, jobs: &Jobs, recent: &Recent, id: &str) {
         let history = v["history"].as_array().cloned().unwrap_or_default();
         let a = assistant::ask(model.as_ref(), &result, &history, &clean);
         ASKING.fetch_sub(1, Ordering::SeqCst);
-        respond(req, json_resp(200, json!({"question": clean, "masked": clean != question, "text": a.text, "from": a.from, "note": a.note})));
+        respond(req, json_resp(200, json!({"question": clean, "masked": clean != question, "text": a.text, "words": a.words, "note": a.note})));
     });
 }
 
@@ -694,15 +759,17 @@ fn status(req: tiny_http::Request, jobs: &Jobs, id: &str) {
     if job.status == "done" {
         body["result"] = job.result.clone().unwrap_or(Value::Null);
         body["download"] = json!(format!("/api/jobs/{id}/download"));
+        if job.applied.is_some() { body["download_applied"] = json!(format!("/api/jobs/{id}/download-applied")); }
     }
     respond(req, json_resp(200, body));
 }
 
-fn download(req: tiny_http::Request, jobs: &Jobs, id: &str) {
+fn download(req: tiny_http::Request, jobs: &Jobs, id: &str, applied: bool) {
     let (zpath, zname) = {
         let map = jobs.lock().unwrap();
         match map.get(id) {
-            Some(j) if j.status == "done" && j.zip.is_some() => (j.zip.clone().unwrap(), j.zip_name.clone()),
+            Some(j) if j.status == "done" && applied && j.applied.is_some() => (j.applied.clone().unwrap(), j.zip_name.replace("-helperbot.zip", "-helperbot-applied.zip")),
+            Some(j) if j.status == "done" && !applied && j.zip.is_some() => (j.zip.clone().unwrap(), j.zip_name.clone()),
             _ => return respond(req, json_resp(404, json!({"error": "not ready"}))),
         }
     };

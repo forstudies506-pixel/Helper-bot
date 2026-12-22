@@ -156,17 +156,34 @@ fn cmd_harden(args: &[String]) -> i32 {
             Some(p) => match helperbot::profile::Archetype::from_slug(&p) {
                 Some(a) => Some(a),
                 None => {
-                    eprintln!("unknown --profile '{p}'. Options: ecommerce, saas-api, auth-app, file-upload, static-site, internal-admin, cms, generic");
+                    eprintln!("unknown --profile '{p}'. Options: {}, generic", helperbot::profile::ALL.iter().map(|a| a.slug()).collect::<Vec<_>>().join(", "));
                     return 2;
                 }
             },
             None => None,
         };
+        let host = match opt(args, "--host") {
+            Some(h) => match helperbot::stack::Host::from_slug(&h) {
+                Some(h) => Some(h),
+                None => {
+                    eprintln!("unknown --host '{h}'. Options: managed (Vercel, Render...), own (your own server), unknown");
+                    return 2;
+                }
+            },
+            None => None,
+        };
+        let apply = flag(args, "--apply");
+        if apply && in_place {
+            eprintln!("--apply works on a copy only. Leave out --in-place.");
+            return 2;
+        }
         let (leaks, _) = find_leaks(&project);
-        match harden::run_full(&project, Some(&out), in_place, profile, &leaks) {
+        match harden::run_full(&project, Some(&out), in_place, profile, host, &leaks) {
             Ok(r) => {
                 let count = |s: &str| r.findings.iter().filter(|f| f.status == s).count();
                 println!("\nProject type: {}{}", r.arch_label, if r.detection.confident || profile.is_some() { "" } else { " (best guess — pass --profile to override)" });
+                println!("Built with: {}{}", if r.detection.stack.is_empty() { "nothing recognised" } else { &r.detection.stack }, if r.detection.hosting.is_empty() { String::new() } else { format!("   runs on: {}", r.detection.hosting.join(", ")) });
+                if let Some(c) = r.detection.ranked.first() { println!("Because: {}", c.signals.join("; ")); }
                 println!("Existing files checked: {}   changed: {}   original project untouched: {}", r.checked, r.changed.len(), if r.original_untouched { "yes" } else { "NO" });
                 println!("Added {} new files:", r.added.len());
                 for a in &r.added {
@@ -175,12 +192,22 @@ fn cmd_harden(args: &[String]) -> i32 {
                 for (p, reason) in &r.skipped {
                     println!("  - skipped {p}: {reason}");
                 }
+                for n in &r.notes {
+                    println!("  note: {n}");
+                }
                 println!("\nFindings: {}  fixed by added files: {}  need a switch-on step: {}  need a code change (NOT applied): {}  outside the code: {}",
                     r.findings.len(), count("fixed"), count("switch_on"), count("code"), count("outside"));
                 println!("Score: {} -> {} now -> {} after switch-on -> ~{} with the suggested code changes",
                     r.scores.before, r.scores.now, r.scores.switched_on, r.scores.with_patch);
                 if let Some(p) = &r.patch {
                     println!("Suggested patch (not applied): {p}");
+                }
+                if apply {
+                    for (rel, text) in &r.applied {
+                        if let Err(e) = std::fs::write(std::path::Path::new(&r.target).join(rel), text) { eprintln!("could not write {rel}: {e}"); return 1; }
+                    }
+                    println!("Applied to the copy (your project is untouched): {} file(s) edited, {} added file(s) connected. Run your tests before using it.", r.applied.len(), r.connected.len());
+                    if !r.settings.is_empty() { println!("Before it starts, set: {}", r.settings.join(", ")); }
                 }
                 println!("Report: {}", r.report);
                 0

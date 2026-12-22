@@ -102,16 +102,19 @@ function renderProfileConfirm(id, det) {
 
   const head = el('div', 'pc-head');
   head.append(el('span', 'pc-eyebrow', 'What is this project?'));
-  const chosenLabel = (opts.find((o) => o.slug === chosen) || {}).label || 'General web project';
-  head.append(el('h3', 'pc-title', confident ? `Detected: ${chosenLabel}` : `Best guess: ${chosenLabel}`));
-  head.append(el('p', 'pc-sub', confident
-    ? 'Confirm the type so the hardening is tailored to it, or pick another.'
-    : 'Not fully sure — pick the closest type so the measures fit your product.'));
+  const chosenLabel = (opts.find((o) => o.slug === chosen) || {}).label || 'General project';
+  const top = (det.ranked || [])[0];
+  head.append(el('h3', 'pc-title', (confident ? '' : 'Best guess: ') + chosenLabel));
+  if (det.stack) head.append(el('p', 'pc-stack', `Built with ${det.stack}` + (det.hosting && det.hosting.length ? `. Runs on ${det.hosting.join(', ')}.` : '.')));
+  head.append(el('p', 'pc-sub', (top ? `Why: ${top.signals.join('; ')}. ` : '') + (confident ? 'Not right? Pick another.' : 'Please check: pick the closest type.')));
   box.append(head);
 
-  const grid = el('div', 'pc-grid');
-  opts.forEach((o) => {
-    const card = el('button', 'pc-opt glass');
+  // The likely ones first; the rest one click away.
+  const grid = el('div', 'pc-grid'), likely = (det.ranked || []).slice(0, 3).map((r) => r.archetype);
+  if (!likely.includes(chosen)) likely.unshift(chosen);
+  const sorted = [...opts].sort((a, b) => (likely.indexOf(a.slug) + 99) % 99 - (likely.indexOf(b.slug) + 99) % 99);
+  sorted.forEach((o) => {
+    const card = el('button', 'pc-opt glass' + (likely.includes(o.slug) ? '' : ' more'));
     card.type = 'button';
     card.dataset.slug = o.slug;
     if (o.slug === chosen) card.classList.add('sel');
@@ -124,8 +127,24 @@ function renderProfileConfirm(id, det) {
     grid.append(card);
   });
   box.append(grid);
+  const more = el('button', 'linkish', 'Something else');
+  more.type = 'button';
+  more.addEventListener('click', () => { grid.classList.add('all'); more.remove(); });
+  box.append(more);
 
-  const btn = el('button', 'pc-go glass', 'Harden for this type →');
+  const where = el('fieldset', 'pc-host');
+  where.append(el('legend', null, 'Where does it run?'));
+  [['managed', 'A hosting service', 'Vercel, Netlify, Render and similar'], ['own', 'My own server', 'adds firewall and nginx files'], ['unknown', 'Not sure, or nowhere yet', '']].forEach(([v, t, sub]) => {
+    const l = el('label'), r = el('input');
+    r.type = 'radio'; r.name = 'pc-host'; r.value = v; r.checked = v === (det.host || 'unknown');
+    const s = el('span', null, t);
+    if (sub) s.append(el('span', 'pc-host-sub', ` (${sub})`));
+    l.append(r, s);
+    where.append(l);
+  });
+  box.append(where);
+
+  const btn = el('button', 'pc-go glass', 'Harden this project');
   btn.type = 'button';
   btn.addEventListener('click', async () => {
     const sel = grid.querySelector('.pc-opt.sel');
@@ -134,14 +153,14 @@ function renderProfileConfirm(id, det) {
     btn.textContent = 'Hardening…';
     try {
       const r = await fetch('/api/jobs/' + id + '/profile', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ profile: slug }),
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ profile: slug, host: (where.querySelector('input:checked') || {}).value }),
       });
       if (!r.ok) { const e = await r.json().catch(() => ({})); throw new Error(e.error || 'could not start hardening'); }
       hideProfileConfirm();
       poll(id);
     } catch (err) {
       btn.disabled = false;
-      btn.textContent = 'Harden for this type →';
+      btn.textContent = 'Harden this project';
       showError(err.message);
     }
   });
@@ -161,13 +180,19 @@ function renderResult(j) {
   $('run-meta').textContent = `${d.ref} · ${d.commit} · ${(d.zip_bytes / 1024).toFixed(0)} KB`;
   resultSec.classList.remove('hidden');
 
-  const tailored = d.profile && d.profile.label ? `Tailored for a ${d.profile.label.toLowerCase()} · ` : '';
+  const tailored = d.profile && d.profile.label ? `${d.profile.label}${d.profile.stack ? ` (${d.profile.stack})` : ''} · ` : '';
   $('proof-sub').textContent =
     `${tailored}${d.files_checked} files checked, ${d.files_changed} changed · ${d.added.length} files added · ${d.total} findings across ${d.entry_points} entry points`;
   const dl = $('download');
   dl.setAttribute('href', j.download);
   dl.setAttribute('download', '');
 
+  const ap = d.applied || { files: [], connected: [] };
+  $('applied').classList.toggle('hidden', !j.download_applied);
+  if (j.download_applied) {
+    $('download-applied').href = j.download_applied;
+    $('applied-sub').textContent = `This copy also has ${plural(ap.files.length, 'file')} edited for you: ${ap.files.slice(0, 4).join(', ')}${ap.files.length > 4 ? '…' : ''}.` + (ap.connected.length ? ` ${ap.connected.map((p) => p.split('/').pop()).join(' and ')} ${ap.connected.length === 1 ? 'is' : 'are'} already connected.` : '') + (ap.settings.length ? ` Set ${ap.settings.join(', ')} before you start it.` : '') + ' It has not been run, so test it first. Your repository stays as it is.';
+  }
   renderScore(d);
   renderLeaks(d);
   openDesk(j.id, d);
@@ -190,6 +215,7 @@ function renderResult(j) {
     ol.innerHTML = '';
     steps.forEach((s) => { const li = el('li'); li.append(frag(s)); ol.appendChild(li); });
   } else { sw.classList.add('hidden'); }
+  $('added-notes').replaceChildren(...(d.notes || []).map((n) => el('p', null, n)));
 
   // code changes
   $('code-n').textContent = d.code.length;
@@ -429,7 +455,7 @@ async function openDesk(jobId, d) {
   const gone = [...old.keys()].filter((k) => !now.has(k)).length;
   const stillThere = d.issues.filter((i) => old.has(i.id) && old.get(i.id).done).length;
   desk = {
-    jobId, busy: false, full: d.issues,
+    jobId, busy: false, result: { repo: d.repo, issues: d.issues, leaks: d.leaks, scores: d.scores, added: d.added, profile: d.profile },
     rec: {
       repo: d.repo, url: d.url, at: Date.now(), score: d.scores.before,
       // Ticks are cleared on a new scan: if a finding is still here, it isn't fixed yet.
@@ -438,7 +464,7 @@ async function openDesk(jobId, d) {
     },
   };
   desk.since = before ? [gone ? `${gone} fixed since your last scan.` : '', stillThere ? `${plural(stillThere, 'item')} you ticked ${stillThere === 1 ? 'is' : 'are'} still in the code.` : ''].filter(Boolean).join(' ') : '';
-  $('chat-sub').textContent = !cfg.ai ? 'Answers come straight from your scan results. No AI model is connected.'
+  $('chat-sub').textContent = !cfg.ai ? 'Your questions stay on this device.'
     : cfg.ai.local ? `Answered by ${cfg.ai.model} on this server. Your findings stay here.`
     : `Answered by ${cfg.ai.model}. Your question and findings are sent to ${cfg.ai.host}, with keys masked.`;
   $('chat-ideas').replaceChildren(...['What should I fix first?', 'Are any keys exposed?', 'How do I switch on the added files?'].map((q) => {
@@ -446,6 +472,7 @@ async function openDesk(jobId, d) {
   }));
   renderTodo();
   renderChat();
+  renderLocal();
   await saveDesk();
   renderSaved();
 }
@@ -478,6 +505,12 @@ function renderTodo() {
 function bubble(m) {
   const b = el('div', 'msg ' + (m.role === 'assistant' ? 'bot' : 'me'));
   b.append(frag(m.text));
+  if (m.words || m.thinking) {
+    const w = el('div', 'words');
+    w.append(el('div', 'words-h', m.thinking ? 'The AI is putting this in plain words…' : 'In plain words, by the AI'));
+    if (m.words) w.append(frag(m.words));
+    b.append(w);
+  }
   if (m.note) b.append(el('div', 'note', m.note));
   return b;
 }
@@ -489,6 +522,69 @@ function renderChat(waiting) {
   log.scrollTop = log.scrollHeight;
 }
 
+// With no AI connected to the server, everything is answered here, so questions never leave this device.
+async function answer(mine, q, history) {
+  if (!(await Saved.config()).ai) {
+    const d = await Local.load();
+    if (d) return d.ask(mine.result, q, history, (a) => {
+      if (desk !== mine) return;
+      $('chat-log').querySelector('.wait')?.replaceWith(bubble({ role: 'assistant', text: a.text, thinking: true }));
+      $('chat-log').scrollTop = $('chat-log').scrollHeight;
+    });
+  }
+  const r = await fetch(`/api/jobs/${mine.jobId}/ask`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ question: q, history }) });
+  const a = await r.json();
+  if (!r.ok) throw new Error(a.error);
+  return a;
+}
+
+/* ---- the AI that runs on the visitor's own device ---- */
+const Local = { on: false, busy: false, device: null, model: null, load() { return this.device ? Promise.resolve(this.device) : import('/static/device.js').then((m) => (this.device = m.Device)).catch(() => null); } };
+const size = (b) => (b >= 1e9 ? (b / 1e9).toFixed(1) + ' GB' : Math.round(b / 1e6) + ' MB');
+
+async function renderLocal(error) {
+  const cfg = await Saved.config(), d = cfg.ai || !(cfg.device || []).length ? null : await Local.load();
+  Local.model = d && d.supported() ? d.choose(cfg.device) : null;
+  const m = Local.model, box = $('local');
+  box.classList.toggle('hidden', !d);
+  if (!d || Local.busy) return;
+  $('local-bar').classList.add('hidden');
+  $('local-go').classList.toggle('hidden', !m || Local.on);
+  const have = m && (await d.has(m));
+  $('local-off').classList.toggle('hidden', !have);
+  $('local-off').textContent = 'Remove from this device';
+  $('local-go').textContent = have ? 'Turn on the AI (beta)' : m ? `Try the AI, beta (${size(m.bytes)})` : '';
+  $('local-text').textContent = error || (Local.on ? `${m.name} is running on this device. Your scan’s own answer always comes first. The AI only explains it, and is checked against the scan. It can still word something badly, so go by the scan.`
+    : have ? 'The AI is saved on this device and ready to turn on.'
+    : m ? 'Answers come straight from your scan. You can add an AI that also explains them in plain words. It runs on this device and downloads once.'
+    : 'Answers come straight from your scan. This device or browser can’t run the AI.');
+}
+
+$('local-go').addEventListener('click', async () => {
+  const d = Local.device, m = Local.model, bar = $('local-bar');
+  let error = '';
+  Local.busy = true;
+  $('local-go').classList.add('hidden');
+  $('local-off').classList.remove('hidden');
+  $('local-off').textContent = 'Cancel';
+  bar.classList.remove('hidden');
+  try {
+    await d.start(m, (step, part) => {
+      if (step === 'load') { bar.removeAttribute('value'); $('local-off').classList.add('hidden'); } else bar.value = part;
+      $('local-text').textContent = step === 'download' ? `Downloading… ${Math.round(part * 100)}% of ${size(m.bytes)}` : step === 'check' ? 'Checking the download…' : 'Starting the AI…';
+    });
+    Local.on = true;
+  } catch (e) { error = e.name === 'AbortError' || /abort/i.test(e.message) ? 'Download stopped.' : `The AI couldn’t start: ${e.message}`; }
+  Local.busy = false;
+  renderLocal(error);
+});
+$('local-off').addEventListener('click', async () => {
+  if (Local.busy) return Local.device.cancel();
+  await Local.device.remove(Local.model);
+  Local.on = false;
+  renderLocal();
+});
+
 async function askDesk(q) {
   q = q.trim();
   if (!desk || desk.busy || !q) return;
@@ -499,11 +595,9 @@ async function askDesk(q) {
   let failed = null;
   try {
     const history = mine.rec.chat.slice(-8).map((m) => ({ role: m.role, text: m.text }));
-    const r = await fetch(`/api/jobs/${mine.jobId}/ask`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ question: q, history }) });
-    const a = await r.json();
-    if (!r.ok) throw new Error(a.error);
-    // Save the server's masked copy of the question, never what was typed.
-    mine.rec.chat.push({ role: 'user', text: a.question, note: a.masked ? 'A key in your message was masked before it was sent on or saved.' : undefined }, { role: 'assistant', text: a.text, note: a.note || undefined });
+    const a = await answer(mine, q, history);
+    // Save the masked copy of the question, never what was typed.
+    mine.rec.chat.push({ role: 'user', text: a.question, note: a.masked ? 'A key in your message was masked before it was sent on or saved.' : undefined }, { role: 'assistant', text: a.text, words: a.words || undefined, note: a.note || undefined });
     mine.rec.chat = mine.rec.chat.slice(-60);
     $('chat-q').value = '';
   } catch (err) { failed = err.message || 'The assistant could not be reached.'; }

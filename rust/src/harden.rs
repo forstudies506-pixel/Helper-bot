@@ -143,6 +143,7 @@ fn copy_tree(src: &str, dst: &str) -> std::io::Result<()> {
 pub struct App {
     pub express: Option<(String, usize, String)>,
     pub flask: Option<(String, usize, String)>,
+    pub fastapi: Option<(String, usize, String)>,
     pub ports: BTreeSet<i64>,
     pub server: bool,
     pub dockerfiles: Vec<String>,
@@ -155,12 +156,15 @@ pub fn detect_app(texts: &HashMap<String, String>) -> App {
     let listen = rx(r#"\.listen\(\s*(?:process\.env\.PORT\s*\|\|\s*)?(\d{2,5})"#);
     let server_js = rx(r#"\b(createServer|express\(\)|fastify\(|new Koa\()"#);
     let flask = rx(r#"^\s*([A-Za-z_]\w*)\s*=\s*Flask\("#);
+    let fastapi = rx(r#"^\s*([A-Za-z_]\w*)\s*(?::\s*FastAPI\s*)?=\s*FastAPI\("#);
     let port_py = rx(r#"\bport\s*=\s*(\d{2,5})"#);
     let server_py = rx(r#"Flask\(|FastAPI\(|BaseHTTPRequestHandler|uvicorn\.run|django"#);
     let expose = rx(r#"(?im)^\s*EXPOSE\s+(\d{2,5})"#);
 
     let mut rels: Vec<&String> = texts.keys().collect();
-    rels.sort();
+    // The app itself, not one of its tests, demos or examples, unless that is all there is.
+    if rels.iter().any(|r| !crate::stack::aside(r)) { rels.retain(|r| !crate::stack::aside(r)); }
+    rels.sort_by_key(|r| (r.matches('/').count(), r.as_str()));
     for rel in rels {
         let text = &texts[rel];
         let name = basename(rel).to_lowercase();
@@ -187,6 +191,11 @@ pub fn detect_app(texts: &HashMap<String, String>) -> App {
                 if info.flask.is_none() {
                     if let Ok(Some(c)) = flask.captures(l) {
                         info.flask = Some((rel.clone(), i + 1, c.get(1).map(|m| m.as_str().to_string()).unwrap_or_default()));
+                    }
+                }
+                if info.fastapi.is_none() {
+                    if let Ok(Some(c)) = fastapi.captures(l) {
+                        info.fastapi = Some((rel.clone(), i + 1, c[1].to_string()));
                     }
                 }
                 for c in port_py.captures_iter(l).flatten() {
@@ -236,6 +245,11 @@ pub struct Addition {
     pub fill_in: Vec<String>,
     #[serde(skip)]
     pub executable: bool,
+    /// How to connect it, for the copy with the changes applied: (file, anchor, code).
+    /// The code goes after the statement that starts on the first line containing the anchor;
+    /// an empty anchor means the end of the file.
+    #[serde(skip)]
+    pub wire: Option<(String, String, String)>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -249,10 +263,34 @@ fn addition(path: &str, content: String, title: &str, fixes: &[&str], mitigates:
         switch_on,
         fill_in,
         executable,
+        wire: None,
     }
 }
 
-fn plan_additions(target: &str, findings: &[Finding], _texts: &HashMap<String, String>, app: &App, fixer_new_files: &[(String, String)], arch: crate::profile::Archetype) -> Vec<Addition> {
+/// Python files in a package need `from .name`, loose scripts need `from name`.
+fn py_import(target: &str, file: &str, module: &str) -> String {
+    if Path::new(target).join(dirname(file)).join("__init__.py").exists() { format!(".{module}") } else { module.to_string() }
+}
+
+fn audit_steps(eco: &BTreeSet<&str>) -> String {
+    let step = |name: &str, lock: &str, run: &str| format!("      - name: {name}\n        if: hashFiles('**/{lock}') != ''\n        run: |\n{}\n\n", run.lines().map(|l| format!("          {l}")).collect::<Vec<_>>().join("\n"));
+    let mut t = String::new();
+    if eco.contains("npm") { t += &step("Audit npm packages", "package-lock.json", "find . -name package-lock.json -not -path \"*/node_modules/*\" -print0 | xargs -0 -n1 dirname | sort -u | while read -r d; do (cd \"$d\" && npm audit --audit-level=high) || exit 1; done"); }
+    if eco.contains("pip") { t += &step("Audit Python packages", "requirements*.txt", "python3 -m pip install --quiet pip-audit\nfind . -name 'requirements*.txt' -not -path \"*/node_modules/*\" -print0 | xargs -0 -n1 python3 -m pip_audit -r"); }
+    if eco.contains("gomod") { t += &step("Audit Go modules", "go.mod", "go install golang.org/x/vuln/cmd/govulncheck@latest\nfind . -name go.mod -print0 | xargs -0 -n1 dirname | while read -r d; do (cd \"$d\" && \"$(go env GOPATH)/bin/govulncheck\" ./...) || exit 1; done"); }
+    if eco.contains("cargo") { t += &step("Audit Rust crates", "Cargo.lock", "cargo install --quiet --locked cargo-audit\nfind . -name Cargo.lock -not -path \"*/target/*\" -print0 | xargs -0 -n1 cargo audit --file"); }
+    if eco.contains("composer") { t += &step("Audit PHP packages", "composer.lock", "find . -name composer.lock -not -path \"*/vendor/*\" -print0 | xargs -0 -n1 dirname | while read -r d; do (cd \"$d\" && composer audit --locked) || exit 1; done"); }
+    if eco.contains("bundler") { t += &step("Audit Ruby gems", "Gemfile.lock", "gem install --user-install bundler-audit\nfind . -name Gemfile.lock -print0 | xargs -0 -n1 dirname | while read -r d; do (cd \"$d\" && \"$(ruby -e 'puts Gem.user_dir')/bin/bundle-audit\" check --update) || exit 1; done"); }
+    t.trim_end().to_string() + "\n"
+}
+
+#[allow(clippy::too_many_arguments)]
+fn plan_additions(target: &str, findings: &[Finding], texts: &HashMap<String, String>, app: &App, fixer_new_files: &[(String, String)], arch: crate::profile::Archetype, stack: &crate::stack::Stack, host: crate::stack::Host, notes: &mut Vec<String>) -> Vec<Addition> {
+    use crate::profile::Archetype;
+    use crate::stack::Host;
+    // A library or tool has example servers at most, so server files would only be clutter.
+    let runs = !matches!(arch, Archetype::Library | Archetype::CommandLine | Archetype::MobileDesktop | Archetype::Learning | Archetype::StaticSite);
+    let own = host == Host::Own;
     let rules: HashSet<&str> = findings.iter().map(|f| f.rule.as_str()).collect();
     let mut adds: Vec<Addition> = Vec::new();
 
@@ -280,17 +318,46 @@ fn plan_additions(target: &str, findings: &[Finding], _texts: &HashMap<String, S
         }
     }
 
-    if let Some((app_file, line, var)) = &app.flask {
+    if let Some((app_file, line, var)) = app.flask.as_ref().filter(|_| runs) {
         let rel = if dirname(app_file).is_empty() { "helperbot_security.py".to_string() } else { format!("{}/helperbot_security.py", dirname(app_file)) };
-        adds.push(addition(&rel, FLASK_HELPER.to_string(), "Security headers and a login rate limit for the Flask app",
-            &[], &[],
-            vec![format!("In `{app_file}`, right after line {line} (`{var} = Flask(...)`), add:\n\n  ```python\n  from helperbot_security import harden\n  harden({var})\n  ```")],
-            vec![], false));
+        let code = format!("from {} import harden\nharden({var})", py_import(target, app_file, "helperbot_security"));
+        adds.push(addition(&rel, FLASK_HELPER.to_string(), "Security headers and a login rate limit for the Flask app", &[], &[],
+            vec![format!("In `{app_file}`, right after line {line} (`{var} = Flask(...)`), add:\n\n  ```python\n  {}\n  ```", code.replace('\n', "\n  "))], vec![], false));
+        if let Some(a) = adds.last_mut() { a.wire = Some((app_file.clone(), format!("{var} = Flask("), code)); }
+    }
+    if let Some((app_file, line, var)) = app.fastapi.as_ref().filter(|_| runs) {
+        let rel = if dirname(app_file).is_empty() { "helperbot_security.py".to_string() } else { format!("{}/helperbot_security.py", dirname(app_file)) };
+        if !adds.iter().any(|a| a.path == rel) {
+            let code = format!("from {} import harden\nharden({var})", py_import(target, app_file, "helperbot_security"));
+            adds.push(addition(&rel, FASTAPI_HELPER.to_string(), "Security headers and a login rate limit for the FastAPI app", &[], &[],
+                vec![format!("In `{app_file}`, after the `{var} = FastAPI(...)` that starts on line {line}, add:\n\n  ```python\n  {}\n  ```", code.replace('\n', "\n  "))], vec![], false));
+            if let Some(a) = adds.last_mut() { a.wire = Some((app_file.clone(), "FastAPI(".into(), code)); }
+        }
+    }
+    if runs && stack.uses("Django") {
+        let mut files: Vec<&String> = texts.iter().filter(|(k, v)| k.ends_with(".py") && k.contains("settings") && !crate::stack::aside(k) && v.contains("INSTALLED_APPS")).map(|(k, _)| k).collect();
+        files.sort_by_key(|k| (k.matches('/').count(), k.as_str()));
+        if let Some(f) = files.first() {
+            let rel = if dirname(f).is_empty() { "helperbot_security_settings.py".to_string() } else { format!("{}/helperbot_security_settings.py", dirname(f)) };
+            let code = format!("from {} import harden\nharden(globals())", py_import(target, f, "helperbot_security_settings"));
+            adds.push(addition(&rel, DJANGO_HELPER.replace("from .helperbot_security_settings", &format!("from {}", py_import(target, f, "helperbot_security_settings"))), "Django's own security settings: safe cookies, headers and HTTPS-only rules when live", &[], &[],
+                vec![format!("At the very end of `{f}`, add:\n\n  ```python\n  {}\n  ```", code.replace('\n', "\n  "))], vec![], false));
+            if let Some(a) = adds.last_mut() { a.wire = Some(((*f).clone(), String::new(), code)); }
+        }
+    }
+    if stack.uses("Next.js") && arch != Archetype::Library {
+        let mut files: Vec<&String> = texts.keys().filter(|k| basename(k).starts_with("next.config.") && !crate::stack::aside(k)).collect();
+        files.sort_by_key(|k| (k.matches('/').count(), k.as_str()));
+        if let Some(f) = files.first().filter(|f| !texts[**f].contains("headers()") && !texts[**f].contains("headers:")) {
+            let rel = if dirname(f).is_empty() { "helperbot-headers.mjs".to_string() } else { format!("{}/helperbot-headers.mjs", dirname(f)) };
+            adds.push(addition(&rel, NEXT_HEADERS.to_string(), "Security headers for every page of the Next.js app", &[], &["TH-DEPLOY-HEADERS"],
+                vec![format!("In `{f}`, inside the config object, add:\n\n  ```js\n  async headers() {{ return (await import('./helperbot-headers.mjs')).default; }},\n  ```")], vec![], false));
+        }
     }
 
     // Application-layer (L7) DoS hardening for Express: global rate limit, progressive
     // slow-down, and slow-loris timeouts. Honest about not stopping a volumetric DDoS.
-    if let Some((app_file, line, var)) = &app.express {
+    if let Some((app_file, line, var)) = app.express.as_ref().filter(|_| runs) {
         let d = dirname(app_file);
         let rel = if d.is_empty() { "helperbot-dos.js".to_string() } else { format!("{d}/helperbot-dos.js") };
         adds.push(addition(&rel, EXPRESS_DOS.to_string(),
@@ -302,10 +369,12 @@ fn plan_additions(target: &str, findings: &[Finding], _texts: &HashMap<String, S
                 format!("Where you call `{var}.listen(...)`, keep the server and guard it:\n\n  ```js\n  const server = {var}.listen(PORT);\n  dosProtect.guardServer(server);\n  ```"),
                 "Install its package: `npm install express-rate-limit` (optional: `express-slow-down` for progressive delays).".to_string(),
             ], vec![], false));
+        if let Some(a) = adds.last_mut() { a.wire = Some((app_file.clone(), format!("{var} = express("), format!("const dosProtect = require('./helperbot-dos'); dosProtect({var});"))); }
     }
 
     let firewall_rules: Vec<String> = rules.iter().filter(|r| r.starts_with("INFRA-FIREWALL")).map(|s| s.to_string()).collect();
-    if app.server || !firewall_rules.is_empty() || !app.dockerfiles.is_empty() || rules.contains("PY-BIND-ALL") {
+    let server = stack.serves && runs;
+    if own && (server || !firewall_rules.is_empty()) {
         let ports: Vec<String> = app.ports.iter().filter(|p| **p != 80 && **p != 443).map(|p| p.to_string()).collect();
         let ports_str = if ports.is_empty() { "none found".to_string() } else { ports.join(", ") };
         let mut mit = firewall_rules.clone();
@@ -322,7 +391,12 @@ fn plan_additions(target: &str, findings: &[Finding], _texts: &HashMap<String, S
             vec![], false));
     }
 
-    if app.server {
+    if server && !own {
+        notes.push(if host == Host::Managed { format!("No firewall or nginx files: {} runs those for you.", stack.hosting.iter().find(|h| *h != "Docker Compose").map(String::as_str).unwrap_or("your host")) }
+            else { "No firewall or nginx files, because nothing here says where it runs. If you look after the server yourself, scan again and choose \"My own server\".".to_string() });
+    }
+    // Caddy, or nothing in front at all, has no use for nginx rules.
+    if server && own && (stack.nginx || !stack.hosting.iter().any(|h| h == "Caddy")) {
         let port = app.ports.iter().find(|p| **p != 80 && **p != 443).copied().unwrap_or(3000);
         adds.push(addition(&format!("{OUT}/nginx/helperbot-http.conf"), NGINX_HTTP.to_string(),
             "nginx: hides the server version and sets up rate-limit zones",
@@ -369,7 +443,7 @@ fn plan_additions(target: &str, findings: &[Finding], _texts: &HashMap<String, S
             vec!["helperbot_vpc_id".into(), "helperbot_subnet_ids".into(), "helperbot_admin_cidr".into()], false));
     }
 
-    for df in &app.dockerfiles {
+    for df in app.dockerfiles.iter().filter(|d| !crate::stack::aside(d)) {
         let d = dirname(df);
         let rel = if d.is_empty() { ".dockerignore".to_string() } else { format!("{d}/.dockerignore") };
         if !adds.iter().any(|a| a.path == rel) {
@@ -378,11 +452,23 @@ fn plan_additions(target: &str, findings: &[Finding], _texts: &HashMap<String, S
         }
     }
 
-    let has_manifest = app.manifests.contains("package.json") || app.manifests.contains("requirements.txt");
-    if has_manifest && (rules.contains("PRJ-NO-CI") || rules.contains("DEP-VULN") || rules.contains("NPM-AUDIT")) {
-        adds.push(addition(".github/workflows/helperbot-dependency-audit.yml", CI_WORKFLOW.to_string(),
+    let exists = |p: &str| Path::new(target).join(p).exists();
+    let real: Vec<&crate::stack::Package> = stack.packages.iter().filter(|p| !crate::stack::aside(&format!("{}/x", p.dir)) || arch == Archetype::Learning).collect();
+    let eco: BTreeSet<&str> = real.iter().map(|p| p.ecosystem).collect();
+    let workflows: String = fs::read_dir(Path::new(target).join(".github/workflows")).into_iter().flatten().flatten().filter_map(|e| fs::read_to_string(e.path()).ok()).collect();
+    let audited = ["npm audit", "pip-audit", "pip_audit", "govulncheck", "cargo audit", "cargo-audit", "cargo deny", "osv-scanner", "snyk", "trivy", "dependency-review"].iter().any(|w| workflows.contains(w));
+    if !audited && eco.iter().any(|e| ["npm", "pip", "gomod", "cargo", "composer", "bundler"].contains(e)) {
+        adds.push(addition(".github/workflows/helperbot-dependency-audit.yml", CI_WORKFLOW.replace("__STEPS__", &audit_steps(&eco)),
             "Checks dependencies for known vulnerabilities on every push and weekly",
             &["PRJ-NO-CI"], &["DEP-VULN", "NPM-AUDIT"], vec![], vec![], false));
+    }
+    if !real.is_empty() && ![".github/dependabot.yml", ".github/dependabot.yaml", "renovate.json", ".github/renovate.json", ".github/renovate.json5", ".renovaterc.json"].iter().any(|p| exists(p)) {
+        let mut y = String::from("# Added by Helper Bot: GitHub opens one pull request a week per group when a dependency has a newer\n# version, and right away for known vulnerabilities. Nothing changes until you merge.\nversion: 2\nupdates:\n");
+        let block = |e: &str, d: &str| format!("  - package-ecosystem: {e}\n    directory: \"/{d}\"\n    schedule:\n      interval: weekly\n    groups:\n      all:\n        patterns: [\"*\"]\n");
+        for p in real.iter().take(20) { y += &block(p.ecosystem, &p.dir); }
+        y += &block("github-actions", "");
+        adds.push(addition(".github/dependabot.yml", y, &format!("Weekly update requests for your dependencies ({})", eco.iter().map(|e| match *e { "npm" => "npm", "pip" => "Python", "gomod" => "Go", "cargo" => "Rust", "maven" | "gradle" => "Java", "composer" => "PHP", "bundler" => "Ruby", "pub" => "Dart", "nuget" => ".NET", _ => "Docker" }).collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>().join(", ")),
+            &[], &["DEP-VULN", "NPM-AUDIT"], vec![], vec![], false));
     }
 
     let have_policy = ["", ".github", "docs"]
@@ -397,22 +483,64 @@ fn plan_additions(target: &str, findings: &[Finding], _texts: &HashMap<String, S
             &[], &[], vec![], vec!["the contact address (security-contact@your-domain)".to_string()], false));
     }
 
-    // Tailored blue-team checklist for the detected archetype.
-    use crate::profile::Archetype;
-    if arch != Archetype::Generic {
-        adds.push(addition(&format!("{OUT}/blue-team-measures.md"), crate::profile::measures_markdown(arch),
-            &format!("Blue-team checklist tailored to a {} project", arch.label().to_lowercase()),
-            &[], &[], vec![], vec![], false));
-    }
-    // A static site gets few server-side files, so give it edge security headers directly.
     if arch == Archetype::StaticSite {
-        adds.push(addition(&format!("{OUT}/static-site/_headers"), STATIC_HEADERS.to_string(),
-            "Security headers for a static host (Netlify / Cloudflare Pages _headers format)",
-            &[], &["TH-DEPLOY-HEADERS", "TH-NO-SRI"],
-            vec!["Copy `_headers` to your site's publish root (Netlify and Cloudflare Pages read it automatically). For Vercel, put the same values in a headers block in vercel.json.".to_string()],
-            vec![], false));
+        let on = |h: &str| stack.hosting.iter().any(|x| x == h);
+        let plain = exists("index.html") && !eco.contains("npm");
+        if on("GitHub Pages") {
+            notes.push("GitHub Pages can't send security headers. If you need them, Netlify and Cloudflare Pages are free and can.".into());
+        } else if on("Vercel") {
+            adds.push(addition(&format!("{OUT}/static-site/vercel-headers.json"), VERCEL_HEADERS.to_string(), "Security headers for Vercel", &[], &["TH-DEPLOY-HEADERS", "TH-NO-SRI"],
+                vec![format!("Copy the `headers` list from `{OUT}/static-site/vercel-headers.json` into your `vercel.json`.")], vec![], false));
+        } else if (on("Netlify") || on("Cloudflare")) && plain {
+            // The host reads this file by itself, so there is nothing left to do.
+            adds.push(addition("_headers", STATIC_HEADERS.to_string(), "Security headers, read by your host on the next deploy", &[], &["TH-DEPLOY-HEADERS", "TH-NO-SRI"], vec![], vec![], false));
+        } else {
+            adds.push(addition(&format!("{OUT}/static-site/_headers"), STATIC_HEADERS.to_string(),
+                "Security headers for a static host (Netlify / Cloudflare Pages format)", &[], &["TH-DEPLOY-HEADERS", "TH-NO-SRI"],
+                vec!["Copy `_headers` into the folder your site is published from. Netlify and Cloudflare Pages read it by themselves.".to_string()], vec![], false));
+        }
+    }
+    // The checklist comes last, so it can say truthfully what the files above already cover.
+    if arch != Archetype::Generic {
+        let measures = fitting_measures(arch, &adds);
+        adds.push(addition(&format!("{OUT}/blue-team-measures.md"), crate::profile::measures_markdown(arch, &measures),
+            &format!("Security checklist for this kind of project ({})", arch.label().to_lowercase()), &[], &[], vec![], vec![], false));
     }
     adds
+}
+
+/// The checklist for this kind of project, with "a file covers this" only where one does.
+fn fitting_measures(arch: crate::profile::Archetype, adds: &[Addition]) -> Vec<crate::profile::Measure> {
+    let any = |ws: &[&str]| adds.iter().any(|a| ws.iter().any(|w| a.path.contains(w)));
+    let (limits, headers, deps) = (any(&["helperbot-dos.js", "helperbot.security.js", "helperbot_security.py", "helperbot-server.conf"]), any(&["helperbot.security.js", "helperbot_security", "helperbot-server.conf", "_headers", "helperbot-headers", "vercel-headers"]), any(&["dependabot", "dependency-audit"]));
+    let mut m = crate::profile::measures(arch);
+    for x in m.iter_mut().filter(|x| x.kind == "added") {
+        let t = format!("{} {}", x.title, x.detail).to_lowercase();
+        let covered = if t.contains("security.md") || arch == crate::profile::Archetype::Generic { true } else if t.contains("rate") || t.contains("throttle") { limits } else if t.contains("header") || t.contains("content-security") { headers } else { deps };
+        if !covered { x.kind = "code".into(); }
+    }
+    for x in m.iter_mut().filter(|x| x.kind != "added") {
+        x.detail = rx(r"\s*\([^()]*\badded\b[^()]*\)|[;.] ?[Tt]he added [^.;]*(?:cover|help|flag|watch)[^.;]*").replace_all(&x.detail, "").trim().to_string();
+        if !x.detail.ends_with('.') { x.detail.push('.'); }
+    }
+    m
+}
+
+/// Put `code` after the statement that starts on the first line containing `anchor`.
+fn wire_in(text: &str, anchor: &str, code: &str) -> Option<String> {
+    let mut lines: Vec<String> = text.split('\n').map(String::from).collect();
+    if anchor.is_empty() { return Some(format!("{}\n\n{code}\n", text.trim_end())); }
+    let start = lines.iter().position(|l| l.contains(anchor) && !l.trim_start().starts_with(['#', '/', '*']))?;
+    let (mut depth, mut end) = (0i32, None);
+    for (i, l) in lines.iter().enumerate().skip(start).take(200) {
+        depth += l.matches(['(', '[', '{']).count() as i32 - l.matches([')', ']', '}']).count() as i32;
+        if depth <= 0 { end = Some(i); break; }
+    }
+    let end = end?;
+    let pad: String = lines[start].chars().take_while(|c| c.is_whitespace()).collect();
+    let cr = if lines[start].ends_with('\r') { "\r" } else { "" };
+    for (k, l) in code.lines().enumerate() { lines.insert(end + 1 + k, format!("{pad}{l}{cr}")); }
+    Some(lines.join("\n"))
 }
 
 fn outside(rule: &str) -> bool {
@@ -450,6 +578,14 @@ pub struct HardenResult {
     pub arch_slug: String,
     pub arch_label: String,
     pub measures: Vec<crate::profile::Measure>,
+    /// What was left out on purpose, and why.
+    pub notes: Vec<String>,
+    /// Changed versions of existing files, for a copy with everything applied. Never written here.
+    pub applied: HashMap<String, String>,
+    /// Settings that copy reads and must be given before it starts.
+    pub settings: Vec<String>,
+    /// Added files that are connected in that copy.
+    pub connected: Vec<String>,
 }
 
 fn remove_all(root: &str, written: &[String], created_dirs: &[String]) {
@@ -464,17 +600,17 @@ fn remove_all(root: &str, written: &[String], created_dirs: &[String]) {
 }
 
 pub fn run(project: &str, out: Option<&str>, in_place: bool) -> Result<HardenResult, String> {
-    run_full(project, out, in_place, None, &[])
+    run_full(project, out, in_place, None, None, &[])
 }
 
 /// Like `run`, but with the project archetype chosen by the caller (web confirm / CLI
 /// --profile). When `profile_override` is None the archetype is auto-detected.
 pub fn run_profiled(project: &str, out: Option<&str>, in_place: bool, profile_override: Option<crate::profile::Archetype>) -> Result<HardenResult, String> {
-    run_full(project, out, in_place, profile_override, &[])
+    run_full(project, out, in_place, profile_override, None, &[])
 }
 
 /// `leaks` are credentials found outside this folder's files, i.e. in its git history.
-pub fn run_full(project: &str, out: Option<&str>, in_place: bool, profile_override: Option<crate::profile::Archetype>, leaks: &[crate::secrets::Leak]) -> Result<HardenResult, String> {
+pub fn run_full(project: &str, out: Option<&str>, in_place: bool, profile_override: Option<crate::profile::Archetype>, host_override: Option<crate::stack::Host>, leaks: &[crate::secrets::Leak]) -> Result<HardenResult, String> {
     let project = fs::canonicalize(project).map_err(|_| format!("{project} is not a folder"))?.to_string_lossy().into_owned();
     if !Path::new(&project).is_dir() {
         return Err(format!("{project} is not a folder"));
@@ -502,10 +638,12 @@ pub fn run_full(project: &str, out: Option<&str>, in_place: bool, profile_overri
     let texts: HashMap<String, String> = files.iter().map(|f| (f.clone(), scan::read_text(&target, f))).collect();
     let deps = project_deps(&target);
     let app = detect_app(&texts);
+    let stack = crate::stack::read(&target);
 
     // Recognise what kind of project this is, then layer archetype-specific measures on top.
     let eps = crate::threats::find_entry_points(&files, &texts);
-    let detection = crate::profile::detect(&texts, &app, &deps, &eps);
+    let detection = crate::profile::detect(&stack);
+    let host = host_override.unwrap_or(stack.host);
     let arch = profile_override.unwrap_or_else(|| detection.archetype());
     for f in crate::profile::extra_findings(arch, &texts, &eps) {
         if !findings.iter().any(|g| g.rule == f.rule && g.file == f.file && g.line == f.line) {
@@ -554,7 +692,27 @@ pub fn run_full(project: &str, out: Option<&str>, in_place: bool, profile_overri
     }
 
     let fixer_new_files: Vec<(String, String)> = ctx.new_files.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-    let plan = plan_additions(&target, &findings, &texts, &app, &fixer_new_files, arch);
+    let mut notes: Vec<String> = Vec::new();
+    let plan = plan_additions(&target, &findings, &texts, &app, &fixer_new_files, arch, &stack, host, &mut notes);
+    // The same edits, plus the lines that connect the added files, for whoever wants them applied to a copy.
+    let mut applied: HashMap<String, String> = if patch_guard.passed { edits.clone() } else { HashMap::new() };
+    let mut connected: Vec<String> = Vec::new();
+    for a in &plan {
+        if Path::new(&target).join(&a.path).exists() { continue; } // it will be skipped, so don't connect to it
+        if let Some((file, anchor, code)) = &a.wire {
+            // Never connect a file whose package isn't declared: the app wouldn't start.
+            if a.path.ends_with("helperbot-dos.js") && !applied.iter().any(|(k, v)| basename(k) == "package.json" && v.contains("express-rate-limit")) && !deps.contains("express-rate-limit") { continue; }
+            let now = applied.get(file).or_else(|| texts.get(file));
+            if let Some(new) = now.and_then(|t| wire_in(t, anchor, code)) { applied.insert(file.clone(), new); connected.push(a.path.clone()); }
+        }
+    }
+    let env = rx(r#"process\.env\.([A-Z][A-Z0-9_]*)|os\.environ(?:\.get\(|\[)["']([A-Z][A-Z0-9_]*)"#);
+    let mut settings: Vec<String> = applied.iter().flat_map(|(f, t)| {
+        let old = texts.get(f).cloned().unwrap_or_default();
+        env.captures_iter(t).flatten().filter_map(|c| c.get(1).or(c.get(2)).map(|m| m.as_str().to_string())).filter(|n| !old.contains(n.as_str())).collect::<Vec<_>>()
+    }).collect();
+    settings.sort();
+    settings.dedup();
     // The in-memory copy of every file's text isn't needed past this point; free it now so
     // peak memory tracks the plan and findings, not the whole repo, however large the repo is.
     drop(texts);
@@ -703,7 +861,11 @@ pub fn run_full(project: &str, out: Option<&str>, in_place: bool, profile_overri
             detection: detection.clone(),
             arch_slug: arch.slug().to_string(),
             arch_label: arch.label().to_string(),
-            measures: crate::profile::measures(arch),
+            measures: fitting_measures(arch, &added),
+            notes: notes.clone(),
+            applied: applied.clone(),
+            connected: connected.clone(),
+            settings: settings.clone(),
         })
     })();
 

@@ -166,3 +166,38 @@ fn guard_blocks_banned_additions() {
     let g = guard::check(evil, &HashSet::new(), &[], 400, 0.7);
     assert!(!g.passed, "adding eval() must be blocked");
 }
+
+/// Small made-up projects: what each one is, and what it must and must not be given.
+#[test]
+fn recognises_projects_and_gives_only_steps_that_fit() {
+    let cases: &[(&str, &[(&str, &str)], &str, &[&str], &[&str])] = &[
+        ("flask-shop", &[("requirements.txt", "flask==3.0\nstripe\n"), ("app.py", "from flask import Flask\napp = Flask(__name__)\n"), ("README.md", "graphql fastapi wordpress jekyll")], "ecommerce", &["helperbot_security.py", ".github/dependabot.yml"], &["helperbot-hardening/nginx/helperbot-server.conf", "helperbot-dos.js"]),
+        ("tool", &[("Cargo.toml", "[package]\nname = \"tool\"\n[[bin]]\nname = \"tool\"\n"), ("src/main.rs", "fn main() { println!(\"login payment checkout\"); }\n")], "cli", &[".github/dependabot.yml"], &["helperbot-hardening/firewall/ufw-setup.sh"]),
+        ("pylib", &[("pyproject.toml", "[build-system]\nrequires = [\"flit_core\"]\n[project]\nname = \"pylib\"\n[dependency-groups]\ntests = [\"pytest\"]\n"), ("src/pylib/core.py", "x = 1\n"), ("examples/app.py", "from flask import Flask\napp = Flask(__name__)\n")], "library", &["SECURITY.md"], &["helperbot_security.py", "examples/helperbot_security.py"]),
+        ("site", &[("index.html", "<h1>Hi</h1>"), ("netlify.toml", "[build]\npublish = \".\"\n")], "static-site", &["_headers"], &[".github/dependabot.yml", "helperbot-hardening/firewall/ufw-setup.sh"]),
+        ("model", &[("requirements.txt", "torch\nscikit-learn\n"), ("train.py", "import torch\n"), ("a.ipynb", "{}")], "data-ml", &[".github/dependabot.yml"], &["helperbot-hardening/nginx/helperbot-server.conf"]),
+        ("api", &[("app/main.py", "from fastapi import FastAPI\napp = FastAPI(\n    title=\"x\",\n)\n"), ("app/__init__.py", ""), ("requirements.txt", "fastapi\n"), ("render.yaml", "services: []\n")], "saas-api", &["app/helperbot_security.py"], &["helperbot-hardening/firewall/ufw-setup.sh"]),
+        ("box", &[("package.json", "{\"private\":true,\"dependencies\":{\"express\":\"4\",\"bcrypt\":\"5\"}}"), ("server.js", "const express = require('express');\nconst app = express();\napp.listen(3000);\n"), ("nginx.conf", "server {}\n")], "auth-app", &["helperbot-hardening/firewall/ufw-setup.sh", "helperbot-hardening/nginx/helperbot-server.conf"], &["helperbot_security.py"]),
+        ("infra", &[("main.tf", "resource \"aws_vpc\" \"v\" {}\n"), ("variables.tf", "")], "infrastructure", &["SECURITY.md"], &["helperbot-dos.js", "helperbot-hardening/nginx/helperbot-server.conf"]),
+        ("dj", &[("requirements.txt", "Django==5\n"), ("mysite/settings.py", "DEBUG = False\nINSTALLED_APPS = []\n"), ("mysite/__init__.py", "")], "web-app", &["mysite/helperbot_security_settings.py"], &["helperbot_security.py"]),
+        ("phone", &[("pubspec.yaml", "name: phone\ndependencies:\n  flutter:\n    sdk: flutter\n"), ("lib/main.dart", "void main() {}\n")], "mobile-desktop", &[".github/dependabot.yml"], &["helperbot-hardening/firewall/ufw-setup.sh"]),
+    ];
+    for (name, files, kind, must, must_not) in cases {
+        let root = tmp("kinds").join(name);
+        for (rel, text) in *files {
+            let p = root.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        }
+        let out = tmp("kinds-out").join(name);
+        let r = helperbot::harden::run(root.to_str().unwrap(), Some(out.to_str().unwrap()), false).unwrap();
+        assert_eq!(r.arch_slug, *kind, "{name}: {:?}", r.detection.ranked.iter().map(|c| (&c.archetype, c.score)).collect::<Vec<_>>());
+        let added: Vec<&str> = r.added.iter().map(|a| a.path.as_str()).collect();
+        for m in *must { assert!(added.contains(m), "{name} should get {m}, got {added:?}"); }
+        for m in *must_not { assert!(!added.contains(m), "{name} should not get {m}"); }
+        assert!(r.changed.is_empty() && r.introduced.is_empty(), "{name}");
+        if *name == "api" {
+            assert_eq!(r.applied["app/main.py"], "from fastapi import FastAPI\napp = FastAPI(\n    title=\"x\",\n)\nfrom .helperbot_security import harden\nharden(app)\n");
+        }
+    }
+}

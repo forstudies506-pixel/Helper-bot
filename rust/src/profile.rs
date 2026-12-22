@@ -1,16 +1,15 @@
 //! Project archetype detection and the tailored blue-team measures for each kind.
 //!
 //! Helper Bot recognises what a repo *is* (an e-commerce app, an API, a static site, ...)
-//! from signals it already collects — dependencies, frameworks, entry points, keywords —
+//! from what it is built from — dependencies, frameworks, entry points, hosting files —
 //! and then layers measures specific to that archetype on top of the baseline hardening.
 //! Detection is best-effort and shown to the user to confirm or override; it never guesses
 //! silently about anything that would change existing code.
 use crate::model::{finding, Finding};
-use crate::scan;
 use crate::threats::EntryPoint;
 use crate::util::rx;
 use serde::Serialize;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize)]
 pub enum Archetype {
@@ -21,12 +20,19 @@ pub enum Archetype {
     StaticSite,
     InternalAdmin,
     Cms,
+    WebApp,
+    DataMl,
+    CommandLine,
+    Library,
+    MobileDesktop,
+    Infra,
+    Learning,
     Generic,
 }
 
 use Archetype::*;
 
-pub const ALL: [Archetype; 7] = [Ecommerce, SaasApi, AuthApp, FileUpload, StaticSite, InternalAdmin, Cms];
+pub const ALL: [Archetype; 14] = [WebApp, SaasApi, AuthApp, Ecommerce, FileUpload, InternalAdmin, Cms, StaticSite, DataMl, CommandLine, Library, MobileDesktop, Infra, Learning];
 
 impl Archetype {
     pub fn slug(self) -> &'static str {
@@ -38,6 +44,13 @@ impl Archetype {
             StaticSite => "static-site",
             InternalAdmin => "internal-admin",
             Cms => "cms",
+            WebApp => "web-app",
+            DataMl => "data-ml",
+            CommandLine => "cli",
+            Library => "library",
+            MobileDesktop => "mobile-desktop",
+            Infra => "infrastructure",
+            Learning => "examples",
             Generic => "generic",
         }
     }
@@ -50,7 +63,14 @@ impl Archetype {
             StaticSite => "Static / marketing site",
             InternalAdmin => "Internal / admin tool",
             Cms => "CMS / blog",
-            Generic => "General web project",
+            WebApp => "Web app",
+            DataMl => "Data / machine learning",
+            CommandLine => "Command-line tool",
+            Library => "Library / package",
+            MobileDesktop => "Mobile / desktop app",
+            Infra => "Infrastructure code",
+            Learning => "Examples / learning",
+            Generic => "General project",
         }
     }
     pub fn from_slug(s: &str) -> Option<Archetype> {
@@ -67,6 +87,13 @@ impl Archetype {
             StaticSite => "A static site: small attack surface, so spend it on headers, CSP and third-party integrity.",
             InternalAdmin => "Internal tool: keep it off the public internet and behind strong auth.",
             Cms => "A CMS/blog: harden the admin, keep plugins and dependencies current, and throttle abuse.",
+            WebApp => "A website with its own server: headers, input checks and rate limits come first.",
+            DataMl => "Data and models: guard the data, the model files and the notebook outputs.",
+            CommandLine => "Runs on your users' machines: protect what it reads, runs and how it is released.",
+            Library => "Other people build on it: protect the release process and its dependencies.",
+            MobileDesktop => "Ships to people's devices: nothing inside it is secret, and updates must be genuine.",
+            Infra => "Describes servers and networks: one open port or loose permission affects everything on it.",
+            Learning => "A set of small examples: keep keys out, and warn people not to deploy them as they are.",
             Generic => "No single archetype stood out; the baseline hardening applies.",
         }
     }
@@ -88,6 +115,10 @@ pub struct Detection {
     pub label: String,        // label of the top
     pub confident: bool,      // true when the top clearly won; false => ask the user
     pub ranked: Vec<Candidate>,
+    /// Languages and frameworks, in words.
+    pub stack: String,
+    pub hosting: Vec<String>,
+    pub host: crate::stack::Host,
 }
 
 impl Detection {
@@ -96,219 +127,17 @@ impl Detection {
     }
 }
 
-struct Sig {
-    // a literal substring (already lowercase) to look for in the combined source text
-    needle: &'static str,
-    weight: u32,
-    note: &'static str,
-}
-const fn s(needle: &'static str, weight: u32, note: &'static str) -> Sig {
-    Sig { needle, weight, note }
-}
-
-/// Keyword signals per archetype. Dependency names are the strongest single signals, so
-/// they carry the most weight; generic keywords are capped by only counting once each.
-const SIG_ECOMMERCE: &[Sig] = &[
-    s("stripe", 3, "uses Stripe"),
-    s("braintree", 3, "uses Braintree"),
-    s("paypal", 3, "uses PayPal"),
-    s("razorpay", 3, "uses Razorpay"),
-    s("squareup", 3, "uses Square"),
-    s("checkout", 1, "has a checkout flow"),
-    s("add to cart", 1, "has a cart"),
-    s("addtocart", 1, "has a cart"),
-    s("payment", 1, "handles payments"),
-    s("webhook", 1, "receives webhooks"),
-];
-const SIG_SAAS: &[Sig] = &[
-    s("graphql", 3, "exposes a GraphQL API"),
-    s("apollo-server", 3, "Apollo GraphQL server"),
-    s("@nestjs", 3, "NestJS API"),
-    s("fastapi", 3, "FastAPI service"),
-    s("swagger", 2, "documents an API (Swagger/OpenAPI)"),
-    s("openapi", 2, "documents an API (OpenAPI)"),
-    s("x-api-key", 2, "uses API keys"),
-    s("apikey", 1, "uses API keys"),
-    s("rest api", 1, "a REST API"),
-];
-const SIG_AUTH: &[Sig] = &[
-    s("passport", 3, "Passport auth"),
-    s("next-auth", 3, "NextAuth"),
-    s("bcrypt", 3, "hashes passwords (bcrypt)"),
-    s("argon2", 3, "hashes passwords (argon2)"),
-    s("jsonwebtoken", 2, "issues JWTs"),
-    s("express-session", 2, "uses sessions"),
-    s("flask_login", 3, "Flask-Login"),
-    s("flask_jwt", 2, "Flask-JWT"),
-    s("django.contrib.auth", 3, "Django auth"),
-    s("login", 1, "has a login"),
-    s("signup", 1, "has signup"),
-];
-const SIG_UPLOAD: &[Sig] = &[
-    s("multer", 3, "accepts uploads (multer)"),
-    s("formidable", 3, "accepts uploads (formidable)"),
-    s("busboy", 3, "accepts uploads (busboy)"),
-    s("request.files", 3, "accepts uploads (Flask)"),
-    s("move_uploaded_file", 3, "accepts uploads (PHP)"),
-    s("multipart/form-data", 1, "multipart forms"),
-    s("putobject", 1, "writes to object storage"),
-    s("filefield", 2, "a file field (Django)"),
-];
-const SIG_STATIC: &[Sig] = &[
-    s("gatsby", 3, "Gatsby static site"),
-    s("jekyll", 3, "Jekyll static site"),
-    s("eleventy", 3, "Eleventy static site"),
-    s("@11ty", 3, "Eleventy static site"),
-    s("hugo", 2, "Hugo static site"),
-    s("astro", 2, "Astro site"),
-    s("hexo", 2, "Hexo static site"),
-    s("vitepress", 2, "VitePress site"),
-];
-const SIG_ADMIN: &[Sig] = &[
-    s("intranet", 3, "an intranet tool"),
-    s("express-basic-auth", 3, "basic-auth gated"),
-    s("basic-auth", 2, "basic-auth gated"),
-    s("requireadmin", 2, "admin-only routes"),
-    s("admin dashboard", 2, "an admin dashboard"),
-    s("allowed_ips", 2, "IP allow-list"),
-    s("ip_allowlist", 2, "IP allow-list"),
-    s("internal tool", 2, "an internal tool"),
-];
-const SIG_CMS: &[Sig] = &[
-    s("strapi", 3, "Strapi CMS"),
-    s("@sanity", 3, "Sanity CMS"),
-    s("contentful", 3, "Contentful CMS"),
-    s("keystonejs", 3, "KeystoneJS CMS"),
-    s("@payloadcms", 3, "Payload CMS"),
-    s("ghost", 2, "Ghost CMS"),
-    s("wordpress", 3, "WordPress"),
-    s("wp-content", 3, "WordPress"),
-    s("netlify-cms", 2, "Netlify CMS"),
-    s("decap-cms", 2, "Decap CMS"),
-];
-fn signals(a: Archetype) -> &'static [Sig] {
-    match a {
-        Ecommerce => SIG_ECOMMERCE,
-        SaasApi => SIG_SAAS,
-        AuthApp => SIG_AUTH,
-        FileUpload => SIG_UPLOAD,
-        StaticSite => SIG_STATIC,
-        InternalAdmin => SIG_ADMIN,
-        Cms => SIG_CMS,
-        Generic => &[],
-    }
+/// Rank what the project could be, from the evidence in `stack`.
+pub fn detect(stack: &crate::stack::Stack) -> Detection {
+    let ranked: Vec<Candidate> = stack.ranked.iter().map(|(a, score, why)| Candidate { archetype: a.slug().into(), label: a.label().into(), score: *score, signals: why.clone() }).collect();
+    let (top, second) = (ranked.first(), ranked.get(1).map(|c| c.score).unwrap_or(0));
+    let chosen = top.and_then(|t| Archetype::from_slug(&t.archetype)).unwrap_or(Generic);
+    // "Web app" is the plain version of the kinds that need a server, so it never contradicts one.
+    let rival = if ranked.get(1).is_some_and(|c| c.archetype == WebApp.slug()) { ranked.get(2).map(|c| c.score).unwrap_or(0) } else { second };
+    Detection { chosen: chosen.slug().into(), label: chosen.label().into(), confident: top.is_some_and(|t| t.score >= 6 && t.score >= rival + 2), stack: stack.line(), hosting: stack.hosting.clone(), host: stack.host, ranked }
 }
 
-/// Build a bounded, lowercased haystack from the project's text files plus its dependency
-/// names, so a `contains` scan stays cheap on large repos.
-fn haystack(texts: &HashMap<String, String>, deps: &HashSet<String>) -> String {
-    const CAP: usize = 4 * 1024 * 1024;
-    let mut buf = String::with_capacity(64 * 1024);
-    for d in deps {
-        buf.push_str(&d.to_lowercase());
-        buf.push(' ');
-    }
-    let mut rels: Vec<&String> = texts.keys().collect();
-    rels.sort();
-    for rel in rels {
-        buf.push_str(&rel.to_lowercase());
-        buf.push('\n');
-        if buf.len() < CAP {
-            // cap each file's contribution so one huge file can't crowd out the rest
-            let t = &texts[rel];
-            let take = t.len().min(64 * 1024);
-            buf.push_str(&t[..t.char_indices().take_while(|(i, _)| *i < take).last().map(|(i, c)| i + c.len_utf8()).unwrap_or(0)].to_lowercase());
-            buf.push('\n');
-        }
-        if buf.len() >= CAP {
-            break;
-        }
-    }
-    buf
-}
-
-pub fn detect(texts: &HashMap<String, String>, app: &crate::harden::App, deps: &HashSet<String>, eps: &[EntryPoint]) -> Detection {
-    let hay = haystack(texts, deps);
-    let has_html = texts.keys().any(|k| {
-        let e = crate::util::extension(k);
-        e == ".html" || e == ".htm"
-    });
-
-    let api_eps = eps.iter().filter(|e| e.path.starts_with("/api") || e.file.starts_with("api/")).count();
-    let write_eps = eps.iter().filter(|e| ["POST", "PUT", "PATCH", "DELETE"].contains(&e.method.as_str())).count();
-    let admin_eps = eps.iter().filter(|e| e.path.to_lowercase().contains("admin")).count();
-
-    let mut ranked: Vec<Candidate> = Vec::new();
-    for a in ALL {
-        let mut score = 0u32;
-        let mut notes: Vec<String> = Vec::new();
-        for sig in signals(a) {
-            if hay.contains(sig.needle) {
-                score += sig.weight;
-                if !notes.iter().any(|n| n == sig.note) {
-                    notes.push(sig.note.to_string());
-                }
-            }
-        }
-        // structural signals
-        match a {
-            SaasApi => {
-                if api_eps >= 2 {
-                    score += 3;
-                    notes.push(format!("{api_eps} API endpoints"));
-                } else if api_eps == 1 {
-                    score += 1;
-                }
-            }
-            StaticSite => {
-                if !app.server && eps.is_empty() && has_html {
-                    score += 5;
-                    notes.push("no server code, just pages".to_string());
-                } else if app.server {
-                    // a real server is evidence against "static"
-                    score = score.saturating_sub(2);
-                }
-            }
-            InternalAdmin => {
-                if admin_eps >= 1 {
-                    score += 2;
-                    notes.push(format!("{admin_eps} admin route(s)"));
-                }
-            }
-            AuthApp => {
-                if write_eps >= 1 && hay.contains("password") {
-                    score += 1;
-                }
-            }
-            _ => {}
-        }
-        if score > 0 {
-            ranked.push(Candidate { archetype: a.slug().to_string(), label: a.label().to_string(), score, signals: notes });
-        }
-    }
-    ranked.sort_by(|x, y| y.score.cmp(&x.score));
-
-    let (chosen, label, confident) = match ranked.first() {
-        Some(top) => {
-            let second = ranked.get(1).map(|c| c.score).unwrap_or(0);
-            // confident when the leader is strong and clearly ahead of the runner-up
-            let confident = top.score >= 3 && top.score >= second + 2;
-            (top.archetype.clone(), top.label.clone(), confident)
-        }
-        None => (Generic.slug().to_string(), Generic.label().to_string(), false),
-    };
-    Detection { chosen, label, confident, ranked }
-}
-
-/// Convenience for the web two-phase flow: read a cloned repo from disk and detect.
-pub fn detect_path(root: &str) -> Detection {
-    let files = scan::iter_files(root);
-    let texts: HashMap<String, String> = files.iter().map(|f| (f.clone(), scan::read_text(root, f))).collect();
-    let app = crate::harden::detect_app(&texts);
-    let deps = crate::harden::project_deps(root);
-    let eps = crate::threats::find_entry_points(&files, &texts);
-    detect(&texts, &app, &deps, &eps)
-}
+pub fn detect_path(root: &str) -> Detection { detect(&crate::stack::read(root)) }
 
 // ---------------- tailored measures (the blue-team checklist) ----------------
 
@@ -401,6 +230,54 @@ pub fn measures(a: Archetype) -> Vec<Measure> {
             m("Throttle comments & forms", Kind::Added, "Rate-limit comment and contact forms (the added rate-limit covers this) to cut spam and abuse."),
             m("Security headers + CSP", Kind::Added, "Send CSP and the standard security headers (the added nginx/headers files cover this)."),
         ],
+        WebApp => vec![
+            m("Security headers", Kind::Code, "Send Content-Security-Policy, X-Content-Type-Options and frame protection on every page."),
+            m("Check every input on the server", Kind::Code, "Validate type, length and format before using anything a visitor sends. Checks in the browser can be skipped."),
+            m("Limit request rates", Kind::Code, "Slow down anyone who sends far more requests than a person would, above all on forms."),
+            m("Hide error details", Kind::Check, "Show visitors a plain error page. Stack traces and debug mode tell an attacker how the app works."),
+            m("HTTPS only", Kind::Infra, "Redirect HTTP to HTTPS and turn on HSTS at your host."),
+        ],
+        DataMl => vec![
+            m("Load only model files you trust", Kind::Code, "Pickle, joblib and .pt files can run code when opened. Use safetensors where you can, and never load one a user uploaded."),
+            m("Clear notebook outputs before committing", Kind::Check, "Saved outputs often hold real rows, tokens or file paths. Clear them, or strip them with nbstripout."),
+            m("Keep the data out of git", Kind::Check, "Personal or licensed data belongs in storage with access control. Git keeps every version for good."),
+            m("Pin package versions", Kind::Check, "Record exact versions, so the same code gives the same result and a hijacked release can't slip in."),
+            m("Limit what a demo accepts", Kind::Code, "If the app is public, cap upload size and how often one visitor can run the model: each run costs memory and money."),
+            m("Don't publish a debug server", Kind::Check, "Turn debug mode off and put a login in front of anything that shows private data."),
+        ],
+        CommandLine => vec![
+            m("Never build shell commands from input", Kind::Code, "Pass arguments as a list, not one string, so a file name can't turn into a command."),
+            m("Stay inside the folder you were given", Kind::Code, "Resolve paths and symlinks before writing or deleting, and refuse anything outside."),
+            m("Keep secrets off the command line", Kind::Code, "Arguments show up in process lists and shell history. Read them from an environment variable or a prompt."),
+            m("Protect releases", Kind::Infra, "Use two-factor login on the package registry and publish from CI, with checksums."),
+            m("Update dependencies", Kind::Added, "Your users inherit every weakness in them. The added update and audit files watch for these."),
+        ],
+        Library => vec![
+            m("Two-factor login on the registry", Kind::Infra, "A stolen npm, PyPI or crates.io account lets someone ship malware to all of your users."),
+            m("Publish from CI, not a laptop", Kind::Infra, "Use trusted publishing, so no long-lived publishing token exists to steal."),
+            m("Protect the main branch", Kind::Infra, "Require a review before merging, and turn on GitHub's secret scanning and push protection."),
+            m("Few dependencies, kept current", Kind::Added, "Each one becomes your users' problem too. The added update and audit files watch them."),
+            m("Say how to report a problem", Kind::Added, "SECURITY.md tells people where to send a report privately."),
+        ],
+        MobileDesktop => vec![
+            m("No secrets inside the app", Kind::Check, "Anyone can unpack an app and read every key in it. Keep them on a server and give the app short-lived tokens."),
+            m("Use the system's secure storage", Kind::Code, "Keep login tokens in Keychain or Keystore, not in preferences or plain files."),
+            m("HTTPS for every request", Kind::Code, "Don't allow plain HTTP exceptions, and never switch off certificate checks."),
+            m("Ask for few permissions", Kind::Check, "Each one is something a bug could misuse. Drop those you don't need."),
+            m("Sign releases and updates", Kind::Infra, "Keep the signing key out of the repository and in your CI's secret store."),
+        ],
+        Infra => vec![
+            m("Close admin ports to the internet", Kind::Code, "SSH, RDP and databases should accept your own addresses only."),
+            m("Keep state files out of git", Kind::Check, "Terraform state holds passwords in plain text. Use a locked, encrypted remote backend."),
+            m("Give each role only what it needs", Kind::Code, "Replace '*' in permissions with the exact actions and resources."),
+            m("Encrypt storage and turn on logs", Kind::Code, "Set encryption and access logs for buckets, disks and databases."),
+            m("Review every plan", Kind::Infra, "Run `terraform plan` in CI and have someone read it before it is applied."),
+        ],
+        Learning => vec![
+            m("Say it isn't for production", Kind::Check, "People copy examples as they are. Put a clear line at the top of the README."),
+            m("Use obvious fake keys", Kind::Check, "Write YOUR_KEY_HERE rather than something that looks real."),
+            m("Keep old examples from rotting", Kind::Added, "Out-of-date packages in an example spread to everyone who copies it. The added files watch for them."),
+        ],
         Generic => vec![
             m("Baseline hardening applies", Kind::Added, "No single archetype stood out, so the standard added files (headers, rate limiting, firewall, DoS, dependency CI) are your starting point."),
         ],
@@ -408,7 +285,7 @@ pub fn measures(a: Archetype) -> Vec<Measure> {
 }
 
 /// Render the tailored checklist as a standalone markdown file added to the output.
-pub fn measures_markdown(a: Archetype) -> String {
+pub fn measures_markdown(a: Archetype, list: &[Measure]) -> String {
     let mut l: Vec<String> = Vec::new();
     l.push(format!("# Blue-team measures for a {} project", a.label().to_lowercase()));
     l.push(String::new());
@@ -423,7 +300,7 @@ pub fn measures_markdown(a: Archetype) -> String {
     l.push(String::new());
     l.push("| | Measure | What to do |".to_string());
     l.push("| --- | --- | --- |".to_string());
-    for me in measures(a) {
+    for me in list {
         l.push(format!("| `{}` | **{}** | {} |", me.kind, me.title, me.detail));
     }
     l.push(String::new());
@@ -462,7 +339,7 @@ pub fn extra_findings(a: Archetype, texts: &HashMap<String, String>, eps: &[Entr
                 }
             }
         }
-        AuthApp => {
+        AuthApp | WebApp => {
             // Session/cookie set without the protective flags.
             let sets_cookie = rx(r#"(?i)res\.cookie\(|set_cookie|session\(\{|cookie\s*:\s*\{"#);
             let flagged = rx(r#"(?i)httponly|samesite|secure\s*:\s*true"#);

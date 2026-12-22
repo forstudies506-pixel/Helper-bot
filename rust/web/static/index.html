@@ -82,6 +82,13 @@
       </div>
       <a id="download" class="download" href="#">Download hardened zip</a>
     </div>
+    <div id="applied" class="applied hidden">
+      <div>
+        <strong>Want the changes made for you?</strong>
+        <p id="applied-sub"></p>
+      </div>
+      <a id="download-applied" class="linkish" href="#">Download a copy with the changes made</a>
+    </div>
 
     <div class="scorepanel">
       <div class="gauge">
@@ -116,6 +123,12 @@
       <div class="chat">
         <h3>Ask about your results</h3>
         <p id="chat-sub" class="col-sub"></p>
+        <div id="local" class="local hidden">
+          <p id="local-text"></p>
+          <progress id="local-bar" class="hidden" max="1" value="0" aria-label="Getting the AI ready"></progress>
+          <button id="local-go" type="button" class="glass"></button>
+          <button id="local-off" type="button" class="linkish quiet hidden"></button>
+        </div>
         <div id="chat-log" class="chat-log" role="log" aria-live="polite" tabindex="0" aria-label="Conversation"></div>
         <div id="chat-ideas" class="chat-ideas"></div>
         <form id="chat-form" class="chat-form" autocomplete="off">
@@ -129,6 +142,7 @@
       <div class="col">
         <h3>Added as new files <span id="added-n" class="count"></span></h3>
         <ul id="added" class="added"></ul>
+        <div id="added-notes"></div>
         <div id="switch" class="switch hidden">
           <h4>Switch them on</h4>
           <ol id="switch-steps"></ol>
