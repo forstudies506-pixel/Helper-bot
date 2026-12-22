@@ -231,6 +231,7 @@ h1 em{font-style:italic;color:inherit;font-weight:600;font-variation-settings:"S
 
 /* columns: added / code */
 .cols{display:grid;grid-template-columns:1fr 1fr;gap:26px}
+.cols>*{min-width:0;overflow-wrap:anywhere}
 .col h3{font-family:var(--disp);font-weight:700;font-size:1.25rem;letter-spacing:-.02em;margin:0 0 6px}
 .count{font-family:var(--mono);font-size:14px;color:var(--accent)}
 .col-sub{font-size:13px;color:var(--ink-faint);margin:0 0 14px}

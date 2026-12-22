@@ -10,6 +10,7 @@ pub mod profile;
 pub mod rules;
 pub mod scan;
 pub mod secrets;
+pub mod verdict;
 pub mod store;
 pub mod threats;
 pub mod util;

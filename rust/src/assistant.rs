@@ -117,6 +117,8 @@ pub fn guide(r: &Value, question: &str) -> String {
         for l in leaks.iter().take(6) {
             t += &format!("\n- {} `{}` in `{}`{}\n  {}", s(l, "name"), s(l, "preview"), place(&l["places"][0]), if l["in_files"] == true { "" } else { ", deleted from the files but still in git history" }, s(l, "revoke"));
         }
+        let doubted = leaks.iter().filter(|l| l["likely_fake"] == true).count();
+        if doubted > 0 { t += &format!("\n\n{doubted} of them {} probably not real, going by what the value looks like. Check before you ignore any.", if doubted == 1 { "is" } else { "are" }); }
         if leaks.len() > 6 { t += &format!("\n\n{} more are in the Exposed keys list.", leaks.len() - 6); }
         return t;
     }

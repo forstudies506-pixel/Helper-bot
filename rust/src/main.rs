@@ -90,6 +90,7 @@ fn cmd_leaks(args: &[String]) -> i32 {
                 println!("             {}:{}{}", p.file, p.line, if p.commit.is_empty() { String::new() } else { format!("  (commit {}, {})", p.commit, p.date) });
             }
             println!("             {}", if l.in_files { "In the current files." } else { "Deleted from the files, still in git history." });
+            if l.likely_fake { println!("             Probably not a real key, but check."); }
             println!("             {} {}", l.revoke, l.revoke_url);
         }
         println!("\n{} exposed credential(s). Git history: {} commits read{}.", found.len(), h.commits, if h.commits > 0 && !h.complete { ", not all of it" } else { "" });

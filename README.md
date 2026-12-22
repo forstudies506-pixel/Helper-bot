@@ -45,6 +45,24 @@ URLs, private keys) plus passwords and tokens in general, and exits with status 
 Values are masked everywhere and are never tried against the provider, so a listed key may already be
 dead. The website reads the latest 500 commits by default (`HELPERBOT_HISTORY`).
 
+### Real key or look-alike?
+
+A small model we trained ourselves (200 decision trees, about 160 KB, built into the program) judges
+loosely matched passwords and database addresses. If it thinks a value isn't real, that finding moves
+down the list and is labelled. It is never hidden, and provider key formats, private keys and `.env`
+files are never second-guessed. It runs locally: nothing is sent anywhere.
+
+On 81 repositories kept out of training (54 of them had something to judge, 351 candidates in all):
+
+| | Real keys kept at the top | False alarms moved down | Share at the top that is real |
+|---|---|---|---|
+| Without the model | 139 of 139 | 0 of 212 | 40% |
+| With the model | 135 of 139 (97%) | 173 of 212 (82%) | 78% |
+
+"Real" means a person labelling the data thought it looked real; nobody tested whether it worked.
+Demo passwords that look like real ones still rank high. Labels come from Samsung's
+[CredData](https://github.com/Samsung/CredData); `rust/training/` rebuilds the model.
+
 ## The assistant
 
 It answers questions about one scan's findings. It has no tools and cannot edit anything. With no

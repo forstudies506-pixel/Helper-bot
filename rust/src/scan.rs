@@ -181,8 +181,10 @@ fn scan_file(rel: &str, text: &str, env_ignored: bool, c: &Compiled) -> Vec<Find
                 Ok(Some(caps)) => caps,
                 _ => continue,
             };
+            let mut severity = rule.severity;
             if rule.id == "SEC-GENERIC" {
                 if let Some(v) = caps.get(5) {
+                    if crate::secrets::looks_fake(rel, line, v.start(), v.end()) { severity = "medium"; }
                     if c.placeholder.is_match(v.as_str()).unwrap_or(false) {
                         continue;
                     }
@@ -198,7 +200,7 @@ fn scan_file(rel: &str, text: &str, env_ignored: bool, c: &Compiled) -> Vec<Find
             let is_js = [".js", ".ts", ".mjs", ".cjs"].contains(&ext.as_str());
             let fixer = if rule.id != "SEC-PRIVKEY" && is_js { Some("secret_env") } else { None };
             let mode = if fixer.is_some() { "edit" } else { "report" };
-            out.push(finding(rule.id, rule.severity, SECRET_CWE, SECRET_OWASP, rule.title, SECRET_EXPLAIN,
+            out.push(finding(rule.id, severity, SECRET_CWE, SECRET_OWASP, rule.title, SECRET_EXPLAIN,
                 SECRET_FIX, rel, lineno, &snippet, fixer, mode, "builtin"));
         }
     }

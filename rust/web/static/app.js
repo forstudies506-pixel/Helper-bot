@@ -336,14 +336,16 @@ function renderLeaks(d) {
   const looked = h.commits
     ? `Checked every file and ${plural(h.commits, 'commit')} on this branch${h.complete ? '' : ' (older history was not read)'}.`
     : 'Checked every file. The git history was too large to read.';
+  const doubted = leaks.filter((l) => l.likely_fake).length;
   $('leaks-sub').textContent = leaks.length
-    ? looked + ' Replace each key where it was issued first: deleting it here does not undo the leak. Keys are masked and were never tried.'
+    ? looked + (doubted ? ` Our own model thinks ${doubted} ${doubted === 1 ? 'is' : 'are'} probably not real, so ${doubted === 1 ? 'it is' : 'they are'} further down.` : '') + ' Replace each key where it was issued first: deleting it here does not undo the leak. Keys are masked and were never tried.'
     : looked + ' Nothing found. An unusual key format could still slip through.';
   shortList($('leaks-list'), $('leaks-more'), leaks, 6, (l) => {
     const li = el('li', l.severity);
     const cap = el('div', 'cap');
     cap.append(el('span', 'sev', l.severity), el('span', 'ttl', l.name), el('span', 'tag', l.in_files ? 'In your files' : 'Only in git history'));
-    if (l.sample_only) cap.append(el('span', 'tag', 'Test or docs, may be fake'));
+    if (l.likely_fake) cap.append(el('span', 'tag', 'Probably not a real key'));
+    else if (l.sample_only) cap.append(el('span', 'tag', 'Test or docs, may be fake'));
     li.append(cap, el('code', 'mask', l.preview));
     const p = l.places[0], extra = l.place_count - 1;
     li.append(el('div', 'where', where(p) + (p.commit ? ` · commit ${p.commit}, ${p.date}` : '') + (extra > 0 ? ` · and ${plural(extra, 'other place')}` : '')));

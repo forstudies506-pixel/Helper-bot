@@ -273,6 +273,8 @@ pub struct Leak {
     pub in_files: bool,
     /// Every place it was found lives in tests, docs or examples.
     pub sample_only: bool,
+    /// Our own model thinks every copy of it is a test value or placeholder.
+    pub likely_fake: bool,
     pub places: Vec<Place>,
     pub place_count: usize,
     pub revoke_url: String,
@@ -300,11 +302,15 @@ impl Leaks {
     fn line(&mut self, rel: &str, lineno: usize, line: &str, commit: Option<(&str, &str)>) {
         if line.contains("helperbot-ignore") { return; }
         for chunk in chunks(line) {
-            for h in hits(chunk, is_real_env(rel)) { self.add(rel, lineno, &chunk[h.start..h.end], h, commit); }
+            for h in hits(chunk, is_real_env(rel)) {
+                let rule = match h.kind { Kind::Known(i) => DETECTORS[i].id, Kind::Generic => GENERIC_ID, Kind::Env => ENV_ID };
+                let fake = crate::verdict::looks_fake(&candidate(chunk, h.start, h.end, rel, rule));
+                self.add(rel, lineno, &chunk[h.start..h.end], h, fake, commit);
+            }
         }
     }
 
-    fn add(&mut self, rel: &str, lineno: usize, value: &str, h: Hit, commit: Option<(&str, &str)>) {
+    fn add(&mut self, rel: &str, lineno: usize, value: &str, h: Hit, fake: bool, commit: Option<(&str, &str)>) {
         // All private-key headers look alike, so the file tells them apart.
         let seed = if value.starts_with("-----BEGIN") { format!("{value}{rel}") } else { value.to_string() };
         let fp: String = Sha256::digest(seed.as_bytes()).iter().take(8).map(|b| format!("{b:02x}")).collect();
@@ -313,6 +319,7 @@ impl Leaks {
         if let Some(l) = self.map.get_mut(&fp) {
             if commit.is_none() { l.in_files = true; }
             l.sample_only &= sample;
+            l.likely_fake &= fake;
             // The same file seen again in history is the same place, not another one.
             if l.places.iter().any(|p| p.file == rel && (commit.is_some() || p.line == lineno)) { return; }
             l.place_count += 1;
@@ -329,7 +336,7 @@ impl Leaks {
         self.order.push(fp.clone());
         self.map.insert(fp.clone(), Leak {
             rule: rule.into(), name, severity: h.severity.into(), preview: preview(value), fingerprint: fp, in_files: commit.is_none(),
-            sample_only: sample, places: vec![place], place_count: 1, revoke_url: url.into(), revoke: how.into(),
+            sample_only: sample, likely_fake: fake, places: vec![place], place_count: 1, revoke_url: url.into(), revoke: how.into(),
         });
     }
 
@@ -337,7 +344,8 @@ impl Leaks {
         let mut v: Vec<Leak> = self.order.iter().filter_map(|k| self.map.remove(k)).collect();
         for l in &mut v {
             // A key in a test or a README is usually fake, but not always: keep it, further down.
-            if l.sample_only && l.severity != "low" { l.severity = "medium".into(); }
+            // The same goes for one our model doubts: it moves down, it never disappears.
+            if (l.sample_only || l.likely_fake) && l.severity != "low" { l.severity = "medium".into(); }
         }
         v.sort_by(|a, b| crate::model::severity_rank(&a.severity).cmp(&crate::model::severity_rank(&b.severity)).then(b.in_files.cmp(&a.in_files)));
         v
@@ -370,6 +378,10 @@ fn worth_reading(rel: &str) -> bool {
 /// files and config of any extension, because that is where keys end up.
 /// `env_is_private` skips .env files (a working folder whose .gitignore keeps them out of git).
 pub fn scan_files(root: &str, env_is_private: bool, leaks: &mut Leaks) {
+    each_line(root, env_is_private, |rel, n, line| leaks.line(rel, n, line, None));
+}
+
+fn each_line(root: &str, env_is_private: bool, mut f: impl FnMut(&str, usize, &str)) {
     let base = Path::new(root);
     let walk = walkdir::WalkDir::new(root).sort_by_file_name().into_iter()
         .filter_entry(|e| e.depth() == 0 || !["node_modules", ".git", "venv", ".venv", "helperbot-out", "helperbot-hardening"].contains(&e.file_name().to_string_lossy().as_ref()));
@@ -379,8 +391,60 @@ pub fn scan_files(root: &str, env_is_private: bool, leaks: &mut Leaks) {
         if !worth_reading(&rel) || (env_is_private && is_real_env(&rel)) { continue; }
         let bytes = match std::fs::read(e.path()) { Ok(b) => b, Err(_) => continue };
         if bytes[..bytes.len().min(8192)].contains(&0) { continue; }
-        for (i, line) in String::from_utf8_lossy(&bytes).lines().enumerate() { leaks.line(&rel, i + 1, line, None); }
+        for (i, line) in String::from_utf8_lossy(&bytes).lines().enumerate() { f(&rel, i + 1, line); }
     }
+}
+
+/// A credential with up to 400 bytes of its line on either side.
+fn candidate<'a>(line: &'a str, s: usize, e: usize, file: &'a str, rule: &'a str) -> crate::verdict::Candidate<'a> {
+    let from = (0..=s.saturating_sub(400)).rev().find(|i| line.is_char_boundary(*i)).unwrap_or(0);
+    let to = (e + 400..line.len()).find(|i| line.is_char_boundary(*i)).unwrap_or(line.len());
+    crate::verdict::Candidate { value: &line[s..e], before: &line[from..s], after: &line[e..to], file, rule }
+}
+
+/// Ask the model about a value another rule found on this line.
+pub fn looks_fake(file: &str, line: &str, start: usize, end: usize) -> bool {
+    crate::verdict::looks_fake(&candidate(line, start, end, file, GENERIC_ID))
+}
+
+/// Training data for `verdict`: where each candidate is and its numbers, never its value.
+#[derive(Serialize)]
+pub struct Row { pub file: String, pub line: usize, pub start: usize, pub end: usize, pub rule: &'static str, pub severity: &'static str, pub sample: bool, pub fingerprint: String, pub x: Vec<f32> }
+
+pub fn training_rows(root: &str) -> Vec<Row> {
+    let mut out = Vec::new();
+    each_line(root, false, |rel, n, line| {
+        for chunk in chunks(line) {
+            let base = line[..chunk.as_ptr() as usize - line.as_ptr() as usize].chars().count();
+            for h in hits(chunk, is_real_env(rel)) {
+                let v = &chunk[h.start..h.end];
+                let rule = match h.kind { Kind::Known(i) => DETECTORS[i].id, Kind::Generic => GENERIC_ID, Kind::Env => ENV_ID };
+                let start = base + chunk[..h.start].chars().count();
+                let c = candidate(chunk, h.start, h.end, rel, rule);
+                out.push(Row { file: rel.into(), line: n, start, end: start + v.chars().count(), rule, severity: h.severity, sample: sample_path(rel),
+                    fingerprint: Sha256::digest(v.as_bytes()).iter().take(8).map(|b| format!("{b:02x}")).collect(), x: crate::verdict::features(&c).to_vec() });
+            }
+        }
+    });
+    out
+}
+
+/// The same numbers for places somebody else labelled: (file, line, start, end), counted in characters.
+pub fn training_rows_at(root: &str, places: &[(String, usize, usize, usize)]) -> Vec<Row> {
+    let mut want: HashMap<(&str, usize), Vec<(usize, usize)>> = HashMap::new();
+    for (f, n, a, b) in places { want.entry((f, *n)).or_default().push((*a, *b)); }
+    let mut out = Vec::new();
+    each_line(root, false, |rel, n, line| {
+        for &(a, b) in want.get(&(rel, n)).into_iter().flatten() {
+            let at = |i: usize| line.char_indices().nth(i).map(|x| x.0).unwrap_or(line.len());
+            let (s, e) = (at(a), at(b));
+            if e.saturating_sub(s) < 4 || e - s > 400 { continue; }
+            let c = candidate(line, s, e, rel, GENERIC_ID);
+            out.push(Row { file: rel.into(), line: n, start: a, end: b, rule: GENERIC_ID, severity: "high", sample: sample_path(rel),
+                fingerprint: Sha256::digest(c.value.as_bytes()).iter().take(8).map(|b| format!("{b:02x}")).collect(), x: crate::verdict::features(&c).to_vec() });
+        }
+    });
+    out
 }
 
 #[derive(Clone, Serialize, Default)]
