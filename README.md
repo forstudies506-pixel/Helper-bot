@@ -93,11 +93,43 @@ HELPERBOT_AI_KEY=<key>                         # only if the provider needs one
 With a hosted model, questions and the matching findings go to that provider (credentials masked) and you
 pay for the use. Limits: `HELPERBOT_ASK_RATE` per visitor and `HELPERBOT_AI_HOURLY` in total, both per hour.
 
-## Where to-do lists and chats are stored
+## Projects, settings and accounts
 
-By default, in the visitor's own browser; the server keeps nothing. Running it yourself, add
-`serve --data <folder>` to keep them in a SQLite database on your machine instead. Records belong to
-a random key held in the browser, so clearing the browser's data loses access to them.
+**Projects** lists everything you have scanned, your progress and what you did last. In Chrome or
+Edge on a computer you can pick a folder on your own machine; each project then gets its own folder in it:
+
+```
+<your folder>/owner--repo/project.json                 to-do list, activity and chat
+<your folder>/owner--repo/REPORT.md
+<your folder>/owner--repo/hardened.zip
+<your folder>/owner--repo/hardened-with-changes.zip    when changes could be made for you
+```
+
+Other browsers keep projects in the browser's own storage and offer a backup file instead.
+
+**Settings** covers colours (black and orange, or white and orange), text size, headings, movement, the
+opening animation, how scans run, the assistant, what is saved, and deleting everything.
+
+### What the server keeps
+
+- The repository you scan is public. The server makes a temporary copy to scan it, and deletes it after
+  about an hour, or as soon as the files are in your folder.
+- To-do lists, chats, settings and accounts stay on your device. The server never receives your name or
+  email. Running it yourself, `serve --data <folder>` keeps to-do lists and chats in a SQLite database on
+  your machine instead, under a random key held in the browser.
+
+### Sign in with Google (optional)
+
+Signing in keeps each person's projects apart in a shared browser. It is not a lock: someone with
+access to the computer can still read the browser's storage. To switch it on:
+
+1. In Google Cloud Console, create an OAuth client of type **Web application**.
+2. Add your site as an authorised JavaScript origin (`https://example.com`) and as an authorised redirect
+   URI (`https://example.com/`, with the slash).
+3. Set `HELPERBOT_GOOGLE_CLIENT_ID` to the client ID and restart. There is no client secret to store.
+
+Google's answer comes back in the part of the address after `#`, which browsers don't send to servers. The
+page checks it, keeps the name and email in the browser, and throws the rest away.
 
 ## Knowing what a project is
 
@@ -145,3 +177,7 @@ cargo test          # scanner parity, the add-only guarantee, rollback, undo, th
 ```
 
 Demo projects to try it on live under `demo/` (`vulnerable-shop`, `vulnerable-infra`).
+
+## Licence
+
+MIT. See `LICENSE`.

@@ -223,7 +223,7 @@ void main(){
 
   const start = () => page().forEach((e) => { if (!over) e.inert = true; });
   try {
-    if (matchMedia('(prefers-reduced-motion: reduce)').matches) return finish();
+    if (document.documentElement.classList.contains('no-intro')) return finish();
     scrollTo(0, 0);
     root.classList.add('playing');
     start();

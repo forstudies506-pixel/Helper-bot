@@ -16,3 +16,6 @@ services:
         value: "150"
       - key: HELPERBOT_CLONE_TIMEOUT
         value: "90"
+      # Optional: switches on "Sign in with Google". See README.md.
+      - key: HELPERBOT_GOOGLE_CLIENT_ID
+        sync: false

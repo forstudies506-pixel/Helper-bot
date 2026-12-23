@@ -75,13 +75,25 @@ async function poll(id) {
     const j = await r.json();
     renderStages(j.stages || [], j.stage, j.status);
     if (j.status === 'error') { showError(j.error || 'Something went wrong.'); go.disabled = false; return; }
-    if (j.status === 'awaiting_profile') { renderProfileConfirm(id, j.detection || {}); return; }
+    if (j.status === 'awaiting_profile') {
+      const det = j.detection || {};
+      const host = Prefs.get('host') === 'detect' ? det.host : Prefs.get('host');
+      if (Prefs.get('confirm') === 'auto' && det.confident) { await chooseProfile(id, det.detected, host); setTimeout(() => poll(id), 400); return; }
+      renderProfileConfirm(id, { ...det, host });
+      notifyDone('One question before hardening', 'What kind of project is this?');
+      return;
+    }
     if (j.status === 'done') { hideProfileConfirm(); renderResult(j); go.disabled = false; return; }
     setTimeout(() => poll(id), 900);
   } catch (err) {
     showError('Lost contact with the server. ' + err.message);
     go.disabled = false;
   }
+}
+
+async function chooseProfile(id, profile, host) {
+  const r = await fetch('/api/jobs/' + id + '/profile', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ profile, host }) });
+  if (!r.ok) { const e = await r.json().catch(() => ({})); throw new Error(e.error || 'Could not start hardening.'); }
 }
 
 let _profileShownFor = null;
@@ -152,10 +164,7 @@ function renderProfileConfirm(id, det) {
     btn.disabled = true;
     btn.textContent = 'Hardening…';
     try {
-      const r = await fetch('/api/jobs/' + id + '/profile', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ profile: slug, host: (where.querySelector('input:checked') || {}).value }),
-      });
-      if (!r.ok) { const e = await r.json().catch(() => ({})); throw new Error(e.error || 'could not start hardening'); }
+      await chooseProfile(id, slug, (where.querySelector('input:checked') || {}).value);
       hideProfileConfirm();
       poll(id);
     } catch (err) {
@@ -175,8 +184,16 @@ function el(tag, cls, text) {
   return e;
 }
 
-function renderResult(j) {
+// `saved` is the record of an earlier scan when its results are opened again from Projects.
+function renderResult(j, saved) {
   const d = j.result;
+  $('from-saved').classList.toggle('hidden', !saved);
+  if (saved) {
+    const again = el('button', 'linkish', 'Scan again');
+    again.type = 'button';
+    again.onclick = () => startScan(saved.url);
+    $('from-saved').replaceChildren(`Your saved results for ${saved.repo} from ${new Date(saved.at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}. `, again);
+  } else notifyDone('Scan finished', `${d.repo}: ${d.scores.before} out of 100.`);
   $('run-meta').textContent = `${d.ref} · ${d.commit} · ${(d.zip_bytes / 1024).toFixed(0)} KB`;
   resultSec.classList.remove('hidden');
 
@@ -184,8 +201,10 @@ function renderResult(j) {
   $('proof-sub').textContent =
     `${tailored}${d.files_checked} files checked, ${d.files_changed} changed · ${d.added.length} files added · ${d.total} findings across ${d.entry_points} entry points`;
   const dl = $('download');
-  dl.setAttribute('href', j.download);
+  if (j.download) dl.setAttribute('href', j.download);
   dl.setAttribute('download', '');
+  dl.classList.toggle('hidden', !j.download);
+  dl.onclick = () => logWork('Downloaded the hardened copy');
 
   const ap = d.applied || { files: [], connected: [] };
   $('applied').classList.toggle('hidden', !j.download_applied);
@@ -195,7 +214,7 @@ function renderResult(j) {
   }
   renderScore(d);
   renderLeaks(d);
-  openDesk(j.id, d);
+  openDesk(j, d, saved);
 
   // added files
   $('added-n').textContent = d.added.length;
@@ -247,16 +266,15 @@ function renderResult(j) {
   }
 
   $('report').textContent = d.report_md || '';
-  resultSec.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  resultSec.scrollIntoView({ behavior: Prefs.calm() ? 'auto' : 'smooth', block: 'start' });
 }
 
-const reduce = matchMedia('(prefers-reduced-motion:reduce)').matches;
 
 function band(s) {
   return s < 40 ? ['var(--crit)', 'At risk'] : s < 70 ? ['var(--high)', 'Needs work'] : ['var(--sage-deep)', 'Solid'];
 }
 function countUp(elm, to, ms) {
-  if (reduce) { elm.textContent = to; return; }
+  if (Prefs.calm()) { elm.textContent = to; return; }
   const start = performance.now(), from = parseInt(elm.textContent) || 0;
   (function tick(t) {
     const p = Math.min(1, (t - start) / ms);
@@ -271,7 +289,7 @@ function renderScore(d) {
   const C = 2 * Math.PI * 86;
   const [col, verdict] = band(sc.before);
   $('arc').setAttribute('stroke', col);
-  $('arc').style.transition = reduce ? 'none' : 'stroke-dashoffset 1.1s cubic-bezier(.3,.8,.3,1)';
+  $('arc').style.transition = Prefs.calm() ? 'none' : 'stroke-dashoffset 1.1s cubic-bezier(.3,.8,.3,1)';
   $('arc').setAttribute('stroke-dashoffset', C);
   requestAnimationFrame(() => $('arc').setAttribute('stroke-dashoffset', C * (1 - sc.before / 100)));
   countUp($('scoreNum'), sc.before, 1000);
@@ -295,7 +313,7 @@ function renderScore(d) {
     row.append(el('span', 'lk', r[0]), track, el('span', 'lv', String(r[1])));
     row.title = r[2];
     l.append(row);
-    setTimeout(() => { fill.style.width = r[1] + '%'; }, reduce ? 0 : 120 * i + 200);
+    setTimeout(() => { fill.style.width = r[1] + '%'; }, Prefs.calm() ? 0 : 120 * i + 200);
   });
 }
 
@@ -324,7 +342,7 @@ document.addEventListener('click', (e) => {
 /* ---- subtle cursor light-pool over the grid (no canvas, idle = zero cost) ---- */
 (function () {
   const glow = document.getElementById('glow');
-  if (!glow || matchMedia('(prefers-reduced-motion:reduce)').matches) return;
+  if (!glow || Prefs.calm()) return;
   let tx = innerWidth / 2, ty = innerHeight * 0.38, cx = tx, cy = ty, raf = 0, shown = false;
   function loop() {
     cx += (tx - cx) * 0.12; cy += (ty - cy) * 0.12;
@@ -387,14 +405,22 @@ function renderLeaks(d) {
 }
 
 /* ---- saved projects: the visitor's own browser, or their own server if it has a data folder ---- */
+// Records also arrive from files on the visitor's disk, so check their shape before using them.
+function goodRecord(r) {
+  return !!r && /^[\w.-]{1,100}\/[\w.-]{1,100}$/.test(r.repo) && /^https:\/\/github\.com\/[\w./-]+$/.test(r.url) && Number.isFinite(r.at) && Number.isFinite(r.score)
+    && Array.isArray(r.issues) && r.issues.every((i) => i && typeof i.id === 'string' && typeof i.title === 'string' && /^(critical|high|medium|low)$/.test(i.severity))
+    && ['chat', 'log', 'scores'].every((k) => r[k] === undefined || Array.isArray(r[k]));
+}
+
 const Saved = (() => {
   let config = null, db = null;
   const ready = fetch('/api/config').then((r) => r.json()).catch(() => ({ ai: null, storage: 'browser' })).then((c) => (config = c));
   const owner = () => {
-    let k = localStorage.getItem('helperbot-owner');
+    const name = 'helperbot-owner' + Account.space();
+    let k = localStorage.getItem(name);
     if (!/^[0-9a-f]{64}$/.test(k || '')) {
       k = [...crypto.getRandomValues(new Uint8Array(32))].map((b) => b.toString(16).padStart(2, '0')).join('');
-      localStorage.setItem('helperbot-owner', k);
+      localStorage.setItem(name, k);
     }
     return k;
   };
@@ -404,49 +430,84 @@ const Saved = (() => {
     if (!r.ok) throw new Error(v.error);
     return v;
   };
-  const open = () => db || (db = new Promise((ok, no) => {
-    const q = indexedDB.open('helperbot', 1);
-    q.onupgradeneeded = () => q.result.createObjectStore('records', { keyPath: 'repo' });
-    q.onsuccess = () => ok(q.result);
+  const open = (space = Account.space()) => new Promise((ok, no) => {
+    const q = indexedDB.open('helperbot' + space, 2);
+    q.onupgradeneeded = () => { for (const [n, k] of [['records', 'repo'], ['meta', 'key']]) if (!q.result.objectStoreNames.contains(n)) q.result.createObjectStore(n, { keyPath: k }); };
+    q.onsuccess = () => { q.result.onversionchange = () => { q.result.close(); db = null; }; ok(q.result); };
     q.onerror = () => no(q.error);
-  }));
-  const local = async (mode, run) => {
-    const store = (await open()).transaction('records', mode).objectStore('records');
-    return new Promise((ok, no) => { const q = run(store); q.onsuccess = () => ok(q.result); q.onerror = () => no(q.error); });
+  });
+  const tx = async (name, mode, run, space) => {
+    const own = space === undefined, d = own ? await (db || (db = open())) : await open(space);
+    return new Promise((ok, no) => {
+      const q = run(d.transaction(name, mode).objectStore(name));
+      q.onsuccess = () => { ok(q.result); if (!own) d.close(); };
+      q.onerror = () => no(q.error);
+    });
   };
+  const local = (mode, run) => tx('records', mode, run);
   const onServer = () => config.storage === 'server';
   return {
     config: () => ready,
-    async all() { await ready; return (onServer() ? (await server('GET')).records : await local('readonly', (s) => s.getAll())).sort((a, b) => b.at - a.at); },
-    async put(rec) { await ready; return onServer() ? server('PUT', rec) : local('readwrite', (s) => s.put(rec)); },
+    async all() { await ready; return (onServer() ? (await server('GET')).records : await local('readonly', (s) => s.getAll())).filter(goodRecord).sort((a, b) => b.at - a.at); },
+    async put(rec) {
+      await ready;
+      if (!Prefs.get('keep')) return;
+      const r = Prefs.get('keepChats') ? rec : { ...rec, chat: [] };
+      if (onServer()) { const { result, ...small } = r; await server('PUT', small); } else await local('readwrite', (s) => s.put(r));
+      Folder.write(r);
+    },
     async remove(repo) { await ready; return onServer() ? server('DELETE', { repo }) : local('readwrite', (s) => s.delete(repo)); },
+    meta: { get: (key) => tx('meta', 'readonly', (s) => s.get(key)).then((x) => x && x.value), set: (key, value) => tx('meta', 'readwrite', (s) => s.put({ key, value })) },
+    // Projects saved before signing in, so they can be brought along.
+    signedOut: () => tx('records', 'readonly', (s) => s.getAll(), '').then((all) => all.filter(goodRecord)),
+    async wipe() {
+      if (onServer()) for (const r of await this.all()) await server('DELETE', { repo: r.repo });
+      if (db) (await db).close();
+      db = null;
+      await new Promise((done) => { const q = indexedDB.deleteDatabase('helperbot' + Account.space()); q.onsuccess = q.onerror = q.onblocked = done; });
+      localStorage.removeItem('helperbot-owner' + Account.space());
+    },
   };
 })();
 
 async function renderSaved() {
-  const cfg = await Saved.config();
   let recs = [];
   try { recs = await Saved.all(); } catch (e) { /* storage is blocked: the page still works, nothing is remembered */ }
   $('saved').classList.toggle('hidden', !recs.length);
-  $('saved-where').textContent = cfg.storage === 'server' ? 'Saved in this server’s own database.' : 'Saved in this browser only.';
-  $('saved-list').replaceChildren(...recs.map((r) => {
+  $('saved-list').replaceChildren(...recs.slice(0, 3).map((r) => {
     const li = el('li'), left = r.issues.filter((i) => !i.done).length;
-    const again = el('button', 'linkish', 'Scan again');
-    again.type = 'button';
-    again.onclick = () => { urlInput.value = r.url; form.requestSubmit(); };
-    const rm = el('button', 'linkish quiet', 'Remove');
-    rm.type = 'button';
-    rm.setAttribute('aria-label', 'Remove ' + r.repo);
-    rm.onclick = async () => { await Saved.remove(r.repo); if (desk && desk.rec.repo === r.repo) desk.rec.chat = []; renderSaved(); };
-    li.append(el('span', 'ttl', r.repo), el('span', 'where', `${r.score}/100 · ${left} to do · ${new Date(r.at).toLocaleDateString()}`), again, rm);
+    const open = el('button', 'linkish ttl', r.repo);
+    open.type = 'button';
+    open.onclick = () => openSaved(r);
+    li.append(open, el('span', 'where', `${r.score}/100, ${left} to do`));
     return li;
   }));
+  renderProjects(recs);
+}
+
+function startScan(url) {
+  location.hash = '#scan';
+  urlInput.value = url;
+  form.requestSubmit();
+}
+function openSaved(r) {
+  if (!r.result) return startScan(r.url);
+  location.hash = '#scan';
+  runSec.classList.add('hidden');
+  try { renderResult({ result: r.result }, r); } catch (e) { resultSec.classList.add('hidden'); startScan(r.url); }
+}
+
+// What the visitor has worked on. Shown under Projects.
+function logWork(what) {
+  if (!desk) return;
+  desk.rec.log = [...(desk.rec.log || []), { at: Date.now(), what }].slice(-100);
+  return saveDesk().then(renderSaved);
 }
 
 /* ---- to-do list and assistant for the scan on screen ---- */
 let desk = null;
 
-async function openDesk(jobId, d) {
+async function openDesk(job, d, saved) {
   const cfg = await Saved.config();
   let before = null;
   try { before = (await Saved.all()).find((r) => r.repo === d.repo) || null; } catch (e) { /* see renderSaved */ }
@@ -455,15 +516,18 @@ async function openDesk(jobId, d) {
   const gone = [...old.keys()].filter((k) => !now.has(k)).length;
   const stillThere = d.issues.filter((i) => old.has(i.id) && old.get(i.id).done).length;
   desk = {
-    jobId, busy: false, result: { repo: d.repo, issues: d.issues, leaks: d.leaks, scores: d.scores, added: d.added, profile: d.profile },
-    rec: {
+    jobId: job.id, busy: false, result: { repo: d.repo, issues: d.issues, leaks: d.leaks, scores: d.scores, added: d.added, profile: d.profile },
+    rec: saved || {
       repo: d.repo, url: d.url, at: Date.now(), score: d.scores.before,
       // Ticks are cleared on a new scan: if a finding is still here, it isn't fixed yet.
       issues: d.issues.map((i) => ({ id: i.id, n: i.n, title: i.title, severity: i.severity, file: i.file, line: i.line, done: false })),
       chat: before ? before.chat || [] : [],
+      scores: [...(before ? before.scores || [{ at: before.at, score: before.score }] : []), { at: Date.now(), score: d.scores.before }].slice(-30),
+      log: [...(before ? before.log || [] : []), { at: Date.now(), what: `Scanned: ${d.scores.before} out of 100, ${plural(d.issues.length, 'thing')} to do${gone ? `, ${gone} fixed since last time` : ''}` }].slice(-100),
+      result: d,
     },
   };
-  desk.since = before ? [gone ? `${gone} fixed since your last scan.` : '', stillThere ? `${plural(stillThere, 'item')} you ticked ${stillThere === 1 ? 'is' : 'are'} still in the code.` : ''].filter(Boolean).join(' ') : '';
+  desk.since = saved ? '' : before ? [gone ? `${gone} fixed since your last scan.` : '', stillThere ? `${plural(stillThere, 'item')} you ticked ${stillThere === 1 ? 'is' : 'are'} still in the code.` : ''].filter(Boolean).join(' ') : '';
   $('chat-sub').textContent = !cfg.ai ? 'Your questions stay on this device.'
     : cfg.ai.local ? `Answered by ${cfg.ai.model} on this server. Your findings stay here.`
     : `Answered by ${cfg.ai.model}. Your question and findings are sent to ${cfg.ai.host}, with keys masked.`;
@@ -472,9 +536,12 @@ async function openDesk(jobId, d) {
   }));
   renderTodo();
   renderChat();
+  document.querySelector('.desk').classList.toggle('solo', !Prefs.get('chat'));
   renderLocal();
-  await saveDesk();
+  if (Prefs.get('autoAI')) startLocalIfSaved();
+  if (!saved) await saveDesk();
   renderSaved();
+  if (!saved) afterScan(job, d);
 }
 
 async function saveDesk() {
@@ -482,14 +549,14 @@ async function saveDesk() {
 }
 
 function renderTodo() {
-  const items = desk.rec.issues, left = items.filter((i) => !i.done).length;
+  const items = desk.rec.issues.filter((i) => !(Prefs.get('hideLow') && i.severity === 'low')), left = items.filter((i) => !i.done).length;
   $('todo-n').textContent = left;
   $('todo-sub').textContent = [desk.since, desk.unsaved ? 'This browser is blocking storage, so ticks won’t be remembered.' : 'Tick things off as you fix them. Scan again to confirm.'].filter(Boolean).join(' ');
   shortList($('todo-list'), $('todo-more'), items, 8, (i) => {
     const li = el('li', i.severity + (i.done ? ' did' : ''));
     const label = el('label'), box = el('input');
     box.type = 'checkbox'; box.checked = i.done;
-    box.onchange = () => { i.done = box.checked; li.classList.toggle('did', i.done); $('todo-n').textContent = items.filter((x) => !x.done).length; saveDesk().then(renderSaved); };
+    box.onchange = () => { i.done = box.checked; li.classList.toggle('did', i.done); $('todo-n').textContent = items.filter((x) => !x.done).length; logWork(`${i.done ? 'Fixed' : 'Reopened'} #${i.n}: ${i.title}`); };
     const text = el('span');
     text.append(el('span', 'num', '#' + i.n), document.createTextNode(' ' + i.title), el('span', 'where', where(i)));
     label.append(box, text);
@@ -532,6 +599,7 @@ async function answer(mine, q, history) {
       $('chat-log').scrollTop = $('chat-log').scrollHeight;
     });
   }
+  if (!mine.jobId) throw new Error('Scan again to ask about this project.');
   const r = await fetch(`/api/jobs/${mine.jobId}/ask`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ question: q, history }) });
   const a = await r.json();
   if (!r.ok) throw new Error(a.error);
@@ -543,8 +611,8 @@ const Local = { on: false, busy: false, device: null, model: null, load() { retu
 const size = (b) => (b >= 1e9 ? (b / 1e9).toFixed(1) + ' GB' : Math.round(b / 1e6) + ' MB');
 
 async function renderLocal(error) {
-  const cfg = await Saved.config(), d = cfg.ai || !(cfg.device || []).length ? null : await Local.load();
-  Local.model = d && d.supported() ? d.choose(cfg.device) : null;
+  const cfg = await Saved.config(), d = cfg.ai || !(cfg.device || []).length || Prefs.get('model') === 'off' ? null : await Local.load();
+  Local.model = d && d.supported() ? cfg.device.find((m) => m.name === Prefs.get('model')) || d.choose(cfg.device) : null;
   const m = Local.model, box = $('local');
   box.classList.toggle('hidden', !d);
   if (!d || Local.busy) return;
@@ -560,6 +628,10 @@ async function renderLocal(error) {
     : 'Answers come straight from your scan. This device or browser can’t run the AI.');
 }
 
+async function startLocalIfSaved() {
+  await renderLocal();
+  if (Local.model && !Local.on && !Local.busy && (await Local.device.has(Local.model))) $('local-go').click();
+}
 $('local-go').addEventListener('click', async () => {
   const d = Local.device, m = Local.model, bar = $('local-bar');
   let error = '';
@@ -609,6 +681,6 @@ async function askDesk(q) {
   else saveDesk();
 }
 $('chat-form').addEventListener('submit', (e) => { e.preventDefault(); askDesk($('chat-q').value); });
-window.helperbotReady = renderSaved(); // the opening scene waits for this
+
 // If the opening scene never started, don't keep anyone waiting for it.
 addEventListener('load', () => { const i = document.getElementById('intro'); if (i && !i.classList.contains('playing')) i.remove(); });

@@ -19,16 +19,27 @@ use tiny_http::{Header, Method, Response, Server};
 
 const INDEX_HTML: &str = include_str!("../web/static/index.html");
 const STYLE_CSS: &str = include_str!("../web/static/style.css");
-const INTRO_JS: &str = include_str!("../web/static/intro.js");
+const SCRIPTS: &[(&str, &str)] = &[
+    ("/static/prefs.js", include_str!("../web/static/prefs.js")),
+    ("/static/intro.js", include_str!("../web/static/intro.js")),
+    ("/static/app.js", include_str!("../web/static/app.js")),
+    ("/static/views.js", include_str!("../web/static/views.js")),
+    ("/static/device.js", include_str!("../web/static/device.js")),
+    ("/static/wllama.js", include_str!("../web/vendor/wllama.js")),
+];
 const FAVICON: &str = include_str!("../web/static/favicon.svg");
-const APP_JS: &str = include_str!("../web/static/app.js");
-const DEVICE_JS: &str = include_str!("../web/static/device.js");
 /// Already gzipped, so they cost the server no work and no memory of its own.
 const WASM: &[(&str, &[u8])] = &[
     ("/static/device.wasm", include_bytes!("../web/vendor/device.wasm.gz")),
     ("/static/wllama.wasm", include_bytes!("../web/vendor/wllama.wasm.gz")),
     ("/static/wllama-compat.wasm", include_bytes!("../web/vendor/wllama-compat.wasm.gz")),
 ];
+
+/// The site owner's Google client ID. It is public by design; there is no secret to keep.
+/// Sign-in happens between the visitor's browser and Google, and this server never learns who signed in.
+fn google_client() -> Option<String> {
+    std::env::var("HELPERBOT_GOOGLE_CLIENT_ID").ok().map(|s| s.trim().to_string()).filter(|s| s.ends_with(".apps.googleusercontent.com") && s.len() < 200)
+}
 
 /// AI models a visitor can choose to run in their own browser, best first. The address is pinned to
 /// one revision and the page checks the SHA-256 before using the file.
@@ -531,19 +542,8 @@ fn handle(req: tiny_http::Request, jobs: &Jobs, recent: &Recent, work: &Path, st
             let _ = req.respond(security_headers(r));
             return;
         }
-        if path == "/static/intro.js" {
-            let r = Response::from_string(INTRO_JS).with_header(Header::from_bytes(&b"Content-Type"[..], &b"application/javascript; charset=utf-8"[..]).unwrap());
-            let _ = req.respond(security_headers(r));
-            return;
-        }
-        if path == "/static/app.js" {
-            let r = Response::from_string(APP_JS).with_header(Header::from_bytes(&b"Content-Type"[..], &b"application/javascript; charset=utf-8"[..]).unwrap());
-            let _ = req.respond(security_headers(r));
-            return;
-        }
-        if path == "/static/device.js" || path == "/static/wllama.js" {
-            let body = if path == "/static/device.js" { DEVICE_JS } else { include_str!("../web/vendor/wllama.js") };
-            let r = Response::from_string(body).with_header(Header::from_bytes(&b"Content-Type"[..], &b"application/javascript; charset=utf-8"[..]).unwrap());
+        if let Some((_, body)) = SCRIPTS.iter().find(|x| x.0 == path) {
+            let r = Response::from_string(*body).with_header(Header::from_bytes(&b"Content-Type"[..], &b"application/javascript; charset=utf-8"[..]).unwrap());
             let _ = req.respond(security_headers(r));
             return;
         }
@@ -557,7 +557,7 @@ fn handle(req: tiny_http::Request, jobs: &Jobs, recent: &Recent, work: &Path, st
         }
         if path == "/api/config" {
             let ai = assistant::Model::from_env().map(|m| m.describe());
-            return respond(req, json_resp(200, json!({"ai": ai, "device": device_models(), "storage": if store.is_some() { "server" } else { "browser" }})));
+            return respond(req, json_resp(200, json!({"ai": ai, "device": device_models(), "storage": if store.is_some() { "server" } else { "browser" }, "google": google_client()})));
         }
         if path == "/healthz" {
             let _ = req.respond(Response::from_string("ok"));
@@ -582,6 +582,17 @@ fn handle(req: tiny_http::Request, jobs: &Jobs, recent: &Recent, work: &Path, st
         }
         if let Some(id) = path.strip_prefix("/api/jobs/").and_then(|s| s.strip_suffix("/ask")) {
             return ask(req, jobs, recent, id);
+        }
+    }
+    // Whoever holds the scan's unguessable address may have our copy deleted at once.
+    if method == Method::Delete {
+        if let Some(id) = path.strip_prefix("/api/jobs/") {
+            let gone = {
+                let mut all = jobs.lock().unwrap();
+                if all.get(id).is_some_and(|j| j.status != "running") { all.remove(id) } else { None }
+            };
+            if let Some(j) = &gone { let _ = std::fs::remove_dir_all(&j.dir); }
+            return respond(req, json_resp(if gone.is_some() { 200 } else { 404 }, json!({"deleted": gone.is_some()})));
         }
     }
     if path == "/api/records" {
