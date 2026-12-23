@@ -30,7 +30,7 @@
   const VERT = 'attribute vec2 a;void main(){gl_Position=vec4(a,0.,1.);}';
   const FRAG = `
 precision highp float;
-uniform vec2 res; uniform float R,time,circle,globe,outline,fill,glow,shine,zoom,burn,heat;
+uniform vec2 res; uniform float day,R,time,circle,globe,outline,fill,glow,shine,zoom,burn,heat;
 float hash(vec2 p){vec3 q=fract(vec3(p.xyx)*.1031);q+=dot(q,q.yzx+33.33);return fract((q.x+q.y)*q.z);}
 float noise(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);
   return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),f.x),f.y);}
@@ -46,14 +46,21 @@ float field(vec2 p){
   d=min(d,length(p-vec2(.07,.47))*1.3+.46);
   return d+(fbm(p*3.1+4.)-.47)*.62+(fbm(p*13.)-.47)*.13+(noise(p*46.)-.5)*.018;
 }
+// Light on black adds up. On white paper the same strokes are laid down as ink instead.
+void lay(inout vec3 c,vec3 l){
+  float m=max(l.r,max(l.g,l.b));
+  c=day>.5?mix(c,l/max(m,.0001)*vec3(.97,.90,.80),min(m,1.)):c+l;
+}
 void main(){
   vec2 q=(gl_FragCoord.xy-.5*res)/R, p=q/zoom;
   float px=1./R, ppx=px/zoom, r=length(p);
 
-  // the sheet: warm black with a faint grid
+  // the sheet: warm black, or white paper, with a faint grid
   vec3 col=vec3(.052,.036,.027)+vec3(.030,.014,.004)*exp(-r*r*.55);
   vec2 g=abs(fract(p*1.5+.5)-.5)/1.5;
-  col+=vec3(.075,.050,.034)*(1.-smoothstep(0.,ppx*1.3,min(g.x,g.y)))*exp(-r*.35);
+  float ruled=(1.-smoothstep(0.,ppx*1.3,min(g.x,g.y)))*exp(-r*.35);
+  if(day>.5)col=vec3(1.,.998,.995)-vec3(0.,.022,.050)*exp(-r*r*.55)-vec3(.055,.070,.085)*ruled;
+  else col+=vec3(.075,.050,.034)*ruled;
 
   // the sphere, turning
   if(r<1.&&globe>0.){
@@ -65,7 +72,7 @@ void main(){
     float w=ppx*1.1/max(z,.12);
     float ln=max(1.-smoothstep(0.,w*1.6,.2618*max(cos(lat),.06)-a),1.-smoothstep(0.,w*1.6,.2618-b));
     float dots=(1.-smoothstep(.018,.03,length(vec2(.2618*max(cos(lat),.06)-a,.2618-b))))*step(.45,hash(floor(vec2(lon*12./6.28318+.5,lat*12./6.28318+.5))));
-    col+=globe*(vec3(.93,.42,.12)*(ln*.24*smoothstep(0.,.5,z)+dots*.75*z)+vec3(.55,.20,.04)*pow(1.-z,3.)*.42);
+    lay(col,globe*(vec3(.93,.42,.12)*(ln*(day>.5?.42:.24)*smoothstep(0.,.5,z)+dots*.75*z)+vec3(.55,.20,.04)*pow(1.-z,3.)*.42));
   }
 
   // the circle, drawn clockwise from the top with a bright tip
@@ -73,18 +80,18 @@ void main(){
   float on=smoothstep(circle+.002,circle-.002,ang)*step(.0001,circle), ring=abs(r-1.);
   float ta=circle*6.28318,tip=length(p-vec2(sin(ta),cos(ta)));
   float near=mix(min(tip,length(p-vec2(0.,1.))),ring,step(ang,circle)); // distance to the part drawn so far
-  col+=vec3(1.,.47,.13)*step(.0001,circle)*(on*(1.-smoothstep(.009,.009+ppx*1.6,ring))+.30*exp(-near*22.));
-  col+=vec3(1.,.72,.38)*step(.001,circle)*step(circle,.999)*(exp(-tip*30.)*1.4+exp(-tip*8.)*.28);
+  lay(col,vec3(1.,.47,.13)*step(.0001,circle)*(on*(1.-smoothstep(.009,.009+ppx*1.6,ring))+.30*exp(-near*22.)));
+  lay(col,(day>.5?vec3(1.,.55,.14):vec3(1.,.72,.38))*step(.001,circle)*step(circle,.999)*(exp(-tip*30.)*1.4+exp(-tip*8.)*.28));
 
   // the plus: its outline is drawn, it fills from the middle, then it glows and a light runs across it
   float s=plus(p);
   float pa=smoothstep(outline*1.02+.01,outline*1.02-.01,ang)*step(.001,outline);
-  col+=vec3(1.,.50,.16)*pa*(1.-smoothstep(.008,.008+ppx*1.6,abs(s)));
+  lay(col,vec3(1.,.50,.16)*pa*(1.-smoothstep(.008,.008+ppx*1.6,abs(s))));
   float inside=(1.-smoothstep(-ppx,ppx,s))*smoothstep(fill*.95,fill*.95-.12,max(abs(p.x),abs(p.y)))*step(.001,fill);
   vec3 body=mix(vec3(.80,.29,.04),vec3(1.,.50,.14),smoothstep(-.6,.6,p.y+p.x*.35))+.05*(fbm(p*22.)-.5);
   col=mix(col,body,inside);
   float sd=max(s,0.);
-  col+=glow*vec3(1.,.43,.10)*(exp(-sd*9.)*.55+exp(-sd*2.6)*.26)*(1.-inside);
+  lay(col,glow*vec3(1.,.43,.10)*(exp(-sd*9.)*.55+exp(-sd*2.6)*.26)*(1.-inside));
   col+=glow*inside*vec3(1.,.62,.28)*.30*exp(-r*2.2);
   float sh=p.x*.8+p.y*.6-shine;
   col+=inside*vec3(1.,.92,.74)*(exp(-sh*sh*110.)*.85+exp(-sh*sh*14.)*.22);
@@ -107,7 +114,7 @@ void main(){
     col=mix(col,vec3(1.,.95,.72),smoothstep(.80,1.12,fl));
     float flick=.55+.45*noise(vec2(time*7.,p.x*8.+p.y*5.));
     col+=heat*vec3(1.,.36,.05)*exp(-m/(.011*w))*flick*.95;
-    col+=heat*vec3(1.,.35,.06)*exp(-m/(.34*w))*.20*(.6+.7*patchy);
+    lay(col,heat*vec3(1.,.35,.06)*exp(-m/(.34*w))*.20*(.6+.7*patchy));
     // a black crust right at the hole
     col=mix(col,vec3(.02,.012,.009),(1.-smoothstep(.004*w,.016*w,m))*(1.-.75*patchy*heat));
     alpha=smoothstep(-ppx*1.2,ppx*1.2,e);
@@ -123,10 +130,11 @@ void main(){
       vec2 c=fract(u)-.5-(vec2(hash(id+3.),hash(id+9.))-.5)*.6;
       float live=step(.80,h)*smoothstep(1.1,.05,abs(e)/w)*heat*(.5+.5*sin(time*13.*h+h*40.));
       float dt=exp(-dot(c,c)*(230.+120.*f))*live;
-      col+=vec3(1.,.58,.20)*dt*1.5; alpha=max(alpha,min(1.,dt*1.3));
+      if(day>.5)col=mix(col,vec3(.98,.40,.05),min(1.,dt*1.5));else col+=vec3(1.,.58,.20)*dt*1.5;
+      alpha=max(alpha,min(1.,dt*1.3));
     }
   }
-  col=col/(1.+.16*col)*1.10;
+  if(day<.5)col=col/(1.+.16*col)*1.10;
   gl_FragColor=vec4(min(col,vec3(alpha)),alpha);
 }`;
 
@@ -160,7 +168,8 @@ void main(){
     gl.enableVertexAttribArray(0);
     gl.bindAttribLocation(prog, 0, 'a');
     gl.vertexAttribPointer(gl.getAttribLocation(prog, 'a'), 2, gl.FLOAT, false, 0, 0);
-    for (const n of ['res', 'R', 'time', 'circle', 'globe', 'outline', 'fill', 'glow', 'shine', 'zoom', 'burn', 'heat']) U[n] = gl.getUniformLocation(prog, n);
+    for (const n of ['res', 'R', 'time', 'circle', 'globe', 'outline', 'fill', 'glow', 'shine', 'zoom', 'burn', 'heat', 'day']) U[n] = gl.getUniformLocation(prog, n);
+    gl.uniform1f(U.day, document.documentElement.dataset.theme === 'paper' ? 1 : 0);
     canvas.addEventListener('webglcontextlost', () => { if (!over) fadeOut(); });
     return true;
   }

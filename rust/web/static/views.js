@@ -263,6 +263,7 @@ async function settingsList() {
       ['Headings', '', pick('headings', [['serif', 'Classic'], ['sans', 'Plain']])],
       ['Movement', 'Less movement turns off the ticker, drifting light and other effects.', pick('motion', [['full', 'Full'], ['less', 'Less']])],
       ['Opening animation', '', pick('opening', [['always', 'Every visit'], ['daily', 'Once a day'], ['never', 'Never']]), button('Play it now', 'linkish', () => { sessionStorage.setItem('helperbot-replay', '1'); location.hash = '#scan'; location.reload(); })],
+      ['Background', '', pick('backdrop', [['rich', 'Gradient and grain'], ['simple', 'Simple']])],
       ['Background grid', '', flip('grid')],
     ]],
     ['Scanning', [

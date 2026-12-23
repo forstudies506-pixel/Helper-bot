@@ -64,6 +64,34 @@ code,.mono{font-family:var(--mono)}
 #vignette{position:fixed;inset:0;z-index:-1;pointer-events:none;
   background:radial-gradient(70% 60% at 82% -5%,rgba(255,122,34,.10),transparent 70%)}
 :root[data-theme=ember] #vignette{background:radial-gradient(70% 65% at 82% -5%,rgba(255,110,30,.20),transparent 70%)}
+/* The background: a slow warm gradient under film grain. Settings can switch it back to the simple one. */
+:root:not([data-backdrop=simple]){
+  --wash:
+    radial-gradient(46% 44% at 84% 6%,rgba(255,146,66,.34),transparent 100%),
+    radial-gradient(60% 62% at 100% 22%,rgba(255,112,40,.20),transparent 100%),
+    radial-gradient(54% 50% at 2% 96%,rgba(255,170,96,.30),transparent 100%),
+    radial-gradient(60% 40% at 58% 112%,rgba(255,120,60,.20),transparent 100%);
+  --speck:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='220' height='220'%3E%3Cfilter id='n' x='0' y='0' width='100%25' height='100%25'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.8' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0.42 0 0 0 0 0.18 0 0 0 0 0.05 2.6 0 0 0 -1.18'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  --speck-a:.34;
+}
+:root[data-theme=ember]:not([data-backdrop=simple]){
+  --wash:
+    radial-gradient(42% 42% at 90% 0%,rgba(255,116,30,.42),transparent 100%),
+    radial-gradient(62% 66% at 100% 20%,rgba(190,56,12,.44),transparent 100%),
+    radial-gradient(58% 54% at 0% 100%,rgba(150,40,14,.44),transparent 100%),
+    radial-gradient(66% 36% at 52% 114%,rgba(255,116,40,.30),transparent 100%);
+  --speck:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='220' height='220'%3E%3Cfilter id='n' x='0' y='0' width='100%25' height='100%25'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.8' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 1.0 0 0 0 0 0.82 0 0 0 0 0.65 2.6 0 0 0 -1.18'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  --speck-a:.26;
+}
+:root:not([data-backdrop=simple]) #vignette{background:none;overflow:hidden}
+:root:not([data-backdrop=simple]) #vignette::before{content:"";position:absolute;inset:-12%;background:var(--wash);animation:drift 26s ease-in-out infinite alternate}
+/* grain gathers where the light is, as it does on film */
+:root:not([data-backdrop=simple]) #vignette::after{content:"";position:absolute;inset:0;background:var(--speck);opacity:var(--speck-a);
+  -webkit-mask:radial-gradient(80% 80% at 92% 6%,#000,rgba(0,0,0,.42) 70%),radial-gradient(70% 70% at 4% 100%,#000,transparent);mask:radial-gradient(80% 80% at 92% 6%,#000,rgba(0,0,0,.42) 70%),radial-gradient(70% 70% at 4% 100%,#000,transparent)}
+:root:not([data-backdrop=simple]) #grain{background-image:var(--speck);opacity:.09}
+@keyframes drift{from{transform:translate3d(-3%,-2%,0) scale(1)}to{transform:translate3d(3%,3%,0) scale(1.1)}}
+:root[data-motion=less] #vignette::before{animation:none!important}
+@media (prefers-reduced-motion:reduce){#vignette::before{animation:none!important}}
 @keyframes grain{0%{transform:translate(0,0)}25%{transform:translate(-4%,3%)}50%{transform:translate(3%,-5%)}75%{transform:translate(-3%,-2%)}100%{transform:translate(0,0)}}
 @keyframes rise{from{opacity:0;transform:translateY(12px)}to{opacity:1;transform:none}}
 
@@ -79,7 +107,11 @@ code,.mono{font-family:var(--mono)}
 /* opening scene (intro.js) */
 .no-intro #intro{display:none}
 #intro{position:fixed;inset:0;z-index:50;background:#0e0a07;animation:intro-gone 0s linear 14s forwards}
-#intro.burning{background:none}
+:root[data-theme=paper] #intro{background:#fffefd}
+:root[data-theme=paper] #intro svg{stroke:#f0701a;filter:drop-shadow(0 0 14px rgba(255,122,34,.35))}
+:root[data-theme=paper] #intro button{border-color:rgba(28,18,10,.28);color:#4a382b}
+:root[data-theme=paper] #intro button:hover{border-color:#d2590f}
+#intro.burning,:root[data-theme=paper] #intro.burning{background:none}
 #intro.leaving{opacity:0;transition:opacity .36s ease}
 #intro canvas{position:absolute;inset:0;width:100%;height:100%}
 #intro svg{position:absolute;left:50%;top:50%;width:calc(var(--r,29vmin)*2);height:calc(var(--r,29vmin)*2);transform:translate(-50%,-50%);
@@ -111,7 +143,7 @@ html:has(#intro.playing:not(.burning)){overflow:hidden}
 .tabs{position:relative;display:flex;gap:4px;margin-left:auto}
 .pill{position:absolute;border-radius:999px;background:var(--accent)}
 .choice .pill{border-radius:10px}
-.tabs a{position:relative;transition:color .2s;padding:9px 14px;border-radius:999px;color:var(--ink-soft);text-decoration:none;font-size:15px;font-weight:500}
+.tabs a{position:relative;transition:color .2s;padding:9px 14px;border-radius:999px;color:var(--ink);text-decoration:none;font-size:15px;font-weight:500}
 .tabs a:hover{color:var(--ink);background:var(--glass)}
 .tabs a[aria-current]{color:var(--accent-ink);background:none}
 .who{height:40px;padding:0 16px;border-radius:999px;border:1px solid var(--glass-brd);background:none;color:var(--ink);font:inherit;font-size:14.5px;font-weight:600;cursor:pointer}
