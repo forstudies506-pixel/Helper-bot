@@ -58,6 +58,25 @@ code,.mono{font-family:var(--mono)}
 
 .wrap{max-width:1080px;margin:0 auto;padding:0 26px;position:relative}
 
+/* opening scene (intro.js) */
+#intro{position:fixed;inset:0;z-index:50;background:#0e0a07;animation:intro-gone 0s linear 14s forwards}
+#intro.burning{background:none}
+#intro.leaving{opacity:0;transition:opacity .36s ease}
+#intro canvas{position:absolute;inset:0;width:100%;height:100%}
+#intro svg{position:absolute;left:50%;top:50%;width:calc(var(--r,29vmin)*2);height:calc(var(--r,29vmin)*2);transform:translate(-50%,-50%);
+  pointer-events:none;overflow:visible;stroke:#ff8433;stroke-width:6.5;stroke-linecap:round;stroke-linejoin:round;filter:drop-shadow(0 0 14px rgba(255,120,40,.55))}
+#intro path{stroke-dasharray:1 2;stroke-dashoffset:1;opacity:0}
+#intro .flat-ring{display:none;stroke-width:2}
+#intro.flat .flat-ring{display:block}
+#intro.flat path{opacity:1;transition:stroke-dashoffset 1.2s ease;stroke-dashoffset:0}
+#intro button{position:absolute;right:22px;bottom:20px;padding:10px 16px;background:none;border:1px solid rgba(255,214,184,.3);border-radius:999px;
+  font:inherit;font-size:14px;color:#f3dccb;cursor:pointer}
+#intro button:hover{border-color:#ff8433}
+#intro.burning button{display:none}
+html:has(#intro.playing:not(.burning)){overflow:hidden}
+@keyframes intro-gone{to{visibility:hidden}}
+@media (prefers-reduced-motion:reduce),(scripting:none),print{#intro{display:none}}
+
 /* top bar */
 .top{position:relative}
 .top-row{display:flex;align-items:center;gap:14px;padding:22px 26px}
@@ -303,4 +322,4 @@ section.how{padding:60px 0 20px;max-width:1080px}
 @keyframes ticker{from{transform:translateX(0)}to{transform:translateX(-50%)}}
 
 @media (prefers-reduced-motion:reduce){.lfill,.download,#go{transition:none}#grain{animation:none}.run,.proof{animation:none}.stage.active .spin{animation:none}.stage.done .disc,.stage.done .tick{animation:none;stroke-dashoffset:0}.ticker-track{animation:none}.sparkle{animation:none}}
-@media (max-width:760px){.cols,.how-grid{grid-template-columns:1fr}.launch{flex-direction:column}.scorepanel{gap:22px}.proof{flex-wrap:wrap}.download{margin-left:0;width:100%;text-align:center}.lstep{grid-template-columns:120px 1fr 38px}}
+@media (max-width:760px){#go{min-height:50px}.cols,.how-grid{grid-template-columns:1fr}.launch{flex-direction:column}.scorepanel{gap:22px}.proof{flex-wrap:wrap}.download{margin-left:0;width:100%;text-align:center}.lstep{grid-template-columns:120px 1fr 38px}}

@@ -10,6 +10,18 @@
 <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
+<div id="intro">
+  <canvas aria-hidden="true"></canvas>
+  <svg viewBox="-100 -100 200 200" fill="none" aria-hidden="true">
+    <circle class="flat-ring" r="99"/>
+    <path pathLength="1" d="M-39 -27C-34 -30 -29 -39 -27 -47C-26 -54 -19 -56 -18 -48C-17 -30 -19 -8 -19 12C-19 30 -27 39 -36 38C-43 37 -45 30 -44 24"/>
+    <path pathLength="1" d="M-20 -4L17 -6"/>
+    <path pathLength="1" d="M17 -50L17 55"/>
+    <path pathLength="1" d="M17 -6C33 -8 41 2 36 9C32 15 25 17 17 17C31 14 39 24 35 32C31 41 24 45 17 46"/>
+  </svg>
+  <button type="button">Skip</button>
+</div>
+<script src="/static/intro.js" async></script>
 <div id="grid" aria-hidden="true"></div>
 <div id="glow" aria-hidden="true"></div>
 <div id="grain"></div>

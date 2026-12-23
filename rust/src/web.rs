@@ -19,6 +19,7 @@ use tiny_http::{Header, Method, Response, Server};
 
 const INDEX_HTML: &str = include_str!("../web/static/index.html");
 const STYLE_CSS: &str = include_str!("../web/static/style.css");
+const INTRO_JS: &str = include_str!("../web/static/intro.js");
 const APP_JS: &str = include_str!("../web/static/app.js");
 const DEVICE_JS: &str = include_str!("../web/static/device.js");
 /// Already gzipped, so they cost the server no work and no memory of its own.
@@ -521,6 +522,11 @@ fn handle(req: tiny_http::Request, jobs: &Jobs, recent: &Recent, work: &Path, st
         }
         if path == "/static/style.css" {
             let r = Response::from_string(STYLE_CSS).with_header(Header::from_bytes(&b"Content-Type"[..], &b"text/css; charset=utf-8"[..]).unwrap());
+            let _ = req.respond(security_headers(r));
+            return;
+        }
+        if path == "/static/intro.js" {
+            let r = Response::from_string(INTRO_JS).with_header(Header::from_bytes(&b"Content-Type"[..], &b"application/javascript; charset=utf-8"[..]).unwrap());
             let _ = req.respond(security_headers(r));
             return;
         }

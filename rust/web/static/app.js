@@ -609,4 +609,6 @@ async function askDesk(q) {
   else saveDesk();
 }
 $('chat-form').addEventListener('submit', (e) => { e.preventDefault(); askDesk($('chat-q').value); });
-renderSaved();
+window.helperbotReady = renderSaved(); // the opening scene waits for this
+// If the opening scene never started, don't keep anyone waiting for it.
+addEventListener('load', () => { const i = document.getElementById('intro'); if (i && !i.classList.contains('playing')) i.remove(); });
