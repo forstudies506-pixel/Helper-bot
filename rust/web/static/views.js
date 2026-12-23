@@ -263,6 +263,7 @@ async function settingsList() {
       ['Headings', '', pick('headings', [['serif', 'Classic'], ['sans', 'Plain']])],
       ['Movement', 'Less movement turns off the ticker, drifting light and other effects.', pick('motion', [['full', 'Full'], ['less', 'Less']])],
       ['Opening animation', '', pick('opening', [['always', 'Every visit'], ['daily', 'Once a day'], ['never', 'Never']]), button('Play it now', 'linkish', () => { sessionStorage.setItem('helperbot-replay', '1'); location.hash = '#scan'; location.reload(); })],
+      ['Tabs and switches', '', pick('glass', [['liquid', 'Liquid glass'], ['solid', 'Solid']])],
       ['Background', '', pick('backdrop', [['rich', 'Gradient and grain'], ['simple', 'Simple']])],
       ['Background grid', '', flip('grid')],
     ]],
@@ -310,6 +311,20 @@ async function settingsList() {
   ];
 }
 
+// Any change to the look can be taken back in one click.
+let undoTimer = 0;
+function undoable(name, key, was, id) {
+  const bar = $('undo'), b = bar.querySelector('button');
+  bar.querySelector('span').textContent = `${name} changed.`;
+  bar.classList.remove('hidden');
+  b.onclick = (e) => {
+    bar.classList.add('hidden');
+    if (key === 'theme') changeColours(was, e); else { Prefs.set(key, was); renderSettings(); }
+  };
+  clearTimeout(undoTimer);
+  undoTimer = setTimeout(() => bar.classList.add('hidden'), 9000);
+}
+
 let settingsTurn = 0;
 async function renderSettings() {
   const turn = ++settingsTurn, groups = await settingsList();
@@ -337,6 +352,7 @@ async function renderSettings() {
             let from = null;
             l.addEventListener('click', (e) => { if (e.clientX) from = { clientX: e.clientX, clientY: e.clientY }; });
             r.addEventListener('change', () => {
+              if (title === 'Look') undoable(name, c.key, Prefs.get(c.key), id);
               slide(box, l);
               if (c.then === 'colours') return changeColours(value, { ...from, currentTarget: l });
               Prefs.set(c.key, value);
@@ -351,8 +367,9 @@ async function renderSettings() {
         const s = el('input', 'switch-in');
         s.type = 'checkbox'; s.id = id; s.setAttribute('role', 'switch'); s.setAttribute('aria-labelledby', label.id);
         s.checked = c.on ? Prefs.get(c.key) === c.on : Prefs.get(c.key);
-        s.addEventListener('change', () => { Prefs.set(c.key, c.on ? (s.checked ? c.on : c.off) : s.checked); if (c.then) c.then(s.checked); });
+        s.addEventListener('change', () => { if (title === 'Look') undoable(name, c.key, Prefs.get(c.key), id); Prefs.set(c.key, c.on ? (s.checked ? c.on : c.off) : s.checked); if (c.then) c.then(s.checked); });
         side.append(s);
+        knob(s);
       });
       row.append(text, side);
       g.append(row);
@@ -393,3 +410,16 @@ document.addEventListener('visibilitychange', async () => {
   if (v && v !== document.documentElement.dataset.version) $('update').classList.remove('hidden');
 });
 $('update').querySelector('button').addEventListener('click', () => location.reload());
+
+// Check the frame rate once the opening is over and the page is quiet.
+(async () => {
+  await window.helperbotReady.catch(() => {});
+  while (document.getElementById('intro')) await new Promise((r) => setTimeout(r, 500));
+  setTimeout(() => Pace.tune(), 1500);
+})();
+
+// A soft edge appears under the bar only while something is passing beneath it.
+const bar = document.querySelector('.top'), mark = el('i');
+mark.className = 'unseen';
+document.body.prepend(mark);
+new IntersectionObserver(([e]) => bar.classList.toggle('over', !e.isIntersecting), { rootMargin: '-0px' }).observe(mark);

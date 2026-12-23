@@ -45,13 +45,13 @@
       </svg>
       <span class="wm">Helpe<span class="wm-r">r<span class="wm-plus">+</span></span>&nbsp;<span class="wm-bot">Bot</span></span>
     </span>
-    <nav class="tabs" aria-label="Main">
+    <nav class="tabs" aria-label="Main" data-lens="1">
       <a href="#scan" data-view="scan">Scan</a>
       <a href="#projects" data-view="projects">Projects</a>
       <a href="#settings" data-view="settings">Settings</a>
     </nav>
     <button id="account" type="button" class="who hidden"></button>
-    <button id="theme" type="button" class="swap" aria-label="Change colours" title="Change colours">
+    <button id="theme" type="button" class="swap" data-lens="1" aria-label="Change colours" title="Change colours">
       <svg viewBox="0 0 24 24" width="22" height="22" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="2"/><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor"/></svg>
     </button>
   </div>
@@ -74,11 +74,14 @@
     </form>
     <p id="hint" class="hint">Public repositories only. The copy on our server is deleted after about an hour.</p>
    </div>
-   <svg class="orb" viewBox="-110 -110 220 220" fill="none" aria-hidden="true">
-     <g class="orb-lines" transform="rotate(-18)"><ellipse rx="98" ry="22"/><ellipse rx="85" ry="19" cy="-48"/><ellipse rx="85" ry="19" cy="48"/><ellipse class="turn" rx="98" ry="98"/><ellipse class="turn t2" rx="98" ry="98"/><ellipse class="turn t3" rx="98" ry="98"/></g>
+   <div class="orb" aria-hidden="true">
+   <div class="orb-spin"><i class="turn"></i><i class="turn t2"></i><i class="turn t3"></i></div>
+   <svg viewBox="-110 -110 220 220" fill="none" aria-hidden="true">
+     <g class="orb-lines" transform="rotate(-18)"><ellipse rx="98" ry="22"/><ellipse rx="85" ry="19" cy="-48"/><ellipse rx="85" ry="19" cy="48"/></g>
      <circle class="orb-ring" r="100"/>
      <path class="orb-plus" d="M-17 -54H17V-17H54V17H17V54H-17V17H-54V-17H-17Z"/>
    </svg>
+   </div>
   </section>
 
   <div id="saved" class="saved hidden">
@@ -94,7 +97,7 @@
     </div>
     <div id="show" class="show">
       <div class="wheel" aria-hidden="true">
-        <svg viewBox="-240 -240 480 480" fill="none"><g id="wheel-turn"><path id="wheel-line"/><path id="wheel-done" pathLength="1"/></g></svg>
+        <svg id="wheel-turn" viewBox="-240 -240 480 480" fill="none"><path id="wheel-line"/><path id="wheel-done" pathLength="1"/></svg>
         <div id="wheel-nodes"></div>
       </div>
       <div id="win" class="win" aria-hidden="true">
@@ -238,8 +241,10 @@
   </div>
 </footer>
 
+<div id="undo" class="update hidden" role="status"><span></span> <button type="button" class="linkish">Undo</button></div>
 <div id="update" class="update hidden" role="status"><span>Helper Bot has been updated.</span> <button type="button" class="linkish">Reload</button></div>
 <script src="/static/app.js"></script>
+<script src="/static/glass.js"></script>
 <script src="/static/live.js"></script>
 <script src="/static/views.js"></script>
 </body>

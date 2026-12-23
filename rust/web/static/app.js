@@ -346,8 +346,7 @@ document.addEventListener('click', (e) => {
   let tx = innerWidth / 2, ty = innerHeight * 0.38, cx = tx, cy = ty, raf = 0, shown = false;
   function loop() {
     cx += (tx - cx) * 0.12; cy += (ty - cy) * 0.12;
-    glow.style.setProperty('--mx', cx.toFixed(1) + 'px');
-    glow.style.setProperty('--my', cy.toFixed(1) + 'px');
+    glow.style.transform = `translate3d(${cx.toFixed(1)}px,${cy.toFixed(1)}px,0)`;
     if (Math.abs(tx - cx) > 0.4 || Math.abs(ty - cy) > 0.4) raf = requestAnimationFrame(loop);
     else raf = 0;
   }

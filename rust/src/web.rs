@@ -23,6 +23,7 @@ const SCRIPTS: &[(&str, &str)] = &[
     ("/static/prefs.js", include_str!("../web/static/prefs.js")),
     ("/static/intro.js", include_str!("../web/static/intro.js")),
     ("/static/app.js", include_str!("../web/static/app.js")),
+    ("/static/glass.js", include_str!("../web/static/glass.js")),
     ("/static/live.js", include_str!("../web/static/live.js")),
     ("/static/views.js", include_str!("../web/static/views.js")),
     ("/static/device.js", include_str!("../web/static/device.js")),

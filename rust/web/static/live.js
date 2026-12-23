@@ -233,22 +233,3 @@ const Show = (() => {
     stop() { if (run) { run.dead = true; hurry(run); if (run.check) run.check(); } run = null; $('skip').classList.add('hidden'); },
   };
 })();
-
-/* ---- the sliding highlight behind tabs and choices ----
-   Its front edge sets off first and the back edge catches up, so it stretches towards where it is going. */
-function slide(box, target, still) {
-  let p = box.querySelector(':scope > .pill');
-  if (!p) { p = el('i', 'pill'); p.setAttribute('aria-hidden', 'true'); box.prepend(p); still = true; }
-  if (!target || !target.offsetWidth) return;
-  const to = { left: target.offsetLeft, top: target.offsetTop };
-  to.right = box.clientWidth - to.left - target.offsetWidth;
-  to.bottom = box.clientHeight - to.top - target.offsetHeight;
-  const was = p.at || to, lead = '.2s cubic-bezier(.3,.7,.2,1)', trail = '.42s cubic-bezier(.3,1.35,.5,1) .07s';
-  const x = to.left >= was.left, y = to.top >= was.top;
-  p.style.transition = still || Prefs.calm() ? 'none' : `right ${x ? lead : trail}, left ${x ? trail : lead}, bottom ${y ? lead : trail}, top ${y ? trail : lead}`;
-  for (const k in to) p.style[k] = to[k] + 'px';
-  p.at = to;
-}
-const resized = new ResizeObserver((es) => es.forEach((e) => slide(e.target, e.target.pillTarget && e.target.pillTarget(), true)));
-// find() returns the item the highlight belongs behind.
-function pill(box, find) { box.pillTarget = find; slide(box, find(), true); resized.observe(box); }

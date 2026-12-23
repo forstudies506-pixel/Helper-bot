@@ -4,7 +4,7 @@
 const Prefs = (() => {
   const KEY = 'helperbot-prefs';
   const DEFAULTS = {
-    theme: 'ember', textSize: 'normal', headings: 'serif', motion: 'full', opening: 'always', backdrop: 'rich', grid: true,
+    theme: 'ember', textSize: 'normal', headings: 'serif', motion: 'full', opening: 'always', backdrop: 'rich', glass: 'liquid', grid: true,
     host: 'detect', confirm: 'ask', hideLow: false, notify: false,
     chat: true, model: 'auto', autoAI: false,
     keep: true, keepChats: true, zips: true, dropCopy: true,
@@ -23,6 +23,7 @@ const Prefs = (() => {
     r.dataset.motion = v.motion;
     r.dataset.grid = v.grid ? 'on' : 'off';
     r.dataset.backdrop = v.backdrop;
+    r.dataset.glass = v.glass;
     const m = document.querySelector('meta[name=theme-color]');
     if (m) m.content = r.dataset.theme === 'ember' ? '#0e0a07' : '#ffffff';
   };
