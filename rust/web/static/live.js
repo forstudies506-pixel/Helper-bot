@@ -8,6 +8,11 @@ const Show = (() => {
     clone: 'Opening your project', leaks: 'Working on your keys', profile: 'Working out what it is', map: 'Working on the ways in',
     harden: 'Working on protection', verify: 'Checking your files are untouched', package: 'Packing it up',
   };
+  // Said while the server is still busy with a step.
+  const BUSY = {
+    clone: 'Fetching a copy from GitHub.', leaks: 'Reading every file and the git history. This is the longest step.', profile: 'Looking at how it is built.',
+    map: 'Following every route into your code.', harden: 'Writing the files that fit your project.', verify: 'Comparing every file with the original.', package: 'Building your download.',
+  };
   const STEP = 21; // degrees between two steps on the track
   let run = null;
 
@@ -182,8 +187,9 @@ const Show = (() => {
     for (let i = 0; i < n && !me.dead; i++) {
       const id = me.stages[i].id;
       turn(i, n);
-      now(TITLES[id] || me.stages[i].label, id === 'clone' ? 'Fetching a copy from GitHub.' : '');
-      if (id === 'clone') { name('github.com/' + me.repo); $('win').classList.add('idle'); }
+      now(TITLES[id] || me.stages[i].label, BUSY[id]);
+      if (id === 'clone') name('github.com/' + me.repo);
+      $('win').classList.add('idle');
       // Wait for the server to finish this step.
       await until(me, () => (id === 'profile' ? me.job.status !== 'running' || me.at() > i : id === 'package' ? me.job.status === 'done' : me.live[id]));
       $('win').classList.remove('idle');

@@ -192,7 +192,7 @@ h1 em{font-style:italic;color:inherit;font-weight:600;font-variation-settings:"S
 .win.safe{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent),0 0 50px -10px var(--halo)}
 .win-bar{flex:none;padding:11px 18px;border-bottom:1px solid var(--line);font-family:var(--mono);font-size:12.5px;color:var(--ink-soft);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-height:41px}
 .win-body{position:relative;flex:1;overflow:hidden}
-.win.idle .win-body::after{content:"";position:absolute;inset:0;background:linear-gradient(100deg,transparent 30%,rgba(255,132,51,.13) 50%,transparent 70%);animation:idle 1.5s ease-in-out infinite}
+.win.idle .win-body::after{content:"";position:absolute;inset:0;z-index:2;background:linear-gradient(100deg,transparent 30%,rgba(255,132,51,.13) 50%,transparent 70%);animation:idle 1.5s ease-in-out infinite}
 @keyframes idle{0%{transform:translateX(-100%)}100%{transform:translateX(100%)}}
 .own-page{position:absolute;left:0;top:0;width:1200px;border:0;background:#fff;transform-origin:0 0;pointer-events:none;opacity:0;transition:opacity .5s,filter .5s;filter:brightness(.5) saturate(.6)}
 .own-page.in{opacity:1}
