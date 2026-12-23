@@ -90,14 +90,29 @@
     <a href="#projects">All projects</a>
   </div>
 
-  <section id="run" class="run hidden" aria-live="polite">
+  <section id="run" class="run hidden" aria-label="Progress">
     <div class="run-head">
       <h2 id="run-repo">—</h2>
       <span id="run-meta" class="meta"></span>
     </div>
-    <ol id="stages" class="stages"></ol>
-    <div id="profile-confirm" class="profile-confirm hidden"></div>
-    <p id="run-error" class="error hidden"></p>
+    <div id="show" class="show">
+      <div class="wheel" aria-hidden="true">
+        <svg viewBox="-240 -240 480 480" fill="none"><g id="wheel-turn"><path id="wheel-line"/><path id="wheel-done" pathLength="1"/></g></svg>
+        <div id="wheel-nodes"></div>
+      </div>
+      <div id="win" class="win" aria-hidden="true">
+        <div class="win-bar"><span id="win-name"></span></div>
+        <div id="win-body" class="win-body"></div>
+      </div>
+      <div class="now">
+        <h3 id="now-title" aria-live="polite"></h3>
+        <p id="now-sub"></p>
+        <button id="skip" type="button" class="linkish hidden">Skip to results</button>
+      </div>
+      <div id="profile-confirm" class="profile-confirm hidden"></div>
+    </div>
+    <ol id="stages" class="unseen"></ol>
+    <p id="run-error" class="error hidden" role="alert"></p>
   </section>
 
   <section id="result" class="result hidden">
@@ -226,7 +241,9 @@
   </div>
 </footer>
 
+<div id="update" class="update hidden" role="status"><span>Helper Bot has been updated.</span> <button type="button" class="linkish">Reload</button></div>
 <script src="/static/app.js"></script>
+<script src="/static/live.js"></script>
 <script src="/static/views.js"></script>
 </body>
 </html>

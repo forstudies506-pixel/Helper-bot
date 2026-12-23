@@ -17,15 +17,18 @@ form.addEventListener('submit', async (e) => {
   $('run-error').classList.add('hidden');
   $('run-repo').textContent = 'Starting…';
   $('run-meta').textContent = '';
-  $('stages').innerHTML = '';
+  Show.stop();
+  hideProfileConfirm();
+  $('show').classList.add('hidden');
+  runSec.scrollIntoView({ behavior: Prefs.calm() ? 'auto' : 'smooth', block: 'center' });
   try {
     const r = await fetch('/api/jobs', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url }),
     });
     const data = await r.json();
     if (!r.ok) throw new Error(data.error || 'Could not start.');
-    $('run-repo').textContent = data.repo;
-    poll(data.id);
+    watch(data.id, data.repo);
+    runSec.scrollIntoView({ behavior: Prefs.calm() ? 'auto' : 'smooth', block: 'center' });
   } catch (err) {
     showError(err.message);
     go.disabled = false;
@@ -38,58 +41,56 @@ function showError(msg) {
   e.classList.remove('hidden');
 }
 
-const STAGE_SVG = {
-  pending: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle class="ring-track" cx="12" cy="12" r="10"/></svg>',
-  active: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle class="ring-track" cx="12" cy="12" r="10"/><path class="spin arc" d="M12 2a10 10 0 0 1 7.07 2.93"/></svg>',
-  done: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle class="disc" cx="12" cy="12" r="11" fill="var(--accent)"/><path class="tick" d="M7 12.4l3.3 3.3L17 8.6"/></svg>',
-};
-let _stageSig = '';
-function renderStages(stages, current, status) {
-  const ol = $('stages');
-  const names = stages.map((s) => s.id);
-  const idx = names.indexOf(current);
-  // Memo: only rebuild (and re-fire the done/check animations) when state actually changes.
-  const sig = idx + '|' + status + '|' + names.join(',');
-  if (sig === _stageSig && ol.childElementCount === stages.length) return;
-  _stageSig = sig;
-  ol.innerHTML = '';
-  stages.forEach((s, i) => {
-    const li = document.createElement('li');
-    li.className = 'stage';
-    let state = 'pending';
-    if (status === 'done' || i < idx) { li.classList.add('done'); state = 'done'; }
-    else if (i === idx && status !== 'error') { li.classList.add('active'); state = 'active'; }
-    const dot = document.createElement('span');
-    dot.className = 'dot';
-    dot.innerHTML = STAGE_SVG[state];
-    const label = document.createElement('span');
-    label.textContent = s.label;
-    li.append(dot, label);
-    ol.appendChild(li);
-  });
-}
-
-async function poll(id) {
-  try {
-    const r = await fetch('/api/jobs/' + id);
-    const j = await r.json();
-    renderStages(j.stages || [], j.stage, j.status);
-    if (j.status === 'error') { showError(j.error || 'Something went wrong.'); go.disabled = false; return; }
-    if (j.status === 'awaiting_profile') {
-      const det = j.detection || {};
-      const host = Prefs.get('host') === 'detect' ? det.host : Prefs.get('host');
-      if (Prefs.get('confirm') === 'auto' && det.confident) { await chooseProfile(id, det.detected, host); setTimeout(() => poll(id), 400); return; }
+// Start watching a scan, new or picked up again after a reload.
+function watch(id, repo, saved) {
+  $('run-repo').textContent = repo;
+  Screen.set({ job: id, repo });
+  Show.start(id, repo, {
+    async onAsk() {
+      const det = this.detection || {}, host = Prefs.get('host') === 'detect' ? det.host : Prefs.get('host');
+      if (Prefs.get('confirm') === 'auto' && det.confident) { try { await chooseProfile(id, det.detected, host); poll(id); } catch (e) { showError(e.message); } return; }
       renderProfileConfirm(id, { ...det, host });
       notifyDone('One question before hardening', 'What kind of project is this?');
-      return;
-    }
-    if (j.status === 'done') { hideProfileConfirm(); renderResult(j); go.disabled = false; return; }
-    setTimeout(() => poll(id), 900);
+    },
+    onDone(j) { hideProfileConfirm(); renderResult(j, saved); go.disabled = false; if (!saved) resultSec.scrollIntoView({ behavior: Prefs.calm() ? 'auto' : 'smooth', block: 'start' }); },
+  });
+  poll(id);
+}
+
+let polling = '';
+async function poll(id) {
+  polling = id;
+  try {
+    const r = await fetch(`/api/jobs/${id}?have=${Show.have()}`);
+    if (polling !== id) return;
+    if (r.status === 404) throw new Error('The scan is no longer on the server. Start it again.');
+    const j = await r.json();
+    if (j.status === 'error') { Show.stop(); $('show').classList.add('hidden'); Screen.set(null); showError(j.error || 'Something went wrong.'); go.disabled = false; return; }
+    Show.feed(j);
+    // When the project type needs confirming, the answer starts this again.
+    if (j.status === 'running') setTimeout(() => polling === id && poll(id), 500);
   } catch (err) {
+    Show.stop();
     showError('Lost contact with the server. ' + err.message);
     go.disabled = false;
   }
 }
+
+// What is on screen, so a reload brings it straight back. Forgotten when the tab closes.
+const Screen = {
+  set(v) { try { if (v) sessionStorage.setItem('helperbot-screen', JSON.stringify(v)); else sessionStorage.removeItem('helperbot-screen'); } catch { /* not remembered */ } },
+  async restore() {
+    let v = null;
+    try { v = JSON.parse(sessionStorage.getItem('helperbot-screen')); } catch { /* nothing to bring back */ }
+    if (!v || typeof v.repo !== 'string') return;
+    const j = v.job ? await fetch(`/api/jobs/${encodeURIComponent(v.job)}?have=clone,leaks,map,harden,verify`).then((r) => (r.ok ? r.json() : null)).catch(() => null) : null;
+    const rec = (await Saved.all().catch(() => [])).find((r) => r.repo === v.repo);
+    if (j && (j.status === 'running' || j.status === 'awaiting_profile')) { urlInput.value = 'https://github.com/' + v.repo; go.disabled = true; runSec.classList.remove('hidden'); return watch(v.job, v.repo); }
+    if (j && j.status === 'done') return renderResult(j, (rec && (await Saved.full(rec))) || undefined);
+    if (rec && rec.full) return openSaved(rec, true);
+    Screen.set(null);
+  },
+};
 
 async function chooseProfile(id, profile, host) {
   const r = await fetch('/api/jobs/' + id + '/profile', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ profile, host }) });
@@ -100,6 +101,7 @@ let _profileShownFor = null;
 function hideProfileConfirm() {
   const box = $('profile-confirm');
   box.classList.add('hidden');
+  $('show').classList.remove('asking');
   box.innerHTML = '';
   _profileShownFor = null;
 }
@@ -175,6 +177,8 @@ function renderProfileConfirm(id, det) {
   });
   box.append(btn);
   box.classList.remove('hidden');
+  $('show').classList.add('asking');
+  runSec.scrollIntoView({ behavior: Prefs.calm() ? 'auto' : 'smooth', block: 'nearest' });
 }
 
 function el(tag, cls, text) {
@@ -431,8 +435,16 @@ const Saved = (() => {
     return v;
   };
   const open = (space = Account.space()) => new Promise((ok, no) => {
-    const q = indexedDB.open('helperbot' + space, 2);
-    q.onupgradeneeded = () => { for (const [n, k] of [['records', 'repo'], ['meta', 'key']]) if (!q.result.objectStoreNames.contains(n)) q.result.createObjectStore(n, { keyPath: k }); };
+    const q = indexedDB.open('helperbot' + space, 3);
+    // Lists read "records", which stay small. The full results of a scan are ten times the size and
+    // rarely needed, so they sit in "results" until someone opens them.
+    q.onupgradeneeded = (e) => {
+      for (const [n, k] of [['records', 'repo'], ['meta', 'key'], ['results', 'repo']]) if (!q.result.objectStoreNames.contains(n)) q.result.createObjectStore(n, { keyPath: k });
+      if (e.oldVersion && e.oldVersion < 3) {
+        const recs = q.transaction.objectStore('records'), res = q.transaction.objectStore('results');
+        recs.openCursor().onsuccess = (x) => { const c = x.target.result; if (!c) return; if (c.value.result) { res.put({ repo: c.value.repo, result: c.value.result }); c.update(small(c.value)); } c.continue(); };
+      }
+    };
     q.onsuccess = () => { q.result.onversionchange = () => { q.result.close(); db = null; }; ok(q.result); };
     q.onerror = () => no(q.error);
   });
@@ -444,6 +456,8 @@ const Saved = (() => {
       q.onerror = () => no(q.error);
     });
   };
+  const small = ({ result, ...r }) => (result ? { ...r, full: true, kind: result.profile ? { label: result.profile.label, stack: result.profile.stack } : null } : r);
+  const written = new WeakSet();
   const local = (mode, run) => tx('records', mode, run);
   const onServer = () => config.storage === 'server';
   return {
@@ -453,13 +467,19 @@ const Saved = (() => {
       await ready;
       if (!Prefs.get('keep')) return;
       const r = Prefs.get('keepChats') ? rec : { ...rec, chat: [] };
-      if (onServer()) { const { result, ...small } = r; await server('PUT', small); } else await local('readwrite', (s) => s.put(r));
+      if (onServer()) { const { result, ...rest } = r; await server('PUT', rest); } else {
+        // A tick changes a few bytes; only write the results again when there is a new scan.
+        if (r.result && !written.has(r.result)) { await tx('results', 'readwrite', (s) => s.put({ repo: r.repo, result: r.result })); written.add(r.result); }
+        await local('readwrite', (s) => s.put(small(r)));
+      }
       Folder.write(r);
     },
-    async remove(repo) { await ready; return onServer() ? server('DELETE', { repo }) : local('readwrite', (s) => s.delete(repo)); },
+    async remove(repo) { await ready; return onServer() ? server('DELETE', { repo }) : local('readwrite', (s) => s.delete(repo)).then(() => tx('results', 'readwrite', (s) => s.delete(repo))); },
+    async full(r) { if (r.result || !r.full) return r; const x = await tx('results', 'readonly', (s) => s.get(r.repo)); if (!x) return { ...r, full: false }; written.add(x.result); return { ...r, result: x.result }; },
     meta: { get: (key) => tx('meta', 'readonly', (s) => s.get(key)).then((x) => x && x.value), set: (key, value) => tx('meta', 'readwrite', (s) => s.put({ key, value })) },
     // Projects saved before signing in, so they can be brought along.
     signedOut: () => tx('records', 'readonly', (s) => s.getAll(), '').then((all) => all.filter(goodRecord)),
+    signedOutFull: (r) => tx('results', 'readonly', (s) => s.get(r.repo), '').then((x) => (x ? { ...r, result: x.result } : r)),
     async wipe() {
       if (onServer()) for (const r of await this.all()) await server('DELETE', { repo: r.repo });
       if (db) (await db).close();
@@ -490,9 +510,15 @@ function startScan(url) {
   urlInput.value = url;
   form.requestSubmit();
 }
-function openSaved(r) {
-  if (!r.result) return startScan(r.url);
-  location.hash = '#scan';
+async function openSaved(r, stay) {
+  try { r = await Saved.full(r); } catch (e) { /* scan it again instead */ }
+  if (!r.result) return stay ? undefined : startScan(r.url);
+  if (!stay) location.hash = '#scan';
+  Show.stop();
+  polling = '';
+  go.disabled = false;
+  hideProfileConfirm();
+  Screen.set({ repo: r.repo });
   runSec.classList.add('hidden');
   try { renderResult({ result: r.result }, r); } catch (e) { resultSec.classList.add('hidden'); startScan(r.url); }
 }

@@ -8,6 +8,7 @@ function showView(first) {
     const a = document.querySelector(`.tabs [data-view=${v}]`);
     if (v === name) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
   }
+  slide(document.querySelector('.tabs'), document.querySelector('.tabs [aria-current]'));
   document.title = VIEWS[name];
   if (first === true) return;
   if (!(name === 'scan' && !resultSec.classList.contains('hidden'))) scrollTo(0, 0);
@@ -76,7 +77,7 @@ const Folder = {
         if (!mine.has(r.repo) || last(r) > last(mine.get(r.repo))) { mine.set(r.repo, r); await Saved.put(r); }
       } catch (e) { /* not one of ours */ }
     }
-    for (const r of mine.values()) this.write(r);
+    for (const r of mine.values()) this.write(await Saved.full(r));
     await this.queue;
   },
   async file(repo, name, data) {
@@ -180,14 +181,14 @@ function renderProjects(recs) {
     const li = el('li'), done = r.issues.filter((i) => i.done).length, left = r.issues.length - done;
     const main = el('div', 'pj-main'), facts = el('p', 'pj-facts');
     facts.append(`Scanned ${ago(r.at)}. `, left ? `${plural(left, 'thing')} to do` : 'Nothing left to do', done ? `, ${done} ticked off.` : '.');
-    const kind = r.result && r.result.profile;
+    const kind = r.kind || (r.result && r.result.profile);
     main.append(el('h2', null, r.repo));
     if (kind && kind.label) main.append(el('p', 'pj-kind', kind.label + (kind.stack ? `, built with ${kind.stack}` : '')));
     main.append(facts);
     const scores = (r.scores || []).map((s) => s.score).filter(Number.isFinite);
     if (scores.length > 1 && scores.some((s) => s !== scores[0])) main.append(el('p', 'pj-kind', `Score so far: ${scores.slice(-6).join(' → ')}`));
     const go = el('div', 'pj-go');
-    if (r.result) go.append(button('Open results', 'primary', () => openSaved(r)));
+    if (r.full || r.result) go.append(button('Open results', 'primary', () => openSaved(r)));
     go.append(button('Scan again', 'linkish', () => startScan(r.url)));
     const rm = button('Remove', 'linkish quiet', async () => {
       if (rm.dataset.sure !== '1') { rm.dataset.sure = '1'; rm.textContent = 'Really remove?'; setTimeout(() => { rm.dataset.sure = ''; rm.textContent = 'Remove'; }, 4000); return; }
@@ -195,7 +196,7 @@ function renderProjects(recs) {
       removed[r.repo] = Date.now();
       await Saved.meta.set('removed', removed).catch(() => {});
       await Saved.remove(r.repo);
-      if (desk && desk.rec.repo === r.repo) { desk = null; resultSec.classList.add('hidden'); }
+      if (desk && desk.rec.repo === r.repo) { desk = null; Screen.set(null); resultSec.classList.add('hidden'); }
       say('projects-note', Folder.state === 'ok' ? `${r.repo} is off this list. Its files are still in ${Folder.dir.name}/${Folder.name(r.repo)}.` : `${r.repo} has been removed.`);
       renderSaved();
     });
@@ -218,7 +219,7 @@ function renderProjects(recs) {
 
 /* ---- Settings ---- */
 async function exportAll() {
-  const blob = new Blob([JSON.stringify({ helperbot: 1, saved: new Date().toISOString(), projects: await Saved.all() })], { type: 'application/json' });
+  const blob = new Blob([JSON.stringify({ helperbot: 1, saved: new Date().toISOString(), projects: await Promise.all((await Saved.all()).map((r) => Saved.full(r))) })], { type: 'application/json' });
   const a = el('a');
   a.href = URL.createObjectURL(blob);
   a.download = 'helper-bot-backup.json';
@@ -251,7 +252,7 @@ async function settingsList() {
   if (me) {
     account.push([me.name, `Signed in as ${me.email}. Your projects are kept separately from anyone else’s in this browser.`, button('Sign out', 'linkish', () => { Account.signOut(); location.reload(); })]);
     const before = await Saved.signedOut().catch(() => []), mine = new Set((await Saved.all().catch(() => [])).map((r) => r.repo)), more = before.filter((r) => !mine.has(r.repo));
-    if (more.length) account.push([`${plural(more.length, 'project')} from before you signed in`, more.slice(0, 3).map((r) => r.repo).join(', ') + (more.length > 3 ? '…' : ''), button('Add to my account', 'primary', async () => { for (const r of more) await Saved.put(r); renderSaved(); renderSettings(); })]);
+    if (more.length) account.push([`${plural(more.length, 'project')} from before you signed in`, more.slice(0, 3).map((r) => r.repo).join(', ') + (more.length > 3 ? '…' : ''), button('Add to my account', 'primary', async () => { for (const r of more) await Saved.put(await Saved.signedOutFull(r)); renderSaved(); renderSettings(); })]);
   } else if (cfg.google) account.push(['Sign in with your Google account', 'Keeps your projects apart from other people’s on a shared computer. Google tells this browser your name and email. We never receive or store them.', button('Continue with Google', 'primary', () => Account.signIn(cfg.google))]);
   else account.push(['Google sign-in isn’t set up on this site yet', 'Everything else works without an account.', null]);
   return [
@@ -335,6 +336,7 @@ async function renderSettings() {
             let from = null;
             l.addEventListener('click', (e) => { if (e.clientX) from = { clientX: e.clientX, clientY: e.clientY }; });
             r.addEventListener('change', () => {
+              slide(box, l);
               if (c.then === 'colours') return changeColours(value, { ...from, currentTarget: l });
               Prefs.set(c.key, value);
               if (c.then) c.then(value);
@@ -342,6 +344,7 @@ async function renderSettings() {
             l.append(r, el('span', null, t));
             box.append(l);
           });
+          pill(box, () => (box.querySelector('input:checked') || {}).parentElement);
           return side.append(box);
         }
         const s = el('input', 'switch-in');
@@ -369,10 +372,23 @@ async function drawAccount() {
 }
 
 showView(true);
+pill(document.querySelector('.tabs'), () => document.querySelector('.tabs [aria-current]'));
 if (Account.problem) say('settings-note', Account.problem);
 // The opening scene waits for this.
 window.helperbotReady = (async () => {
   await Promise.all([drawAccount(), renderSettings()]);
   await renderSaved();
   Folder.init().then(renderSaved);
+  Screen.restore().catch(() => {});
 })();
+
+/* ---- updates ---- */
+// A page left open doesn't know the site has changed, so ask when the visitor comes back to it.
+let asked = Date.now();
+document.addEventListener('visibilitychange', async () => {
+  if (document.hidden || Date.now() - asked < 300000) return;
+  asked = Date.now();
+  const v = await fetch('/api/config').then((r) => r.json()).then((c) => c.version).catch(() => null);
+  if (v && v !== document.documentElement.dataset.version) $('update').classList.remove('hidden');
+});
+$('update').querySelector('button').addEventListener('click', () => location.reload());

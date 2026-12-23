@@ -110,6 +110,18 @@ Other browsers keep projects in the browser's own storage and offer a backup fil
 **Settings** covers colours (black and orange, or white and orange), text size, headings, movement, the
 opening animation, how scans run, the assistant, what is saved, and deleting everything.
 
+### Watching a scan
+
+While a project is worked on, the page shows each step with that project's own page, files, findings, added
+files and edits (`rust/src/live.rs`). Recognised keys are masked before they leave the server. If the project
+has a static page, it is shown as a picture of itself: no scripts, no network, no forms, in a sandboxed frame.
+
+### What is kept close, and what isn't
+
+Page files carry a version in their address, so browsers keep them until they change; the page itself is
+always checked. Lists use small records, and the full results of a scan are read from storage only when
+opened. A reload brings back what was on screen.
+
 ### What the server keeps
 
 - The repository you scan is public. The server makes a temporary copy to scan it, and deletes it after

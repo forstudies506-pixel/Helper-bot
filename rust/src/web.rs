@@ -4,7 +4,7 @@
 //! proves nothing existing changed) -> zip. Jobs live in memory; their files are reaped after a TTL.
 use crate::model::Finding;
 use crate::util::rx;
-use crate::{assistant, harden, secrets, store, threats};
+use crate::{assistant, harden, live, secrets, store, threats};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -23,6 +23,7 @@ const SCRIPTS: &[(&str, &str)] = &[
     ("/static/prefs.js", include_str!("../web/static/prefs.js")),
     ("/static/intro.js", include_str!("../web/static/intro.js")),
     ("/static/app.js", include_str!("../web/static/app.js")),
+    ("/static/live.js", include_str!("../web/static/live.js")),
     ("/static/views.js", include_str!("../web/static/views.js")),
     ("/static/device.js", include_str!("../web/static/device.js")),
     ("/static/wllama.js", include_str!("../web/vendor/wllama.js")),
@@ -34,6 +35,35 @@ const WASM: &[(&str, &[u8])] = &[
     ("/static/wllama.wasm", include_bytes!("../web/vendor/wllama.wasm.gz")),
     ("/static/wllama-compat.wasm", include_bytes!("../web/vendor/wllama-compat.wasm.gz")),
 ];
+
+/// Changes whenever any part of the page does.
+fn version() -> &'static str {
+    static V: OnceLock<String> = OnceLock::new();
+    V.get_or_init(|| {
+        let mut h = Sha256::new();
+        for t in [INDEX_HTML, STYLE_CSS, FAVICON].into_iter().chain(SCRIPTS.iter().map(|s| s.1)) { h.update(t.as_bytes()); }
+        for w in WASM { h.update(w.1); }
+        h.finalize().iter().take(6).map(|b| format!("{b:02x}")).collect()
+    })
+}
+
+/// The page names its files by version. Browsers keep those for good, and always ask for the page itself,
+/// so a repeat visit loads almost nothing and an update still arrives at once.
+fn index() -> &'static str {
+    static H: OnceLock<String> = OnceLock::new();
+    H.get_or_init(|| rx(r#"((?:src|href)=")(/static/[\w.]+|/favicon\.svg)""#).replace_all(INDEX_HTML, format!("${{1}}${{2}}?v={}\"", version())).replace("<html ", &format!("<html data-version=\"{}\" ", version())))
+}
+
+fn asset(req: tiny_http::Request, kind: &str, body: &'static str) {
+    let tag = format!("\"{}\"", version());
+    let same = req.headers().iter().any(|h| h.field.equiv("If-None-Match") && h.value.as_str().contains(&tag));
+    let pinned = req.url().contains(&format!("?v={}", version()));
+    let mut r = if same { Response::from_string("").with_status_code(304) } else { Response::from_string(body) };
+    for (k, v) in [("Content-Type", kind), ("ETag", &tag), ("Cache-Control", if pinned { "public, max-age=31536000, immutable" } else { "no-cache" })] {
+        r.add_header(Header::from_bytes(k.as_bytes(), v.as_bytes()).unwrap());
+    }
+    let _ = req.respond(security_headers(r));
+}
 
 /// The site owner's Google client ID. It is public by design; there is no secret to keep.
 /// Sign-in happens between the visitor's browser and Google, and this server never learns who signed in.
@@ -108,6 +138,9 @@ struct Job {
     detection: Option<Value>,
     leaks: Vec<secrets::Leak>,
     history: secrets::History,
+    /// What the visitor watches, one entry per finished step.
+    live: serde_json::Map<String, Value>,
+    page: Option<PathBuf>,
 }
 type Jobs = Arc<Mutex<HashMap<String, Job>>>;
 type Recent = Arc<Mutex<HashMap<String, Vec<Instant>>>>;
@@ -361,6 +394,9 @@ fn run_detect(jobs: Jobs, id: String, spec: Spec) {
         }
     };
 
+    let show = |s: &str, v: Value| {
+        if let Some(j) = jobs.lock().unwrap().get_mut(&id) { j.live.insert(s.to_string(), v); }
+    };
     set_stage("clone");
     let src = base.join("src").join(&spec.repo);
     if let Err(e) = std::fs::create_dir_all(src.parent().unwrap()) {
@@ -372,6 +408,11 @@ fn run_detect(jobs: Jobs, id: String, spec: Spec) {
     };
     let src_str = src.to_string_lossy().into_owned();
 
+    // The page can be a couple of megabytes, so it waits on disk rather than in memory.
+    let page = live::page(&src).map(|h| (base.join("page.html"), h)).filter(|(p, h)| std::fs::write(p, h).is_ok()).map(|x| x.0);
+    show("clone", live::fetched(&src, page.is_some()));
+    if let Some(j) = jobs.lock().unwrap().get_mut(&id) { j.page = page; }
+
     set_stage("leaks");
     let mut found = secrets::Leaks::default();
     // This is a fresh clone, so any .env in it was committed, whatever .gitignore says.
@@ -379,6 +420,7 @@ fn run_detect(jobs: Jobs, id: String, spec: Spec) {
     let history = secrets::scan_history(&src_str, Duration::from_secs(env_usize("HELPERBOT_HISTORY_SECONDS", 40) as u64), &mut found);
     let leaks = found.finish();
     let _ = std::fs::remove_dir_all(src.join(".git"));
+    show("leaks", live::leaks(&src, &leaks, history.commits));
 
     set_stage("profile");
     let det = crate::profile::detect_path(&src_str);
@@ -428,8 +470,13 @@ fn run_harden(jobs: Jobs, id: String, arch: crate::profile::Archetype, host: Opt
         }
     };
 
+    let show = |s: &str, v: Value| {
+        if let Some(j) = jobs.lock().unwrap().get_mut(&id) { j.live.insert(s.to_string(), v); }
+    };
     set_stage("map");
     let th = threats::analyse(&src_str);
+
+    show("map", live::map(&src, &th));
 
     set_stage("harden");
     let out = base.join("out");
@@ -437,6 +484,8 @@ fn run_harden(jobs: Jobs, id: String, arch: crate::profile::Archetype, host: Opt
         Ok(h) => h,
         Err(e) => return fail_job(&jobs, &id, &base, e),
     };
+
+    show("harden", live::harden(&src, &hr));
 
     set_stage("verify");
     if !hr.changed.is_empty() || !hr.original_untouched {
@@ -447,6 +496,8 @@ fn run_harden(jobs: Jobs, id: String, arch: crate::profile::Archetype, host: Opt
     if original.iter().any(|(k, v)| hardened.get(k) != Some(v)) {
         return fail_job(&jobs, &id, &base, "Safety check failed: the hardened copy differs from the original.".into());
     }
+
+    show("verify", live::verified(&original));
 
     set_stage("package");
     let zname = format!("{repo_name}-helperbot.zip");
@@ -527,26 +578,10 @@ fn handle(req: tiny_http::Request, jobs: &Jobs, recent: &Recent, work: &Path, st
 
     // static + health
     if method == Method::Get {
-        if path == "/" {
-            let r = Response::from_string(INDEX_HTML).with_header(Header::from_bytes(&b"Content-Type"[..], &b"text/html; charset=utf-8"[..]).unwrap());
-            let _ = req.respond(security_headers(r));
-            return;
-        }
-        if path == "/static/style.css" {
-            let r = Response::from_string(STYLE_CSS).with_header(Header::from_bytes(&b"Content-Type"[..], &b"text/css; charset=utf-8"[..]).unwrap());
-            let _ = req.respond(security_headers(r));
-            return;
-        }
-        if path == "/favicon.svg" {
-            let r = Response::from_string(FAVICON).with_header(Header::from_bytes(&b"Content-Type"[..], &b"image/svg+xml"[..]).unwrap());
-            let _ = req.respond(security_headers(r));
-            return;
-        }
-        if let Some((_, body)) = SCRIPTS.iter().find(|x| x.0 == path) {
-            let r = Response::from_string(*body).with_header(Header::from_bytes(&b"Content-Type"[..], &b"application/javascript; charset=utf-8"[..]).unwrap());
-            let _ = req.respond(security_headers(r));
-            return;
-        }
+        if path == "/" { return asset(req, "text/html; charset=utf-8", index()); }
+        if path == "/static/style.css" { return asset(req, "text/css; charset=utf-8", STYLE_CSS); }
+        if path == "/favicon.svg" { return asset(req, "image/svg+xml", FAVICON); }
+        if let Some((_, body)) = SCRIPTS.iter().find(|x| x.0 == path) { return asset(req, "application/javascript; charset=utf-8", body); }
         if let Some((_, body)) = WASM.iter().find(|w| w.0 == path) {
             let mut r = Response::new(tiny_http::StatusCode(200), vec![], *body, Some(body.len()), None);
             for (k, v) in [("Content-Type", "application/wasm"), ("Content-Encoding", "gzip"), ("Cache-Control", "public, max-age=86400")] {
@@ -557,7 +592,7 @@ fn handle(req: tiny_http::Request, jobs: &Jobs, recent: &Recent, work: &Path, st
         }
         if path == "/api/config" {
             let ai = assistant::Model::from_env().map(|m| m.describe());
-            return respond(req, json_resp(200, json!({"ai": ai, "device": device_models(), "storage": if store.is_some() { "server" } else { "browser" }, "google": google_client()})));
+            return respond(req, json_resp(200, json!({"ai": ai, "device": device_models(), "storage": if store.is_some() { "server" } else { "browser" }, "google": google_client(), "version": version()})));
         }
         if path == "/healthz" {
             let _ = req.respond(Response::from_string("ok"));
@@ -570,7 +605,10 @@ fn handle(req: tiny_http::Request, jobs: &Jobs, recent: &Recent, work: &Path, st
             if let Some(jid) = id.strip_suffix("/download-applied") {
                 return download(req, jobs, jid, true);
             }
-            return status(req, jobs, &id);
+            if let Some(jid) = id.strip_suffix("/page") {
+                return own_page(req, jobs, jid);
+            }
+            return status(req, jobs, &id, url.split_once("?have=").map_or("", |x| x.1));
         }
     }
     if method == Method::Post && path == "/api/jobs" {
@@ -650,6 +688,8 @@ fn create(mut req: tiny_http::Request, jobs: &Jobs, recent: &Recent, work: &Path
         detection: None,
         leaks: Vec::new(),
         history: Default::default(),
+        live: Default::default(),
+        page: None,
     });
     let jobs2 = jobs.clone();
     let id2 = id.clone();
@@ -765,7 +805,26 @@ fn records(mut req: tiny_http::Request, method: Method, store: &Option<Arc<store
     }
 }
 
-fn status(req: tiny_http::Request, jobs: &Jobs, id: &str) {
+/// The visitor's own page, for the small window they watch. It is their code, not ours, so it gets no
+/// scripts, no network, no forms and no origin, and it opens in a frame on our page and nowhere else.
+fn own_page(req: tiny_http::Request, jobs: &Jobs, id: &str) {
+    let framed = req.headers().iter().any(|h| h.field.equiv("Sec-Fetch-Dest") && h.value.as_str() == "iframe");
+    let file = jobs.lock().unwrap().get(id).and_then(|j| j.page.clone()).filter(|_| framed);
+    let mut r = match file.and_then(|p| std::fs::read(p).ok()) {
+        Some(b) => Response::from_data(b),
+        None => return respond(req, json_resp(404, json!({"error": "no page"}))),
+    };
+    for (k, v) in [
+        ("Content-Type", "text/html; charset=utf-8"), ("Cache-Control", "no-store"), ("X-Content-Type-Options", "nosniff"), ("X-Frame-Options", "SAMEORIGIN"),
+        ("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; frame-ancestors 'self'; base-uri 'none'; form-action 'none'"),
+        ("Cross-Origin-Embedder-Policy", "credentialless"), ("Cross-Origin-Resource-Policy", "same-origin"), ("Referrer-Policy", "no-referrer"),
+    ] {
+        r.add_header(Header::from_bytes(k.as_bytes(), v.as_bytes()).unwrap());
+    }
+    let _ = req.respond(r);
+}
+
+fn status(req: tiny_http::Request, jobs: &Jobs, id: &str, have: &str) {
     let map = jobs.lock().unwrap();
     let job = match map.get(id) {
         Some(j) => j,
@@ -775,6 +834,7 @@ fn status(req: tiny_http::Request, jobs: &Jobs, id: &str) {
         "id": id, "repo": job.repo, "status": job.status, "stage": job.stage,
         "stages": STAGES.iter().map(|(i, l)| json!({"id": i, "label": l})).collect::<Vec<_>>(),
         "error": job.error,
+        "live": job.live.iter().filter(|(k, _)| !have.split(',').any(|h| h == k.as_str())).collect::<HashMap<_, _>>(),
     });
     if job.status == "awaiting_profile" {
         body["detection"] = job.detection.clone().unwrap_or(Value::Null);
