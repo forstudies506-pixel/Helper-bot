@@ -4,9 +4,6 @@ const $ = (id) => document.getElementById(id);
 const form = $('form'), urlInput = $('url'), go = $('go');
 const runSec = $('run'), resultSec = $('result');
 
-document.querySelectorAll('.chip').forEach((c) =>
-  c.addEventListener('click', () => { urlInput.value = c.dataset.url; urlInput.focus(); }));
-
 form.addEventListener('submit', async (e) => {
   e.preventDefault();
   const url = urlInput.value.trim();
@@ -335,11 +332,10 @@ function frag(text) {
   return wrap;
 }
 
-/* ---- glass: click a control → opaque orange (chips are single-select) ---- */
+/* ---- glass: click a control → opaque orange ---- */
 document.addEventListener('click', (e) => {
   const g = e.target.closest('.glass');
   if (!g || g.tagName === 'INPUT') return;
-  if (g.classList.contains('chip')) document.querySelectorAll('.chip').forEach((c) => c.classList.remove('lit'));
   g.classList.add('lit');
 });
 

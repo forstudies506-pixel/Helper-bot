@@ -162,9 +162,6 @@ h1 em{font-style:italic;color:inherit;font-weight:600;font-variation-settings:"S
 :root:not([data-theme=ember]) :is(#go,.pc-go,#chat-go,.primary):hover{background:#ff9147}
 #go:active,#go.lit{background:var(--accent);color:var(--accent-ink);border-color:var(--accent-strong);box-shadow:0 10px 28px -6px rgba(239,108,26,.6)}
 .hint{font-size:13px;color:var(--ink-faint);margin:14px 2px 0}
-.samples{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:18px 0 0;font-family:var(--mono);font-size:12px;letter-spacing:.06em;color:var(--ink-faint)}
-.chip{border-radius:999px;padding:6px 13px;font-family:var(--mono);font-size:12.5px;color:var(--ink);cursor:pointer}
-.chip.lit{background:var(--accent);color:var(--accent-ink);border-color:var(--accent-strong)}
 
 /* run / stages */
 .run{margin-top:30px;border-radius:22px;background:var(--panel);border:1px solid var(--glass-brd);
