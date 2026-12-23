@@ -81,6 +81,9 @@ html:has(#intro.playing:not(.burning)){overflow:hidden}
 .top{position:relative}
 .top-row{display:flex;align-items:center;gap:14px;padding:22px 26px}
 .mark{display:flex;align-items:center;gap:11px}
+.logo{width:44px;height:44px;flex:none;stroke:var(--accent-strong);stroke-width:9;stroke-linecap:round;stroke-linejoin:round}
+.logo circle{stroke-width:6}
+.logo-globe{stroke-width:2.5;opacity:.38}
 .wm{font-family:var(--disp);font-weight:700;font-size:21px;letter-spacing:-.02em;color:var(--ink);line-height:1}
 .wm-r{position:relative}
 .wm-plus{color:var(--accent);font-weight:800;font-size:.6em;position:relative;top:-.5em;margin-left:-.06em;
