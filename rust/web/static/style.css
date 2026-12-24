@@ -172,27 +172,47 @@ html{scroll-padding-top:104px}
    shadow that lifts it off the page. */
 :root{--g-lum:1.06;--g-body:rgba(255,255,255,.42);--g-top:rgba(255,255,255,.95);--g-low:rgba(255,255,255,.55);--g-edge:rgba(120,60,20,.16);--g-drop:rgba(120,60,20,.16)}
 :root[data-theme=ember]{--g-lum:.74;--g-body:rgba(255,226,204,.075);--g-top:rgba(255,236,220,.55);--g-low:rgba(255,220,196,.2);--g-edge:rgba(0,0,0,.4);--g-drop:rgba(0,0,0,.38)}
-:root[data-glass=liquid] :is(.tabs,.who,.swap){background:var(--g-body);
+:root:not([data-glass=solid]) :is(.tabs,.who,.swap){background:var(--g-body);
   -webkit-backdrop-filter:blur(9px) saturate(1.7) brightness(var(--g-lum));backdrop-filter:var(--bend,blur(4px)) blur(5px) saturate(1.7) brightness(var(--g-lum));
   box-shadow:inset 0 1px 1px -.5px var(--g-top),inset 1.2px 1.2px 1px -1px var(--g-top),inset -1.2px -1.2px 1px -1px var(--g-top),inset 0 -1px 1px -.5px var(--g-low),inset 0 0 0 .5px var(--g-low),inset 0 -6px 12px -8px var(--g-low),0 0 0 .5px var(--g-edge),0 10px 28px -10px var(--g-drop)}
-:root[data-glass=liquid] :is(.who,.swap){transition:scale .4s cubic-bezier(.3,1.7,.5,1)}
-:root[data-glass=liquid] :is(.who,.swap):active{scale:1.1}
-:root[data-glass=liquid] .pressed>.pill{scale:1 1.13}
+:root:not([data-glass=solid]) :is(.who,.swap){transition:scale .4s cubic-bezier(.3,1.7,.5,1)}
+:root:not([data-glass=solid]) :is(.who,.swap):active{scale:1.1}
+:root:not([data-glass=solid]) .pressed>.pill{scale:1 1.13}
 /* the chosen tab is tinted, not a second pane of glass */
-:root[data-glass=liquid] .pill-in{background:linear-gradient(180deg,rgba(255,176,112,.97),rgba(255,132,51,.95) 46%,rgba(255,120,36,.97))}
-:root[data-glass=liquid] .pill-rim{display:block;box-shadow:inset 0 1px 1px -.3px rgba(255,255,255,.75),inset 1.4px 1.4px 1.4px -1px rgba(255,255,255,.7),inset 0 -1px 1px -.4px rgba(255,214,176,.55)}
-:root[data-glass=liquid] .pill-in::after{content:"";position:absolute;inset:0;border-radius:inherit;box-shadow:inset -1.4px -1.4px 1.4px -1px rgba(255,240,226,.75),inset 0 -7px 10px -7px rgba(255,220,180,.6)}
+:root:not([data-glass=solid]) .pill-in{background:linear-gradient(180deg,rgba(255,176,112,.97),rgba(255,132,51,.95) 46%,rgba(255,120,36,.97))}
+:root:not([data-glass=solid]) .pill-rim{display:block;box-shadow:inset 0 1px 1px -.3px rgba(255,255,255,.75),inset 1.4px 1.4px 1.4px -1px rgba(255,255,255,.7),inset 0 -1px 1px -.4px rgba(255,214,176,.55)}
+:root:not([data-glass=solid]) .pill-in::after{content:"";position:absolute;inset:0;border-radius:inherit;box-shadow:inset -1.4px -1.4px 1.4px -1px rgba(255,240,226,.75),inset 0 -7px 10px -7px rgba(255,220,180,.6)}
 /* Controls inside the page are see-through with the same rim, but skip the blur: behind them is only soft light. */
-:root[data-glass=liquid] :is(.choice,.sw){background:var(--g-body);box-shadow:inset 0 1px 1.5px -.5px var(--g-edge),inset 0 0 0 .5px var(--g-low),inset 0 -1px 1px -.5px var(--g-top),0 0 0 .5px var(--g-edge)}
-:root[data-glass=liquid] :is(#go,.primary,.pc-go,#chat-go,.download){background-image:linear-gradient(180deg,rgba(255,255,255,.26),transparent 48%);box-shadow:inset 0 1px 1px -.3px rgba(255,255,255,.7),inset 0 -1px 1px -.4px rgba(255,220,190,.5);transition:scale .35s cubic-bezier(.3,1.7,.5,1),background-color .2s}
-:root[data-glass=liquid] :is(#go,.primary,.pc-go,#chat-go,.download):active{scale:1.035}
-:root[data-glass=liquid] #vignette::before{animation-play-state:running}
+:root:not([data-glass=solid]) :is(.choice,.sw){background:var(--g-body);box-shadow:inset 0 1px 1.5px -.5px var(--g-edge),inset 0 0 0 .5px var(--g-low),inset 0 -1px 1px -.5px var(--g-top),0 0 0 .5px var(--g-edge)}
+:root:not([data-glass=solid]) :is(#go,.primary,.pc-go,#chat-go,.download){background-image:linear-gradient(180deg,rgba(255,255,255,.26),transparent 48%);box-shadow:inset 0 1px 1px -.3px rgba(255,255,255,.7),inset 0 -1px 1px -.4px rgba(255,220,190,.5);transition:scale .35s cubic-bezier(.3,1.7,.5,1),background-color .2s}
+:root:not([data-glass=solid]) :is(#go,.primary,.pc-go,#chat-go,.download):active{scale:1.035}
+:root:not([data-glass=solid]) #vignette::before{animation-play-state:running}
 :root[data-glass=solid] .tabs{background:none}
 :root[data-glass=solid] .who{border:1px solid var(--glass-brd)}
+/* The everyday look: frosted. The same glass with its shine turned down and a fine grain of its own, so it
+   belongs with the grainy light behind it. Settings also offers the clear version above. */
+:root[data-glass=liquid]{--g-lum:1.03;--g-body:rgba(255,250,246,.40);--g-top:rgba(255,255,255,.6);--g-low:rgba(255,255,255,.26);--g-edge:rgba(120,60,20,.13);--g-drop:rgba(120,60,20,.11);
+  --frost:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='150' height='150'%3E%3Cfilter id='n' x='0' y='0' width='100%25' height='100%25'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='1.05' numOctaves='2' seed='4' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0.45 0 0 0 0 0.22 0 0 0 0 0.08 0.62 0 0 0 -0.25'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");--grit:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='150' height='150'%3E%3Cfilter id='n' x='0' y='0' width='100%25' height='100%25'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='1.05' numOctaves='2' seed='4' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0.36 0 0 0 0 0.13 0 0 0 0 0.02 0.8 0 0 0 -0.33'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E")}
+:root[data-glass=liquid][data-theme=ember]{--g-lum:.8;--g-body:rgba(48,24,12,.26);--g-top:rgba(255,226,204,.34);--g-low:rgba(255,220,196,.13);--g-edge:rgba(0,0,0,.3);--g-drop:rgba(0,0,0,.3);
+  --frost:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='150' height='150'%3E%3Cfilter id='n' x='0' y='0' width='100%25' height='100%25'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='1.05' numOctaves='2' seed='4' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 1 0 0 0 0 0.84 0 0 0 0 0.7 0.42 0 0 0 -0.165'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E")}
+:root[data-glass=liquid] :is(.tabs,.who,.swap){background:var(--frost),var(--g-body);
+  -webkit-backdrop-filter:blur(14px) saturate(1.25) brightness(var(--g-lum));backdrop-filter:var(--bend,blur(4px)) blur(9px) saturate(1.25) brightness(var(--g-lum));
+  box-shadow:inset 0 .5px 0 var(--g-top),inset 0 0 0 .5px var(--g-low),0 0 0 .5px var(--g-edge),0 8px 24px -12px var(--g-drop)}
+:root[data-glass=liquid] :is(.choice,.sw){background:var(--frost),var(--g-body);box-shadow:inset 0 0 0 .5px var(--g-low),0 0 0 .5px var(--g-edge)}
+:root[data-glass=liquid] .sw:has(input:checked){background:var(--grit),var(--accent)}
+:root[data-glass=liquid] .pill-in{background:var(--grit),linear-gradient(180deg,#ff9c58,#ff8638)}
+:root[data-glass=liquid] .pill-rim{box-shadow:inset 0 .5px 0 rgba(255,236,220,.45)}
+:root[data-glass=liquid] .pill-in::after{box-shadow:inset 0 -.5px 0 rgba(90,36,6,.18)}
+:root[data-glass=liquid] .sw .pill-in{background:#fff6ee}
+:root[data-glass=liquid] :is(#go,.primary,.pc-go,#chat-go,.download){background-image:var(--grit),linear-gradient(180deg,#ff9c58,#ff8638);box-shadow:inset 0 .5px 0 rgba(255,236,220,.45)}
+:root[data-glass=liquid] :is(#go,.primary,.pc-go,#chat-go,.download):hover{background-image:var(--grit),linear-gradient(180deg,#ffa869,#ff9147)}
+:root[data-glass=liquid] .pressed>.pill{scale:1 1.08}
+:root[data-glass=liquid] :is(.who,.swap):active{scale:1.06}
+
 /* slower devices let go of the extras first (glass.js, Pace) */
 :root[data-pace] :is(.tabs,.who,.swap){--bend:blur(5px)!important}
 :root[data-pace="2"] :is(#vignette::before,#grain,.turn),:root[data-pace="2"] #vignette::before{animation:none!important}
-@media (prefers-reduced-transparency:reduce){:root[data-glass=liquid] :is(.tabs,.who,.swap){background:var(--panel);backdrop-filter:none;-webkit-backdrop-filter:none}}
+@media (prefers-reduced-transparency:reduce){:root:not([data-glass=solid]) :is(.tabs,.who,.swap){background:var(--panel);backdrop-filter:none;-webkit-backdrop-filter:none}}
 @media (prefers-contrast:more){:is(.tabs,.who,.swap,.choice,.sw){outline:1.5px solid var(--ink)}}
 @media (max-width:760px){.top-row{flex-wrap:wrap;gap:12px;padding:16px 20px}.tabs{order:9;width:100%;margin:0;justify-content:space-between}.top{top:-64px}.tabs a{flex:1;text-align:center;padding:10px 6px}.who{margin-left:auto}.who.hidden+.swap{margin-left:auto}}
 
@@ -491,8 +511,8 @@ h1 em{font-style:italic;color:inherit;font-weight:600;font-variation-settings:"S
 :root .sw .pill-in{background:#fff;box-shadow:none}
 :root .sw .pill-in::after{box-shadow:none}
 :root .sw .pill-rim{box-shadow:none}
-:root[data-glass=liquid] .sw:active .pill{scale:1 1.18}
-:root[data-glass=liquid] .sw:active .pill-in{background:rgba(255,255,255,.72)}
+:root:not([data-glass=solid]) .sw:active .pill{scale:1 1.18}
+:root:not([data-glass=solid]) .sw:active .pill-in{background:rgba(255,255,255,.72)}
 .linkish.danger{color:var(--crit-ink)}
 @media (max-width:860px){.desk{grid-template-columns:1fr}.chat{position:static}}
 
