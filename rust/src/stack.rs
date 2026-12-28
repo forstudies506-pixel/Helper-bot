@@ -162,6 +162,7 @@ pub fn read(root: &str) -> Stack {
     let mut deps: BTreeMap<String, String> = BTreeMap::new();
     let (mut hosting, mut own, mut managed, mut nginx) = (Vec::<String>::new(), false, false, false);
     let (mut notebooks, mut pages, mut terraform, mut code) = (0u64, 0u64, 0u64, 0u64);
+    let mut names_itself: Option<String> = None;
     let (mut binary, mut published, mut wordpress, mut mobile) = (None::<String>, None::<String>, false, None::<&str>);
     let (mut gem, mut generator, mut own_name) = (false, None::<&str>, None::<String>);
     let mut projects: BTreeSet<String> = BTreeSet::new();
@@ -192,11 +193,14 @@ pub fn read(root: &str) -> Stack {
             match name {
                 "package.json" => if let Ok(v) = serde_json::from_str::<serde_json::Value>(&t) {
                     if let Some(n) = v["name"].as_str().filter(|n| *n == "ghost" || n.starts_with("@strapi/") || *n == "payload") { own_name = Some(n.to_string()); }
+                    if dir.is_empty() { if let Some(n) = v["name"].as_str() { names_itself.get_or_insert_with(|| norm(n)); } }
                     if !v["bin"].is_null() { binary.get_or_insert_with(|| rel.clone()); }
                     if v["private"] != true && v["version"].is_string() && v["name"].is_string() && (v["repository"].is_object() || v["repository"].is_string() || !v["files"].is_null() || !v["exports"].is_null()) { published.get_or_insert_with(|| rel.clone()); }
                 },
                 "Cargo.toml" => { if t.contains("[[bin]]") || base.join(&dir).join("src/main.rs").exists() { binary.get_or_insert_with(|| rel.clone()); } else if t.contains("[package]") { published.get_or_insert_with(|| rel.clone()); } }
-                "pyproject.toml" | "setup.py" => { if t.contains("project.scripts") || t.contains("poetry.scripts") || t.contains("console_scripts") { binary.get_or_insert_with(|| rel.clone()); } if t.contains("build-system") || t.contains("setup(") { published.get_or_insert_with(|| rel.clone()); } }
+                "pyproject.toml" | "setup.py" => {
+                    if dir.is_empty() { if let Ok(Some(c)) = rx(r#"(?m)^\s*name\s*=\s*["']([\w.-]+)["']"#).captures(&t) { names_itself.get_or_insert_with(|| norm(&c[1])); } }
+                    if t.contains("project.scripts") || t.contains("poetry.scripts") || t.contains("console_scripts") { binary.get_or_insert_with(|| rel.clone()); } if t.contains("build-system") || t.contains("setup(") { published.get_or_insert_with(|| rel.clone()); } }
                 "composer.json" if t.contains("\"type\": \"library\"") => { published.get_or_insert_with(|| rel.clone()); }
                 _ => {}
             }
@@ -214,13 +218,17 @@ pub fn read(root: &str) -> Stack {
     let plain_server = rx(r"\bhttp2?\.createServer\(|\bhttps\.createServer\(|BaseHTTPRequestHandler|http\.ListenAndServe\(|Bun\.serve\(|Deno\.serve\(");
     let served = files.iter().filter(|f| [".js", ".ts", ".mjs", ".cjs", ".py", ".go"].contains(&extension(&f.0).as_str()) && !skip(&f.0) && f.1 < 300_000).take(1500).find(|f| plain_server.is_match(&text(&f.0)).unwrap_or(false)).map(|f| f.0.clone());
 
+    // PHP has no server to start: a page that reads a form is the server side.
+    let php: Vec<String> = files.iter().filter(|f| extension(&f.0) == ".php" && !skip(&f.0) && f.1 < 300_000).take(800).filter(|f| rx(r"\$_(GET|POST|REQUEST)\b").is_match(&text(&f.0)).unwrap_or(false)).map(|f| f.0.clone()).collect();
+    let php_login = php.iter().find(|f| { let t = text(f); t.contains("$_SESSION") && rx(r"(?i)\$_POST\[.{0,2}\w*pass").is_match(&t).unwrap_or(false) }).cloned();
+
     let mut found: Vec<(&'static str, Role, String)> = Vec::new();
     for (dep, call, role) in KNOWN { if let Some(at) = deps.get(*dep) { if !found.iter().any(|f| !call.is_empty() && f.0 == *call) { found.push((if call.is_empty() { dep } else { call }, *role, at.clone())); } } }
     let has = |r: Role| found.iter().filter(|f| f.1 == r).collect::<Vec<_>>();
     let names = |r: Role| has(r).iter().map(|f| f.0).collect::<Vec<_>>().join(", ");
     // A tool that has a test server among its dependencies doesn't serve anything itself.
     let frameworks_serve = !has(Server).is_empty() || !has(ApiServer).is_empty();
-    let serves = frameworks_serve || served.is_some() || wordpress;
+    let serves = frameworks_serve || served.is_some() || wordpress || (!php.is_empty() && published.is_none());
 
     let repo = basename(root.trim_end_matches('/')).to_lowercase();
     let mut r: Vec<(Archetype, u32, Vec<String>)> = Vec::new();
@@ -239,7 +247,7 @@ pub fn read(root: &str) -> Stack {
     if notebooks > 0 && !serves { add(DataMl, if notebooks * 3 >= code { 8 } else { 3 }, format!("{notebooks} notebook{}", if notebooks == 1 { "" } else { "s" })); }
     if wordpress { add(Archetype::Cms, 12, "WordPress files".into()); }
     if serves {
-        let on = if frameworks_serve { found.iter().filter(|f| f.1 == Server || f.1 == ApiServer).map(|f| f.0).collect::<Vec<_>>().join(", ") } else { served.clone().unwrap_or_else(|| "WordPress".into()) };
+        let on = if frameworks_serve { found.iter().filter(|f| f.1 == Server || f.1 == ApiServer).map(|f| f.0).collect::<Vec<_>>().join(", ") } else { served.clone().unwrap_or_else(|| if wordpress { "WordPress".into() } else { format!("{} PHP pages that read forms", php.len()) }) };
         add(WebApp, 6, format!("web server: {on}"));
         if !has(ApiServer).is_empty() && has(Front).is_empty() && pages < 3 { add(SaasApi, 7, format!("API framework: {}", names(ApiServer))); }
     }
@@ -247,6 +255,7 @@ pub fn read(root: &str) -> Stack {
     if !has(Role::Cms).is_empty() { add(Archetype::Cms, 11, format!("uses {}", names(Role::Cms))); }
     if !has(Pay).is_empty() { add(Ecommerce, if serves { 10 } else { 5 }, format!("takes payments: {}", names(Pay))); }
     if serves && !has(Auth).is_empty() { add(AuthApp, 7 + has(Auth).len().min(3) as u32 - 1, format!("accounts and logins: {}", names(Auth))); }
+    if let Some(f) = php_login.filter(|_| serves && !wordpress) { add(AuthApp, 9, format!("accounts and logins ({f})")); }
     if serves && !has(Upload).is_empty() { add(FileUpload, 6, format!("accepts uploads: {}", names(Upload))); }
     if !has(Admin).is_empty() { add(InternalAdmin, 8, format!("uses {}", names(Admin))); }
     if let Some(g) = generator.filter(|_| !serves && published.is_none()) { add(StaticSite, 10, format!("built with {g}")); }
@@ -257,7 +266,9 @@ pub fn read(root: &str) -> Stack {
     if let Some(b) = &binary { add(CommandLine, if serves { 3 } else if published.is_some() { 8 } else { 9 }, format!("installs a command ({b})")); }
     // A framework or library that serves its own users' requests is still a library.
     if let Some(p) = &published {
-        add(Library, if gem { 12 } else if !frameworks_serve { if binary.is_some() { 7 } else { 9 } } else { 2 }, format!("published as a package ({p})"));
+        // Flask's own repository uses Flask all over, but it is the library, not a site built with it.
+        let itself = names_itself.as_deref().is_some_and(|n| KNOWN.iter().any(|k| k.0 == n && matches!(k.2, Server | ApiServer)));
+        add(Library, if itself { 20 } else if gem { 12 } else if !frameworks_serve { if binary.is_some() { 7 } else { 9 } } else { 2 }, format!("published as a package ({p})"));
     }
     r.sort_by_key(|x| std::cmp::Reverse(x.1));
 

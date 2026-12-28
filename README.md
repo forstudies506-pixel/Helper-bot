@@ -110,6 +110,15 @@ Other browsers keep projects in the browser's own storage and offer a backup fil
 **Settings** covers colours (black and orange, or white and orange), text size, headings, movement, the
 opening animation, how scans run, the assistant, what is saved, and deleting everything.
 
+### What counts towards the score
+
+- Findings in tests, docs, examples and copied libraries are listed apart and don't change the score
+  (`rust/src/scope.rs`). Keys in a provider's own format stay in the main list, because they may be live.
+- A project with a critical finding never scores above 39.
+- JavaScript, Python, PHP, Java, Ruby, Go, C# and config files have rules. PHP input is followed from line to
+  line within a file (`rust/src/flow.rs`), but not from one file to another.
+- It reads code and never runs it, so it can miss holes and can flag things that turn out to be fine.
+
 ### Watching a scan
 
 While a project is worked on, the page shows each step with that project's own page, files, findings, added

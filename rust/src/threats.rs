@@ -390,7 +390,12 @@ pub fn analyse(root: &str) -> ThreatResult {
     let files = scan::iter_files(&base.root);
     let texts: HashMap<String, String> = files.iter().map(|f| (f.clone(), scan::read_text(&base.root, f))).collect();
     let eps = find_entry_points(&files, &texts);
+    let scope = crate::scope::Scope::of(&files);
+    let eps: Vec<EntryPoint> = eps.into_iter().filter(|e| !scope.aside(&e.file)).collect();
     let mut findings = scan::dedupe([base.findings, extra_checks(&files, &texts, &eps)].concat());
+    scope.sort(&mut findings);
+    // Reported apart by the caller; this map is about the running app.
+    findings.retain(|f| !f.aside);
     scan::sort_findings(&mut findings);
     let mut groups: HashMap<String, Vec<Finding>> = HashMap::new();
     groups.insert(WAY_IN.into(), vec![]);

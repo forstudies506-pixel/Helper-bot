@@ -16,7 +16,7 @@ pub const SKIP_DIRS: &[&str] = &[
 pub const SKIP_FILES: &[&str] = &["package-lock.json", "yarn.lock", "pnpm-lock.yaml", "poetry.lock"];
 pub const TEXT_EXT: &[&str] = &[
     ".md", ".sh", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".py", ".php", ".html", ".htm", ".json",
-    ".yml", ".yaml", ".env", ".txt", ".cfg", ".ini", ".toml", ".conf", ".rb", ".go", ".java", ".tf", ".hcl",
+    ".yml", ".yaml", ".env", ".txt", ".cfg", ".ini", ".toml", ".conf", ".rb", ".erb", ".go", ".java", ".kt", ".cs", ".vue", ".svelte", ".tf", ".hcl",
 ];
 pub const MAX_BYTES: u64 = 1_000_000;
 
@@ -39,7 +39,7 @@ pub fn iter_files(root: &str) -> Vec<String> {
     let walker = WalkDir::new(root).into_iter().filter_entry(|e| {
         if e.depth() > 0 && e.file_type().is_dir() {
             let n = e.file_name().to_string_lossy();
-            return !SKIP_DIRS.contains(&n.as_ref());
+            return !SKIP_DIRS.contains(&n.as_ref()) && !crate::scope::VENDORED.contains(&n.as_ref());
         }
         true
     });
@@ -127,13 +127,7 @@ fn compiled() -> Compiled {
     Compiled { code, secret, placeholder: compile("PLACEHOLDER", PLACEHOLDER), rule_count }
 }
 
-fn is_comment(stripped: &str) -> bool {
-    stripped.starts_with("//")
-        || stripped.starts_with('#')
-        || stripped.starts_with('*')
-        || stripped.starts_with("/*")
-        || stripped.starts_with("<!--")
-}
+const ESCAPED: &str = r"(?i)(?<![\w])(\w*escape\w*|esc|escHtml|esc_\w+|sanitiz\w*|DOMPurify\.sanitize)\(";
 
 fn span(rx: &Regex, line: &str, group: usize) -> Option<(usize, usize)> {
     let caps = rx.captures(line).ok()??;
@@ -146,13 +140,17 @@ fn scan_file(rel: &str, text: &str, env_ignored: bool, c: &Compiled) -> Vec<Find
     let ext = extension(rel);
     let name = basename(rel);
     let env_file = is_env_file(name);
+    if ext == ".php" { out.extend(crate::flow::php(rel, text)); }
+    let is_code = crate::scope::code_lines(text, &ext);
+    // A file with its own escaping function, used throughout, has at least thought about this.
+    let escapes = JS.contains(&ext.as_str()) && crate::util::rx(ESCAPED).find_iter(text).take(4).count() >= 4;
     for (i, line) in text.lines().enumerate() {
         let lineno = i + 1;
         if line.contains("helperbot-ignore") {
             continue;
         }
         let stripped = line.trim();
-        if !is_comment(stripped) {
+        if is_code.get(i).copied().unwrap_or(true) {
             for (rule, rx, un) in &c.code {
                 if !rule.exts.contains(&ext.as_str()) {
                     continue;
@@ -168,7 +166,14 @@ fn scan_file(rel: &str, text: &str, env_ignored: bool, c: &Compiled) -> Vec<Find
                         None => None,
                     };
                     let snippet = snip.unwrap_or_else(|| stripped.to_string());
-                    out.push(finding(rule.id, rule.severity, rule.cwe, rule.owasp, rule.title, rule.explain,
+                    // Something on the line is escaped, so this may well be fine: worth a look, not an alarm.
+                    let severity = match rule.id {
+                        "JS-XSS-INNERHTML" if escapes || crate::util::rx(ESCAPED).is_match(line).unwrap_or(false) => "medium",
+                        // The project's own file, not something sent by a visitor.
+                        "PY-DESERIAL" if line.contains(".load(open(") || line.contains(".load(f)") => "medium",
+                        _ => rule.severity,
+                    };
+                    out.push(finding(rule.id, severity, rule.cwe, rule.owasp, rule.title, rule.explain,
                         rule.fix, rel, lineno, &snippet, rule.fixer, rule.mode, "builtin"));
                 }
             }
@@ -181,11 +186,15 @@ fn scan_file(rel: &str, text: &str, env_ignored: bool, c: &Compiled) -> Vec<Find
                 Ok(Some(caps)) => caps,
                 _ => continue,
             };
-            let mut severity = rule.severity;
+            // AWS's published sample key: nothing to report in a comment, and never a live one in code.
+            let sample_key = rule.id == "SEC-AWS" && caps.get(0).is_some_and(|m| m.as_str().ends_with("EXAMPLE"));
+            if sample_key && !is_code.get(i).copied().unwrap_or(true) { continue; }
+            if rule.id == "SEC-PRIVKEY" && crate::secrets::only_mentions_a_key(line) { continue; }
+            let mut severity = if sample_key { "medium" } else { rule.severity };
             if rule.id == "SEC-GENERIC" {
                 if let Some(v) = caps.get(5) {
                     if crate::secrets::looks_fake(rel, line, v.start(), v.end()) { severity = "medium"; }
-                    if c.placeholder.is_match(v.as_str()).unwrap_or(false) {
+                    if c.placeholder.is_match(v.as_str()).unwrap_or(false) || crate::secrets::not_a_value(v.as_str()) {
                         continue;
                     }
                 }
@@ -212,6 +221,7 @@ fn scan_file(rel: &str, text: &str, env_ignored: bool, c: &Compiled) -> Vec<Find
                 if caps.get(0).map(|m| m.start()).unwrap_or(1) != 0 {
                     continue;
                 }
+                if caps.get(3).is_some_and(|m| crate::util::is_match(r"(?i)^(change.?(me|this|it)|your[-_]|example|placeholder|xxx|<)", m.as_str())) { continue; }
                 let n = caps.get(1).map(|m| m.as_str()).unwrap_or("");
                 let title = format!("Secret {n} in a .env file that git will commit");
                 let snippet = caps
@@ -229,11 +239,11 @@ fn scan_file(rel: &str, text: &str, env_ignored: bool, c: &Compiled) -> Vec<Find
     out
 }
 
-fn project_checks(_root: &str, files: &[String], texts: &HashMap<String, String>, env_ignored: bool) -> Vec<Finding> {
+fn project_checks(_root: &str, files: &[String], texts: &HashMap<String, String>, env_ignored: bool, scope: &crate::scope::Scope) -> Vec<Finding> {
     let mut out = Vec::new();
     let js: Vec<&String> = files
         .iter()
-        .filter(|f| [".js", ".mjs", ".cjs", ".ts"].iter().any(|e| f.ends_with(e)))
+        .filter(|f| [".js", ".mjs", ".cjs", ".ts"].iter().any(|e| f.ends_with(e)) && !scope.aside(f))
         .collect();
     // Ask "does any JS file contain X?" by scanning lazily and stopping at the first hit,
     // instead of copying every JS file into one big string (saves a full second copy of the code).
@@ -243,8 +253,9 @@ fn project_checks(_root: &str, files: &[String], texts: &HashMap<String, String>
     let mut app_file = None;
     let mut app_line = 0usize;
     'outer: for f in &js {
+        let code = crate::scope::code_lines(&texts[*f], &extension(f));
         for (i, line) in texts[*f].lines().enumerate() {
-            if express.is_match(line).unwrap_or(false) {
+            if code.get(i) == Some(&true) && express.is_match(line).unwrap_or(false) {
                 app_file = Some((*f).clone());
                 app_line = i + 1;
                 break 'outer;
@@ -283,7 +294,7 @@ fn project_checks(_root: &str, files: &[String], texts: &HashMap<String, String>
         }
     }
 
-    let has_env = files.iter().any(|f| is_env_file(basename(f)));
+    let has_env = files.iter().any(|f| is_env_file(basename(f)) && !scope.aside(f));
     if has_env && !env_ignored {
         out.push(pf("PRJ-ENV-NOT-IGNORED", "high", ".env is not in .gitignore",
             "Your secrets file will be uploaded to GitHub on the next push.",
@@ -366,6 +377,7 @@ fn dep_checks(root: &str, files: &[String]) -> Vec<Finding> {
             for section in ["dependencies", "devDependencies"] {
                 if let Some(obj) = pkg.get(section).and_then(|v| v.as_object()) {
                     for (name, spec) in obj {
+                        if pkg.get("name").and_then(|n| n.as_str()) == Some(name) { continue; } // a library testing against its own last release
                         let locked = lock
                             .get("packages")
                             .and_then(|p| p.get(format!("node_modules/{name}")))
@@ -434,7 +446,7 @@ pub struct Counts {
 impl Counts {
     pub fn of(findings: &[Finding]) -> Counts {
         let mut c = Counts::default();
-        for f in findings {
+        for f in findings.iter().filter(|f| !f.aside) {
             match f.severity.as_str() {
                 "critical" => c.critical += 1,
                 "high" => c.high += 1,
@@ -469,7 +481,8 @@ pub fn scan(root: &str) -> ScanResult {
     for f in &files {
         findings.extend(scan_file(f, &texts[f], env_ignored, &c));
     }
-    findings.extend(project_checks(&root, &files, &texts, env_ignored));
+    let scope = crate::scope::Scope::of(&files);
+    findings.extend(project_checks(&root, &files, &texts, env_ignored, &scope));
     findings.extend(dep_checks(&root, &files));
     findings.extend(infra::infra_checks(&root, &files, &texts));
     findings.extend(crate::malware::checks(&files, &texts));
@@ -486,6 +499,7 @@ pub fn scan(root: &str) -> ScanResult {
         f.snippet = crate::secrets::redact(&f.snippet);
     }
     let mut findings = dedupe(findings);
+    scope.sort(&mut findings);
     sort_findings(&mut findings);
     let counts = Counts::of(&findings);
     let score = score(&findings);

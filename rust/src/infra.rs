@@ -342,7 +342,7 @@ fn exposed_patterns() -> Vec<Exposed> {
             title: KEY_FILE,
             explain: "A committed private key can be used to impersonate the server or decrypt traffic, and it stays in git history forever.",
             fix: "Remove it, rotate the key, and keep keys out of the repo (use a secrets manager)." },
-        Exposed { rx: r#"(?i)\.(sql|dump|bak|backup|old|orig|rdb)$|\.sqlite3?$|\.mdb$"#, sev: "high", cwe: "CWE-530",
+        Exposed { rx: r#"(?i)\.(sql|dump|bak|backup|rdb)$|\.sqlite3?$|\.mdb$"#, sev: "high", cwe: "CWE-530",
             title: "Backup or database dump committed to the repo",
             explain: "Backups and dumps often hold real data and credentials; in the repo they are an easy data leak.",
             fix: "Remove it and add the pattern to .gitignore." },
@@ -357,6 +357,25 @@ fn exposed_patterns() -> Vec<Exposed> {
     ]
 }
 
+/// The name alone isn't proof. A .pem is often a public certificate, and a .sql is usually the script that
+/// creates the tables, which belongs in the repository. Look inside before raising an alarm.
+fn harmless(path: &Path, name: &str, title: &str) -> bool {
+    use std::io::Read;
+    let low = name.to_lowercase();
+    let mut buf = Vec::new();
+    if std::fs::File::open(path).and_then(|f| f.take(400_000).read_to_end(&mut buf)).is_err() { return true; }
+    let text = String::from_utf8_lossy(&buf);
+    let readable = !buf.iter().take(4096).any(|b| *b == 0);
+    if title == KEY_FILE { return readable && !low.ends_with(".ppk") && !text.contains("PRIVATE KEY"); }
+    // An old copy of a stylesheet or a page holds no data.
+    if title.starts_with("Backup") && rx(r"\.(css|js|html?|md|txt|png|jpe?g|svg)\.(bak|backup)$").is_match(&low).unwrap_or(false) { return true; }
+    if title.starts_with("Backup") && low.ends_with(".sql") {
+        let made_by_a_tool = rx(r"(?i)-- (MySQL|MariaDB) dump|PostgreSQL database dump|phpMyAdmin SQL Dump|-- Dump completed|-- Host: .+Database:|SQLite dump|pg_dump").is_match(&text).unwrap_or(false);
+        return !made_by_a_tool && !rx(r"(backup|dump|export|prod)").is_match(&low).unwrap_or(false);
+    }
+    false
+}
+
 fn exposed_files(root: &str) -> Vec<Finding> {
     let mut out = Vec::new();
     let patterns = exposed_patterns();
@@ -364,7 +383,7 @@ fn exposed_files(root: &str) -> Vec<Finding> {
     let walker = WalkDir::new(root).into_iter().filter_entry(|e| {
         if e.depth() > 0 && e.file_type().is_dir() {
             let n = e.file_name().to_string_lossy();
-            return !SKIP_DIRS.contains(&n.as_ref());
+            return !SKIP_DIRS.contains(&n.as_ref()) && !crate::scope::VENDORED.contains(&n.as_ref());
         }
         true
     });
@@ -380,6 +399,7 @@ fn exposed_files(root: &str) -> Vec<Finding> {
         for p in &patterns {
             let re = rx(p.rx);
             if re.is_match(&name).unwrap_or(false) || re.is_match(&rel).unwrap_or(false) {
+                if harmless(entry.path(), &name, p.title) { break; }
                 out.push(f("EXPOSED-FILE", p.sev, p.cwe, "A02 Security Misconfiguration", p.title, p.explain, p.fix, &rel, 0, &name));
                 break;
             }

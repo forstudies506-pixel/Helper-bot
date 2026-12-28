@@ -333,10 +333,16 @@ fn summarise(spec: &Spec, sha: &str, branch: &str, th: &threats::ThreatResult, h
     fs.sort_by(|a, b| order(&a.severity).cmp(&order(&b.severity)).then(a.file.cmp(&b.file)).then(a.line.cmp(&b.line)));
     let by = |s: &str| -> Vec<Value> { fs.iter().filter(|f| f.status == s).map(brief).collect() };
     let counts = &th.counts;
+    // Tests, docs and examples: how many of each kind and where, not a to-do list.
+    let mut kinds: HashMap<&str, Vec<&Finding>> = HashMap::new();
+    for f in fs.iter().filter(|f| f.aside) { kinds.entry(f.title.as_str()).or_default().push(f); }
+    let mut kinds: Vec<_> = kinds.into_iter().collect();
+    kinds.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then(a.0.cmp(b.0)));
+    let aside = json!({"total": kinds.iter().map(|k| k.1.len()).sum::<usize>(), "kinds": kinds.iter().take(12).map(|(t, v)| json!({"title": t, "count": v.len(), "where": v.iter().take(3).map(|f| f.loc()).collect::<Vec<_>>()})).collect::<Vec<_>>()});
     // One numbered to-do list for the page and the assistant. The id ignores the line number, so a
     // finding keeps its identity when code above it moves.
     let mut seen: HashMap<String, usize> = HashMap::new();
-    let issues: Vec<Value> = fs.iter().filter(|f| f.status != "fixed" && f.status != "hygiene").enumerate().map(|(i, f)| {
+    let issues: Vec<Value> = fs.iter().filter(|f| f.status != "fixed" && f.status != "hygiene" && f.status != "aside").enumerate().map(|(i, f)| {
         let base = format!("{}|{}|{}", f.rule, f.file, f.snippet);
         let k = seen.entry(base.clone()).or_default();
         *k += 1;
@@ -362,7 +368,8 @@ fn summarise(spec: &Spec, sha: &str, branch: &str, th: &threats::ThreatResult, h
         "entry_points": th.entry_points.len(),
         "buckets": { "way_in": th.groups["way_in"].len(), "way_out": th.groups["way_out"].len(), "run_code": th.groups["run_code"].len() },
         "counts": { "critical": counts.critical, "high": counts.high, "medium": counts.medium, "low": counts.low },
-        "total": fs.len(),
+        "total": fs.iter().filter(|f| !f.aside).count(),
+        "aside": aside,
         "scores": hr.scores,
         "added": hr.added.iter().map(|a| json!({"path": a.path, "title": a.title, "switch_on": a.switch_on, "fill_in": a.fill_in})).collect::<Vec<_>>(),
         "skipped": hr.skipped.iter().map(|(p, r)| json!({"path": p, "reason": r})).collect::<Vec<_>>(),

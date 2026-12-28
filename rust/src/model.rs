@@ -33,8 +33,13 @@ pub fn py_round(x: f64) -> i64 {
 }
 
 pub fn score(findings: &[Finding]) -> i64 {
-    let penalty: u32 = findings.iter().map(|f| severity_weight(&f.severity)).sum();
-    py_round(100.0 * 40.0 / (40.0 + penalty as f64))
+    let counted = || findings.iter().filter(|f| !f.aside);
+    // Fifty small remarks don't add up to a serious hole, so the low ones together count for little.
+    let low = counted().filter(|f| f.severity == "low").count().min(10) as u32;
+    let penalty: u32 = low + counted().filter(|f| f.severity != "low").map(|f| severity_weight(&f.severity)).sum::<u32>();
+    let score = py_round(100.0 * 40.0 / (40.0 + penalty as f64));
+    // One open door is enough: tidy code elsewhere doesn't make a critical hole any safer.
+    if counted().any(|f| f.severity == "critical") { score.min(39) } else { score }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -68,6 +73,9 @@ pub struct Finding {
     pub mitigated_by: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fixed_by: Option<String>,
+    /// In tests, docs, examples or a copied library: listed apart and not scored (see scope.rs).
+    #[serde(default)]
+    pub aside: bool,
 }
 
 impl Finding {
@@ -130,5 +138,6 @@ pub fn finding(
         suggested: None,
         mitigated_by: Vec::new(),
         fixed_by: None,
+        aside: false,
     }
 }

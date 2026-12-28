@@ -130,7 +130,7 @@ fn engine() -> &'static Engine {
         each: DETECTORS.iter().map(|x| Regex::new(x.pattern).expect(x.id)).collect(),
         generic: Regex::new(GENERIC).unwrap(),
         env: Regex::new(r#"^\s*(?:export\s+)?([A-Z0-9_]*(?:KEY|SECRET|PASSWORD|PASS|TOKEN|CREDENTIALS?)[A-Z0-9_]*)\s*=\s*["']?([^\s"'#]{4,400})"#).unwrap(),
-        placeholder: Regex::new(r"(?i)example|placeholder|change.?me|dummy|x{4,}|\*{3}|\.{3}|your[_\-]|_here\b|<|>|\$\{|\{\{|process\.env|os\.environ|getenv|^(?:test|none|null|true|false|undefined|password|secret|token)$").unwrap(),
+        placeholder: Regex::new(r"(?i)example|placeholder|change.?(?:me|this|it)|dummy|x{4,}|\*{3}|\.{3}|your[_\-]|_here\b|<|>|\$\{|\{\{|process\.env|os\.environ|getenv|^(?:test|none|null|true|false|undefined|password|secret|token)$").unwrap(),
     })
 }
 
@@ -199,7 +199,9 @@ fn hits(line: &str, env_file: bool) -> Vec<Hit> {
                 if ["localhost", "127.0.0.1", "0.0.0.0", "db", "postgres", "mysql", "mongo", "redis", "host"].contains(&host.split(':').next().unwrap_or("")) { severity = "low"; }
             } else if det.id == "SEC-JWT" {
                 match jwt_severity(v) { Some(s) => severity = s, None => continue }
-            } else if det.id != "SEC-PRIVKEY" && e.placeholder.is_match(v) {
+            } else if det.id == "SEC-PRIVKEY" {
+                if only_mentions_a_key(line) { continue; }
+            } else if e.placeholder.is_match(v) {
                 continue;
             }
             if !overlaps(&out, m.start(), m.end()) {
@@ -218,12 +220,29 @@ fn hits(line: &str, env_file: bool) -> Vec<Hit> {
         for c in e.generic.captures_iter(line) {
             let m = c.get(1).unwrap();
             let public = ["pk_live_", "pk_test_", "$2a$", "$2b$", "$2y$", "$argon2"].iter().any(|p| m.as_str().starts_with(p)); // publishable keys, and hashes rather than passwords
-            if !public && entropy(m.as_str()) >= 3.0 && !e.placeholder.is_match(m.as_str()) && !overlaps(&out, m.start(), m.end()) {
+            if !public && entropy(m.as_str()) >= 3.0 && !e.placeholder.is_match(m.as_str()) && !not_a_value(m.as_str()) && !overlaps(&out, m.start(), m.end()) {
                 out.push(Hit { kind: Kind::Generic, start: m.start(), end: m.end(), name: None, severity: "high" });
             }
         }
     }
     out
+}
+
+/// `text.replace("-----BEGIN PRIVATE KEY-----", "")` handles keys; it doesn't contain one.
+pub fn only_mentions_a_key(line: &str) -> bool {
+    static R: OnceLock<Regex> = OnceLock::new();
+    let r = R.get_or_init(|| Regex::new(r#"PRIVATE KEY(?: BLOCK)?-{0,5}["'`]\s*(?:[,);\]:]|$)|PRIVATE KEY(?: BLOCK)?-{0,5}["'`]\s*(?:in|not|===?|!==?|and|or|&&|\|\|)\b"#).unwrap());
+    r.is_match(line)
+}
+
+/// Text that sits where a password would, but can't be one: a shell variable, a file path to a secret,
+/// or a validation rule such as `required|min:8`.
+pub fn not_a_value(v: &str) -> bool {
+    let starts = |p: &[&str]| p.iter().any(|x| v.starts_with(x));
+    starts(&["$", "%(", "%{", "{{", "/run/secrets", "/etc/", "/var/", "./", "../", "http://", "https://", "vault:", "ssm:", "arn:", "secrets."])
+        || (v.contains('_') && v.chars().all(|c| c.is_ascii_uppercase() || c == '_')) // the name of a setting or header
+        || (v.contains('|') && ["required", "min:", "max:", "confirmed", "nullable", "string"].iter().any(|w| v.contains(w)))
+        || matches!(v.to_ascii_lowercase().trim_end_matches(['.', '!', ':']), "updated" | "invalid" | "incorrect" | "required" | "missing" | "password" | "username" | "changed" | "success" | "failed" | "string" | "notsupplied" | "not-supplied")
 }
 
 fn preview(v: &str) -> String {
@@ -371,7 +390,7 @@ const SKIP_EXT: &[&str] = &[".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".
 const SKIP_NAME: &[&str] = &["package-lock.json", "yarn.lock", "pnpm-lock.yaml", "poetry.lock", "Cargo.lock", "composer.lock", "go.sum"];
 
 fn worth_reading(rel: &str) -> bool {
-    !SKIP_EXT.contains(&extension(rel).as_str()) && !SKIP_NAME.contains(&basename(rel)) && !rel.split('/').any(|p| p == "node_modules" || p == ".git" || p == "venv" || p == ".venv")
+    !SKIP_EXT.contains(&extension(rel).as_str()) && !SKIP_NAME.contains(&basename(rel)) && !rel.split('/').any(|p| p == "node_modules" || p == ".git" || p == "venv" || p == ".venv" || crate::scope::VENDORED.contains(&p))
 }
 
 /// Look through the files as they are now. Unlike the code scan this includes built bundles, key

@@ -266,6 +266,17 @@ function renderResult(j, saved) {
     out.appendChild(ul);
   }
 
+  // Findings in tests, docs and examples: worth a glance, but not holes in the running app.
+  if (d.aside && d.aside.total) {
+    const box = el('details', 'aside');
+    box.append(el('summary', null, `${plural(d.aside.total, 'finding')} in tests, docs and examples`),
+      el('p', null, 'These files don’t run on your site, so they don’t affect the score. Check them if people copy your examples.'));
+    const ul = el('ul');
+    d.aside.kinds.forEach((k) => ul.append(el('li', null, `${k.count} × ${k.title}: ${k.where.join(', ')}${k.count > k.where.length ? '…' : ''}`)));
+    box.append(ul);
+    out.append(box);
+  }
+
   $('report').textContent = d.report_md || '';
   resultSec.scrollIntoView({ behavior: Prefs.calm() ? 'auto' : 'smooth', block: 'start' });
 }

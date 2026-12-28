@@ -574,3 +574,7 @@ section.how{padding:60px 0 20px;max-width:1080px}
 :root[data-motion=less] :is(.sheet,.sheet li,.win-body::after){animation:none!important}
 :root[data-motion=less] .beam{display:none}
 @media (prefers-reduced-motion:reduce){.sheet,.sheet li,.win.idle .win-body::after{animation:none!important}.beam{display:none}.node,.node::after,#wheel-turn,#wheel-done,.sheet *,.pill{transition-duration:0s!important}}
+.aside{margin-top:22px;font-size:14.5px;color:var(--ink-soft)}
+.aside summary{cursor:pointer;color:var(--link);font-weight:600;padding:6px 0;width:max-content;max-width:100%}
+.aside p{margin:6px 0 10px;max-width:64ch}
+.aside li{overflow-wrap:anywhere}

@@ -641,7 +641,8 @@ pub fn run_full(project: &str, out: Option<&str>, in_place: bool, profile_overri
     let stack = crate::stack::read(&target);
 
     // Recognise what kind of project this is, then layer archetype-specific measures on top.
-    let eps = crate::threats::find_entry_points(&files, &texts);
+    let scope = crate::scope::Scope::of(&files);
+    let eps: Vec<_> = crate::threats::find_entry_points(&files, &texts).into_iter().filter(|e| !scope.aside(&e.file)).collect();
     let detection = crate::profile::detect(&stack);
     let host = host_override.unwrap_or(stack.host);
     let arch = profile_override.unwrap_or_else(|| detection.archetype());
@@ -653,9 +654,10 @@ pub fn run_full(project: &str, out: Option<&str>, in_place: bool, profile_overri
 
     let leaked = crate::secrets::to_findings(leaks, &findings);
     findings.extend(leaked);
+    scope.sort(&mut findings);
 
     // Deterministic fixers compute every change; split into additions vs suggested edits.
-    let fixable: HashSet<String> = findings.iter().filter(|f| f.fixer.is_some()).map(|f| f.id.clone()).collect();
+    let fixable: HashSet<String> = findings.iter().filter(|f| f.fixer.is_some() && !f.aside).map(|f| f.id.clone()).collect();
     let (proposed, ctx) = fixers::apply_fixes(&texts, &findings, &fixable, deps.clone());
     let new_file_keys: HashSet<String> = ctx.new_files.iter().map(|(k, _)| k.clone()).collect();
     let mut edits: HashMap<String, String> = HashMap::new();
@@ -768,6 +770,10 @@ pub fn run_full(project: &str, out: Option<&str>, in_place: bool, profile_overri
         for f in findings.iter_mut() {
             f.mitigated_by = added.iter().filter(|a| a.mitigates.contains(&f.rule)).map(|a| a.path.clone()).collect();
             f.suggested = per_line.get(&f.id).cloned();
+            if f.aside {
+                f.status = "aside".into();
+                continue;
+            }
             let a = fixes_by.get(&f.rule);
             if let Some(a) = a {
                 if a.switch_on.is_empty() && !after_keys.contains(&(f.rule.clone(), f.file.clone())) {
@@ -1156,6 +1162,19 @@ fn render_report(c: &ReportCtx) -> String {
                 l.push(format!("- **Rotate:** {} at `{}`. {}", f.title, f.loc(), f.fix));
             }
         }
+    }
+    let aside = by("aside");
+    if !aside.is_empty() {
+        l.push(String::new());
+        l.push(format!("## In tests, docs, examples and copied libraries ({})", aside.len()));
+        l.push(String::new());
+        l.push("These files don't run on your site, so nothing here counts towards the score. Look through them if people copy your examples or run your tests against real systems.".into());
+        l.push(String::new());
+        let mut kinds: std::collections::BTreeMap<&str, Vec<&Finding>> = Default::default();
+        for f in &aside { kinds.entry(f.title.as_str()).or_default().push(f); }
+        let mut kinds: Vec<_> = kinds.into_iter().collect();
+        kinds.sort_by_key(|k| std::cmp::Reverse(k.1.len()));
+        for (t, fs) in kinds { l.push(format!("- {} × {t}: {}{}", fs.len(), fs.iter().take(3).map(|f| format!("`{}`", f.loc())).collect::<Vec<_>>().join(", "), if fs.len() > 3 { " and more" } else { "" })); }
     }
     if !hyg.is_empty() {
         l.push(String::new());
