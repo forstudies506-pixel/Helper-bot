@@ -70,7 +70,8 @@ def go(method, url, body=None, **head):
 
 
 def start():
-    subprocess.run(START, env=ENV, capture_output=True, timeout=90)
+    # Not captured: on Windows the app would hold on to the pipe and this would wait for it.
+    subprocess.run(START, env=ENV, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=90)
     until = time.time() + 40
     while time.time() < until:
         try:

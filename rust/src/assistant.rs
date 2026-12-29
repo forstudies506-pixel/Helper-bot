@@ -119,7 +119,12 @@ fn repaired(r: &Value, q: &str) -> Option<String> {
     if !list(k, "checks").is_empty() { t += &format!("\n\nThen the copy was tested, and everything passed:\n{}", list(k, "checks").iter().map(|x| format!("- {}", s(x, "what"))).collect::<Vec<_>>().join("\n")); }
     let back = list(k, "undone");
     if !back.is_empty() { t += &format!("\n\nTaken back, because it would have broken something:\n{}", back.iter().take(6).map(|u| format!("- `{}`: {}", place(u), s(u, "why").replace('`', ""))).collect::<Vec<_>>().join("\n")); }
-    Some(t + "\n\nThis read the code but did not run it. To run your own tests before and after, use `helperbot harden . --apply --test` on your computer.")
+    let ran = &c["trial"];
+    if ran["rounds"].as_u64().unwrap_or(0) == 0 { return Some(t + "\n\nThis read the code but did not run it. The Helper Bot app can run your project and its own tests on your computer, before and after."); }
+    let mut real: Vec<String> = list(ran, "suites").iter().map(|x| format!("- Your tests `{}`: {} passed before, {} after", s(x, "name"), x["before"]["passed"], x["after"]["passed"])).collect();
+    if !list(ran, "pages").is_empty() { real.push(format!("- Your app started both times, and {} compared", many(list(ran, "pages").len() as u64, "address was", "addresses were"))); }
+    real.extend(list(ran, "notes").iter().filter_map(|x| x.as_str()).map(|x| format!("- {}", x.replace('`', ""))));
+    Some(if real.is_empty() { t } else { format!("{t}\n\nThen your project really ran, as it was and repaired:\n{}", real.join("\n")) })
 }
 
 /// The built-in guide: a direct lookup in the findings, with no model involved.
@@ -156,18 +161,23 @@ pub fn guide(r: &Value, question: &str) -> String {
     if has(&["switch", "enable", "activate", "added", "install"]) {
         let steps: Vec<&str> = list(r, "added").iter().flat_map(|a| list(a, "switch_on")).filter_map(|x| x.as_str()).collect();
         if steps.is_empty() { return "The added files need no switch-on step.".into(); }
-        return format!("The added files do nothing until you connect them:\n\n{}", steps.iter().enumerate().map(|(i, x)| format!("{}. {x}", i + 1)).collect::<Vec<_>>().join("\n"));
+        return format!("In the repaired copy this is done already. If you take only the added files, they do nothing until you connect them:\n\n{}", steps.iter().enumerate().map(|(i, x)| format!("{}. {x}", i + 1)).collect::<Vec<_>>().join("\n"));
     }
     if issues.is_empty() { return "This scan has no open findings. A static scan can't see everything, so keep testing and keep dependencies updated.".into(); }
     if has(&["first", "start", "priority", "priorities", "important", "worst", "critical", "urgent", "begin", "next"]) {
-        let top: Vec<&Value> = issues.iter().take(3).collect();
+        // What the repaired copy already takes care of isn't work for anyone.
+        let top: Vec<&Value> = issues.iter().filter(|f| f["solved"] != true).take(3).collect();
+        let done = issues.iter().filter(|f| f["solved"] == true).count();
+        if top.is_empty() && leaks.is_empty() { return "Nothing is left for you: everything the scan found is repaired in the copy. Use that copy, and scan again after big changes.".into(); }
         let urgent = leaks.iter().filter(|l| s(l, "severity") == "critical" || s(l, "severity") == "high").count();
         let head = if urgent > 0 { format!("Replace the {urgent} exposed credential{} first: anyone can be using them right now. Then:\n\n", if urgent == 1 { "" } else { "s" }) } else { "Start with these:\n\n".into() };
+        let head = if done > 0 { format!("Use the repaired copy: it already takes care of {done} of the {} problems. {head}", issues.len()) } else { head };
         return format!("{head}{}\n\nAsk about any of them by number for the exact fix.", top.iter().map(|f| format!("- {}", line_of(f))).collect::<Vec<_>>().join("\n"));
     }
     if has(&["score", "rating", "points"]) {
         let sc = &r["scores"];
-        return format!("Your code scores {} out of 100. The added files take it to {}, connecting them to {}, and the suggested code changes to about {}. The biggest single drag is {}.", sc["before"], sc["now"], sc["switched_on"], sc["with_patch"], line_of(&issues[0]));
+        let after = &r["compare"]["safety"]["after"];
+        return format!("Your code scores {} out of 100.{} What pulls it down most is {}.", sc["before"], if after.is_u64() && *after != sc["before"] { format!(" The repaired copy scores {after}.") } else { String::new() }, line_of(&issues[0]));
     }
     "That isn't something this scan can answer. I can tell you what to fix first, which keys are exposed, how to switch on the added files, whether the repairs broke anything, how your score is made up, or explain any finding by number, like #1.".into()
 }

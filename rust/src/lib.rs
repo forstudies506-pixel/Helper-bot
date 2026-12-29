@@ -32,12 +32,19 @@ pub mod web;
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
+fn now() -> i64 { SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) as i64 }
+
+/// The date as many days from now, as "YYYY-MM-DD" (UTC).
+pub fn day(ahead: i64) -> String { date(now().div_euclid(86400) + ahead) }
+
 /// Current UTC timestamp as "YYYY-MM-DD HH:MM", with no external date crate.
 pub fn nowstamp() -> String {
-    let secs = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) as i64;
-    let days = secs.div_euclid(86400);
+    let secs = now();
     let rem = secs.rem_euclid(86400);
-    let (h, mi) = (rem / 3600, (rem % 3600) / 60);
+    format!("{} {:02}:{:02}", date(secs.div_euclid(86400)), rem / 3600, (rem % 3600) / 60)
+}
+
+fn date(days: i64) -> String {
     // civil date from days since 1970-01-01 (Howard Hinnant's algorithm)
     let z = days + 719468;
     let era = if z >= 0 { z } else { z - 146096 } / 146097;
@@ -49,5 +56,5 @@ pub fn nowstamp() -> String {
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = if m <= 2 { y + 1 } else { y };
-    format!("{y:04}-{m:02}-{d:02} {h:02}:{mi:02}")
+    format!("{y:04}-{m:02}-{d:02}")
 }

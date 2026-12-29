@@ -4,37 +4,50 @@ const $ = (id) => document.getElementById(id);
 const form = $('form'), urlInput = $('url'), go = $('go');
 const runSec = $('run'), resultSec = $('result');
 
+const APP = { on: false }; // filled in when this page is the app on someone's own computer (see own.js)
+const GONE = () => (APP.on ? 'Helper Bot isn’t answering. If it was closed, open it again from its icon.' : 'The connection was lost. Check your internet and try again.');
+// One place that talks to the server, so every failure is said in words that help.
+async function api(path, body, method) {
+  let r;
+  try { r = await fetch(path, body === undefined && !method ? undefined : { method: method || 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) }); } catch { throw new Error(GONE()); }
+  const v = await r.json().catch(() => null);
+  if (!r.ok) throw Object.assign(new Error((v && v.error) || (r.status >= 500 ? 'Helper Bot had a problem just now. Try again in a minute.' : 'That didn’t work. Load the page again and try once more.')), { status: r.status });
+  return v;
+}
+
 form.addEventListener('submit', async (e) => {
   e.preventDefault();
   const url = urlInput.value.trim();
-  if (!url) return;
-  go.disabled = true;
-  resultSec.classList.add('hidden');
   runSec.classList.remove('hidden');
-  $('run-error').classList.add('hidden');
-  $('run-repo').textContent = 'Starting…';
-  $('run-meta').textContent = '';
+  resultSec.classList.add('hidden');
   Show.stop();
+  polling = '';
   hideProfileConfirm();
   $('show').classList.add('hidden');
-  runSec.scrollIntoView({ behavior: Prefs.calm() ? 'auto' : 'smooth', block: 'center' });
+  $('run-error').classList.add('hidden');
+  $('run-meta').textContent = '';
+  if (!url) { $('run-repo').textContent = ''; showError(APP.on ? 'Paste a GitHub link first, or choose a folder.' : 'Paste the link of your GitHub project first.'); return urlInput.focus(); }
+  go.disabled = true;
+  $('run-repo').textContent = 'Starting…';
+  const near = () => runSec.scrollIntoView({ behavior: Prefs.calm() ? 'auto' : 'smooth', block: 'center' });
+  near();
   try {
-    const r = await fetch('/api/jobs', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url }),
-    });
-    const data = await r.json();
-    if (!r.ok) throw new Error(data.error || 'Could not start.');
+    const data = await api('/api/jobs', { url });
     watch(data.id, data.repo);
-    runSec.scrollIntoView({ behavior: Prefs.calm() ? 'auto' : 'smooth', block: 'center' });
+    near();
   } catch (err) {
+    $('run-repo').textContent = '';
     showError(err.message);
     go.disabled = false;
   }
 });
 
-function showError(msg) {
+// `again` is what to try once more, when trying again can help.
+function showError(msg, again) {
   const e = $('run-error');
-  e.textContent = msg;
+  e.replaceChildren(msg);
+  if (/\bapp\b/.test(msg) && !APP.on) { const a = el('a', null, 'Get the app'); a.href = '#app'; e.append(' ', a); }
+  if (again) { const b = el('button', 'linkish', 'Try again'); b.type = 'button'; b.onclick = again; e.append(' ', b); }
   e.classList.remove('hidden');
 }
 
@@ -45,31 +58,36 @@ function watch(id, repo, saved) {
   Show.start(id, repo, {
     async onAsk() {
       const det = this.detection || {}, host = Prefs.get('host') === 'detect' ? det.host : Prefs.get('host');
-      if (Prefs.get('confirm') === 'auto' && det.confident) { try { await chooseProfile(id, det.detected, host); poll(id); } catch (e) { showError(e.message); } return; }
+      if (Prefs.get('confirm') === 'auto' && det.confident) { try { await chooseProfile(id, det.detected, host); poll(id); } catch (e) { showError(e.message); go.disabled = false; } return; }
       renderProfileConfirm(id, { ...det, host });
-      notifyDone('One question before hardening', 'What kind of project is this?');
+      notifyDone('One question first', 'What kind of project is this?');
     },
-    onDone(j) { hideProfileConfirm(); renderResult(j, saved); go.disabled = false; if (!saved) resultSec.scrollIntoView({ behavior: Prefs.calm() ? 'auto' : 'smooth', block: 'start' }); },
+    onDone(j) { hideProfileConfirm(); $('show').classList.add('hidden'); renderResult(j, saved); go.disabled = false; if (!saved) resultSec.scrollIntoView({ behavior: Prefs.calm() ? 'auto' : 'smooth', block: 'start' }); },
   });
   poll(id);
 }
 
-let polling = '';
+let polling = '', missed = 0;
 async function poll(id) {
   polling = id;
+  const retry = () => form.requestSubmit();
   try {
-    const r = await fetch(`/api/jobs/${id}?have=${Show.have()}`);
+    const j = await api(`/api/jobs/${id}?have=${Show.have()}`);
     if (polling !== id) return;
-    if (r.status === 404) throw new Error('The scan is no longer on the server. Start it again.');
-    const j = await r.json();
-    if (j.status === 'error') { Show.stop(); $('show').classList.add('hidden'); Screen.set(null); showError(j.error || 'Something went wrong.'); go.disabled = false; return; }
+    missed = 0;
+    if (j.status === 'error') { Show.stop(); $('show').classList.add('hidden'); Screen.set(null); go.disabled = false; return showError(j.error || 'Something went wrong.', retry); }
     Show.feed(j);
     // When the project type needs confirming, the answer starts this again.
     if (j.status === 'running') setTimeout(() => polling === id && poll(id), 500);
   } catch (err) {
+    if (polling !== id) return;
+    // A short break in the connection isn't the end: the work goes on without us.
+    if (err.status !== 404 && ++missed < 8) return setTimeout(() => polling === id && poll(id), 400 * missed);
+    missed = 0;
     Show.stop();
-    showError('Lost contact with the server. ' + err.message);
+    $('show').classList.add('hidden');
     go.disabled = false;
+    showError(err.status === 404 ? 'This scan is no longer on the server. Start it again.' : err.message, retry);
   }
 }
 
@@ -82,7 +100,7 @@ const Screen = {
     if (!v || typeof v.repo !== 'string') return;
     const j = v.job ? await fetch(`/api/jobs/${encodeURIComponent(v.job)}?have=clone,leaks,map,harden,verify`).then((r) => (r.ok ? r.json() : null)).catch(() => null) : null;
     const rec = (await Saved.all().catch(() => [])).find((r) => r.repo === v.repo);
-    if (j && (j.status === 'running' || j.status === 'awaiting_profile')) { urlInput.value = 'https://github.com/' + v.repo; go.disabled = true; runSec.classList.remove('hidden'); return watch(v.job, v.repo); }
+    if (j && (j.status === 'running' || j.status === 'awaiting_profile')) { urlInput.value = APP.on ? '' : 'https://github.com/' + v.repo; go.disabled = true; runSec.classList.remove('hidden'); return watch(v.job, v.repo); }
     if (j && j.status === 'done') return renderResult(j, (rec && (await Saved.full(rec))) || undefined);
     if (rec && rec.full) return openSaved(rec, true);
     Screen.set(null);
@@ -90,8 +108,7 @@ const Screen = {
 };
 
 async function chooseProfile(id, profile, host) {
-  const r = await fetch('/api/jobs/' + id + '/profile', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ profile, host }) });
-  if (!r.ok) { const e = await r.json().catch(() => ({})); throw new Error(e.error || 'Could not start hardening.'); }
+  await api('/api/jobs/' + id + '/profile', { profile, host });
 }
 
 let _profileShownFor = null;
@@ -155,20 +172,20 @@ function renderProfileConfirm(id, det) {
   });
   box.append(where);
 
-  const btn = el('button', 'pc-go glass', 'Harden this project');
+  const btn = el('button', 'pc-go glass', 'Yes, go on');
   btn.type = 'button';
   btn.addEventListener('click', async () => {
     const sel = grid.querySelector('.pc-opt.sel');
     const slug = sel ? sel.dataset.slug : chosen;
     btn.disabled = true;
-    btn.textContent = 'Hardening…';
+    btn.textContent = 'Starting…';
     try {
       await chooseProfile(id, slug, (where.querySelector('input:checked') || {}).value);
       hideProfileConfirm();
       poll(id);
     } catch (err) {
       btn.disabled = false;
-      btn.textContent = 'Harden this project';
+      btn.textContent = 'Yes, go on';
       showError(err.message);
     }
   });
@@ -194,99 +211,117 @@ function renderResult(j, saved) {
     again.type = 'button';
     again.onclick = () => startScan(saved.url);
     $('from-saved').replaceChildren(`Your saved results for ${saved.repo} from ${new Date(saved.at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}. `, again);
-  } else notifyDone('Scan finished', `${d.repo}: ${d.scores.before} out of 100.`);
-  $('run-meta').textContent = `${d.ref} · ${d.commit} · ${(d.zip_bytes / 1024).toFixed(0)} KB`;
+  } else notifyDone('Your results are ready', `${d.repo}: ${d.scores.before} out of 100.`);
+  $('run-meta').textContent = [d.ref, d.commit].filter(Boolean).join(', ');
   resultSec.classList.remove('hidden');
+  resultSec.classList.remove('all');
 
-  const tailored = d.profile && d.profile.label ? `${d.profile.label}${d.profile.stack ? ` (${d.profile.stack})` : ''} · ` : '';
-  $('proof-sub').textContent =
-    `${tailored}${d.files_checked} files checked, ${d.files_changed} changed · ${d.added.length} files added · ${d.total} findings across ${d.entry_points} entry points`;
-  const dl = $('download');
-  if (j.download) dl.setAttribute('href', j.download);
-  dl.setAttribute('download', '');
-  dl.classList.toggle('hidden', !j.download);
-  dl.onclick = () => logWork('Downloaded the hardened copy');
-
-  const ap = d.applied || { files: [], connected: [] };
-  $('applied').classList.toggle('hidden', !j.download_applied);
-  if (j.download_applied) {
-    $('download-applied').href = j.download_applied;
-    $('applied-sub').textContent = `This copy also has ${plural(ap.files.length, 'file')} edited for you: ${ap.files.slice(0, 4).join(', ')}${ap.files.length > 4 ? '…' : ''}.` + (ap.connected.length ? ` ${ap.connected.map((p) => p.split('/').pop()).join(' and ')} ${ap.connected.length === 1 ? 'is' : 'are'} already connected.` : '') + (ap.settings.length ? ` Set ${ap.settings.join(', ')} before you start it.` : '') + ' It has not been run, so test it first. Your repository stays as it is.';
-  }
   renderScore(d);
+  renderGet(j, d);
   renderCompare(d);
+  Real.draw(j, d);
   renderLeaks(d);
   renderSecond(d);
   openDesk(j, d, saved);
 
-  // added files
   $('added-n').textContent = d.added.length;
-  const added = $('added');
-  added.innerHTML = '';
-  d.added.forEach((a) => {
-    const li = el('li');
-    li.append(el('div', 'p', a.path), el('div', 't', a.title));
-    added.appendChild(li);
-  });
-  const steps = [];
-  d.added.forEach((a) => (a.switch_on || []).forEach((s) => steps.push(s)));
-  const sw = $('switch');
-  if (steps.length) {
-    sw.classList.remove('hidden');
-    const ol = $('switch-steps');
-    ol.innerHTML = '';
-    steps.forEach((s) => { const li = el('li'); li.append(frag(s)); ol.appendChild(li); });
-  } else { sw.classList.add('hidden'); }
+  $('added').replaceChildren(...d.added.map((a) => { const li = el('li'); li.append(el('div', 'p', a.path), el('div', 't', a.title)); return li; }));
+  const steps = d.added.flatMap((a) => a.switch_on || []);
+  $('switch').classList.toggle('hidden', !steps.length);
+  $('switch-steps').replaceChildren(...steps.map((s) => { const li = el('li'); li.append(frag(s)); return li; }));
   $('added-notes').replaceChildren(...(d.notes || []).map((n) => el('p', null, n)));
 
-  // code changes
-  $('code-n').textContent = d.code.length;
-  const code = $('code');
-  code.innerHTML = '';
-  d.code.forEach((f) => {
-    const li = el('li', f.severity);
-    const cap = el('div', 'cap');
-    cap.append(el('span', 'sev', f.severity), el('span', 'ttl', f.title));
-    li.append(cap, el('div', 'where', (f.file || '') + (f.line ? ':' + f.line : '') + (f.cwe ? ' · ' + f.cwe : '')));
-    const sure = sureTag(f);
-    if (sure) { const p = el('p', 'surely'); p.append(sure); if (f.why) p.append(' ' + f.why); li.append(p); }
-    if (f.route && f.route.length > 1) li.append(routeList(f.route));
-    li.append(el('div', 'how', f.fix));
-    if (f.tried) li.append(el('div', 'how', `We tried to repair this for you and took it back: ${f.tried.replace(/`/g, '')}.`));
-    const sug = f.suggested || f.example;
-    if (sug) li.append(el('div', 'sug', sug));
-    if (f.rotate) li.append(el('div', 'how', '↻ Rotate this credential — moving it does not un-leak the old value.'));
-    code.appendChild(li);
-  });
-
-  // outside-the-code actions
-  const out = $('outside');
-  out.innerHTML = '';
-  // Leaked keys have their own panel above.
-  const shown = new Set((d.leaks || []).flatMap((l) => l.places.map(where)));
-  const outside = d.outside.filter((f) => !shown.has(where(f)));
-  if (outside.length) {
-    out.append(el('h4', null, 'Outside the code (' + outside.length + ')'));
-    const ul = el('ul');
-    outside.forEach((f) => ul.appendChild(el('li', null, `${f.title} (${where(f)}): ${f.fix}`)));
-    out.appendChild(ul);
-  }
-
   // Findings in tests, docs and examples: worth a glance, but not holes in the running app.
-  if (d.aside && d.aside.total) {
-    const box = el('details', 'aside');
-    box.append(el('summary', null, `${plural(d.aside.total, 'finding')} in tests, docs and examples`),
-      el('p', null, 'These files don’t run on your site, so they don’t affect the score. Check them if people copy your examples.'));
-    const ul = el('ul');
-    d.aside.kinds.forEach((k) => ul.append(el('li', null, `${k.count} × ${k.title}: ${k.where.join(', ')}${k.count > k.where.length ? '…' : ''}`)));
-    box.append(ul);
-    out.append(box);
-  }
-
+  const side = d.aside || { total: 0, kinds: [] };
+  $('fold-aside').classList.toggle('hidden', !side.total);
+  $('aside-n').textContent = side.total;
+  $('aside-list').replaceChildren(...side.kinds.map((k) => el('li', null, `${k.count} × ${k.title}: ${k.where.join(', ')}${k.count > k.where.length ? '…' : ''}`)));
   $('report').textContent = d.report_md || '';
+  document.querySelectorAll('.folds>details').forEach((x) => { x.open = Prefs.get('details'); });
   resultSec.scrollIntoView({ behavior: Prefs.calm() ? 'auto' : 'smooth', block: 'start' });
 }
 
+// The one thing to do next: take the repaired copy, or put the repairs into the folder they came from.
+function renderGet(j, d) {
+  const ap = d.applied || { files: [], connected: [], settings: [] }, whole = !!j.download_applied, dl = $('download'), plain = $('download-plain'), put = $('put');
+  const own = APP.on && !!d.folder && !!j.id;
+  dl.classList.toggle('hidden', !j.download);
+  dl.classList.toggle('second-best', own);
+  dl.textContent = whole ? 'Download the repaired copy' : 'Download with the added files';
+  if (j.download) { dl.href = whole ? j.download_applied : j.download; dl.setAttribute('download', ''); }
+  dl.onclick = () => logWork('Downloaded the repaired copy');
+  plain.classList.toggle('hidden', !(j.download && whole) || own);
+  if (j.download) { plain.href = j.download; plain.setAttribute('download', ''); }
+  plain.onclick = () => logWork('Downloaded only the added files');
+  put.classList.toggle('hidden', !own);
+  put.disabled = false;
+  const what = `${ap.files.length ? `${plural(ap.files.length, 'file')} of yours changed, ` : ''}${plural(d.added.length, 'file')} added.`;
+  const set = ap.settings.length ? ` Before you start it, set ${ap.settings.join(', ')}.` : '';
+  const note = $('get-note');
+  note.textContent = j.download || own ? `${what}${set}` : 'The download is gone. Scan the project again to get it.';
+  put.onclick = async () => {
+    put.disabled = true;
+    try {
+      const r = await api(`/api/jobs/${j.id}/put`, {});
+      logWork('Put the repairs into the folder');
+      const back = button('Take them out again', 'linkish', async () => {
+        back.disabled = true;
+        try { const u = await api('/api/app/undo', { id: r.id }); logWork('Took the repairs out of the folder'); note.textContent = taken(u); put.disabled = false; } catch (e) { back.disabled = false; note.append(' ' + e.message); }
+      });
+      note.replaceChildren(`Done: ${plural(r.changed, 'file')} changed and ${r.added} added in ${r.folder}.${set} `, back);
+    } catch (e) { note.textContent = e.message; put.disabled = false; }
+  };
+}
+const taken = (u) => (u.kept.length ? `Your folder is back as it was, except ${u.kept.join(', ')}: you edited ${u.kept.length === 1 ? 'it' : 'them'} since, so ${u.kept.length === 1 ? 'it was' : 'they were'} left alone. The old ${u.kept.length === 1 ? 'version is' : 'versions are'} in ${u.backup}.` : 'Your folder is back as it was.');
+
+/* ---- the real test: only in the app, because it runs the project's own code ---- */
+const Real = {
+  turn: 0,
+  draw(j, d) {
+    this.turn++;
+    const box = $('try'), t = j.trial || {}, tried = !!(d.compare && d.compare.trial), edits = ((d.applied || {}).files || []).length;
+    $('try-steps').replaceChildren();
+    $('try-error').classList.add('hidden');
+    box.classList.toggle('hidden', !APP.on || !j.id || !edits);
+    if (box.classList.contains('hidden')) return;
+    $('try-text').textContent = d.folder
+      ? 'This runs your app and its own tests twice in a temporary folder: once as it was, once repaired. What it needs is installed there first. Your folder isn’t touched.'
+      : 'This runs the project and its own tests twice in a temporary folder: once as it was, once repaired. What it needs is installed there first. Its code really runs on this computer, so only do this with a project you trust.';
+    $('try-go').textContent = tried ? 'Test it again' : 'Run the test';
+    $('try-go').onclick = async () => { try { await api(`/api/jobs/${j.id}/try`, {}); this.follow(j.id); } catch (e) { this.fail(e.message); } };
+    $('try-stop').onclick = () => { $('try-stop').disabled = true; api(`/api/jobs/${j.id}/stop`, {}).catch(() => {}); };
+    if (t.state === 'running') this.follow(j.id); else this.busy(false);
+    if (t.state === 'error') this.fail(t.error);
+  },
+  busy(on) { $('try-go').classList.toggle('hidden', on); $('try-stop').classList.toggle('hidden', !on); $('try-stop').disabled = false; $('try').classList.toggle('on', on); },
+  fail(text) { this.busy(false); $('try-error').textContent = text; $('try-error').classList.remove('hidden'); },
+  async follow(id) {
+    const mine = ++this.turn;
+    this.busy(true);
+    $('try-error').classList.add('hidden');
+    $('try-steps').replaceChildren();
+    for (let missed = 0; mine === this.turn;) {
+      let j = null;
+      try { j = await api(`/api/jobs/${id}?have=clone,leaks,map,harden,verify`); missed = 0; } catch (e) { if (++missed > 6) return this.fail(e.message); }
+      if (mine !== this.turn) return;
+      if (j) {
+        const list = $('try-steps'), steps = (j.trial || {}).steps || [];
+        steps.slice(list.children.length).forEach((s) => list.append(el('li', null, s.replace(/`/g, ''))));
+        if (!j.trial || j.trial.state !== 'running') {
+          if (j.trial && j.trial.state === 'done') {
+            notifyDone('The test is finished', j.repo);
+            renderScore(j.result); renderGet(j, j.result); renderCompare(j.result);
+            if (desk && desk.jobId === id) { desk.rec.result = j.result; desk.result.compare = j.result.compare; desk.result.issues = j.result.issues; const now = new Map(j.result.issues.map((i) => [i.id, i.solved])); desk.rec.issues.forEach((i) => { i.solved = !!now.get(i.id); }); renderTodo(); logWork('Ran the app and its tests, before and after'); }
+            $('compare').scrollIntoView({ behavior: Prefs.calm() ? 'auto' : 'smooth', block: 'start' });
+          }
+          $('try-go').textContent = 'Test it again';
+          return j.trial && j.trial.state === 'error' ? this.fail(j.trial.error) : this.busy(false);
+        }
+      }
+      await new Promise((ok) => setTimeout(ok, 500));
+    }
+  },
+};
 
 // Said only when it adds something: most findings are simply likely.
 function sureTag(f) {
@@ -340,38 +375,20 @@ function countUp(elm, to, ms) {
   })(performance.now());
 }
 
-// Current security rating (before) in the gauge, and the climb to the hardened score.
+// The score now, and how far the repaired copy gets.
 function renderScore(d) {
-  const sc = d.scores;
-  const C = 2 * Math.PI * 86;
-  const [col, verdict] = band(sc.before);
+  const sc = d.scores, C = 2 * Math.PI * 86, [col, word] = band(sc.before), after = Math.max(sc.before, d.compare ? d.compare.safety.after : sc.before);
+  const arc = (id, v) => { const a = $(id); a.style.transition = Prefs.calm() ? 'none' : ''; a.setAttribute('stroke-dashoffset', C); requestAnimationFrame(() => a.setAttribute('stroke-dashoffset', C * (1 - v / 100))); };
   $('arc').setAttribute('stroke', col);
-  $('arc').style.transition = Prefs.calm() ? 'none' : 'stroke-dashoffset 1.1s cubic-bezier(.3,.8,.3,1)';
-  $('arc').setAttribute('stroke-dashoffset', C);
-  requestAnimationFrame(() => $('arc').setAttribute('stroke-dashoffset', C * (1 - sc.before / 100)));
+  arc('arc', sc.before);
+  arc('arc2', after);
   countUp($('scoreNum'), sc.before, 1000);
-  const vt = $('vtag'); vt.textContent = verdict; vt.style.background = col;
-
-  $('fromLabel').textContent = 'from ' + sc.before;
-  $('plus').textContent = '+' + (sc.with_patch - sc.before);
-  countUp($('toNum'), sc.with_patch, 1100);
-
-  const rows = [
-    ['Now (your code)', sc.before, 'where the repo stands today'],
-    ['+ added files', sc.now, 'firewall, headers, CI — added, nothing changed'],
-    ['+ switch-on steps', sc.switched_on, 'connect the added files (2–3 lines)'],
-    ['+ code fixes', sc.with_patch, 'apply the suggested patch yourself'],
-  ];
-  const l = $('ladder'); l.innerHTML = '';
-  rows.forEach((r, i) => {
-    const row = el('div', 'lstep');
-    const fill = el('div', 'lfill');
-    const track = el('div', 'ltrack'); track.append(fill);
-    row.append(el('span', 'lk', r[0]), track, el('span', 'lv', String(r[1])));
-    row.title = r[2];
-    l.append(row);
-    setTimeout(() => { fill.style.width = r[1] + '%'; }, Prefs.calm() ? 0 : 120 * i + 200);
-  });
+  const vt = $('vtag'); vt.textContent = word; vt.style.background = col;
+  const [was, left] = d.compare ? d.compare.safety.problems : [d.total, d.total];
+  $('verdict').textContent = !was ? 'No open problems found' : after > sc.before ? `${sc.before} today, ${after} after the repairs` : `${sc.before} out of 100`;
+  $('verdict-sub').textContent = `${plural(d.files_checked, 'file')} checked. ` + (!was ? 'We still added protection you can use.'
+    : left < was ? `${was - left} of ${plural(was, 'problem')} ${was - left === 1 ? 'is' : 'are'} repaired in the copy.${left ? ` The ${left === 1 ? 'one' : left} left ${left === 1 ? 'needs' : 'need'} you.` : ''}`
+      : `${plural(was, 'problem')} found. ${was === 1 ? 'It needs' : 'They need'} a decision from you, so nothing was changed by itself.`);
 }
 
 // How safe and how fast, before and now. Older saved results don't have the numbers for it.
@@ -380,7 +397,7 @@ function renderCompare(d = compared) {
   compared = d;
   const on = Boolean(d && d.compare) && Prefs.get('graphs');
   $('compare').classList.toggle('hidden', !on);
-  if (on) drawCompare($('compare-body'), d.compare, { site: true, calm: Prefs.calm() });
+  if (on) drawCompare($('compare-body'), d.compare, { site: true, own: APP.on, calm: Prefs.calm() });
 }
 $('compare-hide').addEventListener('click', () => {
   Prefs.set('graphs', false);
@@ -445,8 +462,8 @@ function shortList(ul, more, items, n, draw) {
 
 function renderLeaks(d) {
   const leaks = d.leaks || [], h = d.history || {};
-  $('leaks-n').textContent = leaks.length;
-  const looked = h.commits
+  $('leaks-n').textContent = leaks.length || '';
+  const looked = h.why ? `Checked every file. ${h.why}` : h.commits
     ? `Checked every file and ${plural(h.commits, 'commit')} on this branch${h.complete ? '' : ' (older history was not read)'}.`
     : 'Checked every file. The git history was too large to read.';
   const doubted = leaks.filter((l) => l.likely_fake).length;
@@ -476,7 +493,7 @@ function renderLeaks(d) {
 /* ---- saved projects: the visitor's own browser, or their own server if it has a data folder ---- */
 // Records also arrive from files on the visitor's disk, so check their shape before using them.
 function goodRecord(r) {
-  return !!r && /^[\w.-]{1,100}\/[\w.-]{1,100}$/.test(r.repo) && /^https:\/\/github\.com\/[\w./-]+$/.test(r.url) && Number.isFinite(r.at) && Number.isFinite(r.score)
+  return !!r && /^[\w.-]{1,100}\/[\w.-]{1,100}$/.test(r.repo) && /^(https:\/\/github\.com\/[\w./-]+|folder:.+)$/.test(r.url) && Number.isFinite(r.at) && Number.isFinite(r.score)
     && Array.isArray(r.issues) && r.issues.every((i) => i && typeof i.id === 'string' && typeof i.title === 'string' && /^(critical|high|medium|low)$/.test(i.severity))
     && ['chat', 'log', 'scores'].every((k) => r[k] === undefined || Array.isArray(r[k]));
 }
@@ -560,7 +577,7 @@ async function renderSaved() {
   try { recs = await Saved.all(); } catch (e) { /* storage is blocked: the page still works, nothing is remembered */ }
   $('saved').classList.toggle('hidden', !recs.length);
   $('saved-list').replaceChildren(...recs.slice(0, 3).map((r) => {
-    const li = el('li'), left = r.issues.filter((i) => !i.done && !i.off).length;
+    const li = el('li'), left = r.issues.filter((i) => !i.done && !i.off && !i.solved).length;
     const open = el('button', 'linkish ttl', r.repo);
     open.type = 'button';
     open.onclick = () => openSaved(r);
@@ -572,7 +589,7 @@ async function renderSaved() {
 
 function startScan(url) {
   location.hash = '#scan';
-  urlInput.value = url;
+  urlInput.value = url.replace(/^folder:/, '');
   form.requestSubmit();
 }
 async function openSaved(r, stay) {
@@ -612,10 +629,10 @@ async function openDesk(job, d, saved) {
       repo: d.repo, url: d.url, at: Date.now(), score: d.scores.before,
       // Ticks are cleared on a new scan: if a finding is still here, it isn't fixed yet.
       // What someone marked as harmless stays marked: that doesn't change until the line does.
-      issues: d.issues.map((i) => ({ id: i.id, n: i.n, title: i.title, severity: i.severity, file: i.file, line: i.line, sure: i.sure, done: false, off: !!(old.get(i.id) || {}).off })),
+      issues: d.issues.map((i) => ({ id: i.id, n: i.n, title: i.title, severity: i.severity, file: i.file, line: i.line, sure: i.sure, solved: !!i.solved, done: false, off: !!(old.get(i.id) || {}).off })),
       chat: before ? before.chat || [] : [],
       scores: [...(before ? before.scores || [{ at: before.at, score: before.score }] : []), { at: Date.now(), score: d.scores.before }].slice(-30),
-      log: [...(before ? before.log || [] : []), { at: Date.now(), what: `Scanned: ${d.scores.before} out of 100, ${plural(d.issues.length, 'thing')} to do${gone ? `, ${gone} fixed since last time` : ''}` }].slice(-100),
+      log: [...(before ? before.log || [] : []), { at: Date.now(), what: `Scanned: ${d.scores.before} out of 100, ${plural(d.issues.filter((i) => !i.solved).length, 'thing')} to do${gone ? `, ${gone} fixed since last time` : ''}` }].slice(-100),
       result: d,
     },
   };
@@ -656,12 +673,32 @@ function setOff(i, off) {
   renderTodo();
 }
 
+// What is wrong, how to repair it, and how a visitor's value gets there.
+const reading = new Set();
+function howTo(f, i) {
+  const d = el('details', 'howto');
+  d.open = reading.has(i.id);
+  d.addEventListener('toggle', () => (d.open ? reading.add(i.id) : reading.delete(i.id)));
+  const top = el('summary', null, 'How to fix it');
+  d.append(top);
+  if (f.explain) d.append(el('p', null, f.explain));
+  d.append(el('p', null, f.fix));
+  if (f.rotate) d.append(el('p', null, 'Replace this key where it was issued. Moving it doesn’t undo the leak.'));
+  if (f.tried) d.append(el('p', null, `We tried to repair this for you and took it back: ${f.tried.replace(/`/g, '')}.`));
+  const sample = f.suggested || f.example;
+  if (sample) d.append(el('pre', 'sug', sample));
+  const sure = sureTag(f);
+  if (sure && f.why) { const p = el('p', 'surely'); p.append(sure, ' ' + f.why); d.append(p); }
+  if (f.route && f.route.length > 1) d.append(el('p', null, 'The way there:'), routeList(f.route));
+  return d;
+}
+
 function renderTodo() {
-  const mine = desk.rec.issues.filter((i) => !(Prefs.get('hideLow') && i.severity === 'low')), items = mine.filter((i) => !i.off), off = mine.filter((i) => i.off), left = items.filter((i) => !i.done).length;
+  const mine = desk.rec.issues.filter((i) => !(Prefs.get('hideLow') && i.severity === 'low')), items = mine.filter((i) => !i.off && !i.solved), done = mine.filter((i) => !i.off && i.solved), off = mine.filter((i) => i.off), left = items.filter((i) => !i.done).length;
   const without = scoreWithout(off);
   $('todo-n').textContent = left;
-  $('todo-sub').textContent = [desk.since, desk.unsaved ? 'This browser is blocking storage, so ticks won’t be remembered.' : 'Tick things off as you fix them. Scan again to confirm.', without == null ? '' : `Leaving out what you marked, your score is ${without}.`].filter(Boolean).join(' ');
-  const wide = $('todo-list').children.length > 8;
+  $('todo-sub').textContent = [desk.since, desk.unsaved ? 'This browser is blocking storage, so ticks won’t be remembered.' : (items.length ? 'Tick things off as you fix them. Scan again to confirm.' : 'Nothing. Scan again after big changes.'), without == null ? '' : `Leaving out what you marked, your score is ${without}.`].filter(Boolean).join(' ');
+  const wide = $('todo-list').children.length > 8, full = new Map((desk.result.issues || []).map((i) => [i.id, i]));
   shortList($('todo-list'), $('todo-more'), items, 8, (i) => {
     const li = el('li', i.severity + (i.done ? ' did' : ''));
     const label = el('label'), box = el('input');
@@ -672,6 +709,9 @@ function renderTodo() {
     if (sure) text.append(sure);
     text.append(el('span', 'where', where(i)));
     label.append(box, text);
+    const f = full.get(i.id), body = el('div', 'item');
+    body.append(label);
+    if (f) body.append(howTo(f, i));
     const act = el('div', 'acts'), ask = el('button', 'linkish', 'Explain'), no = el('button', 'linkish quiet', 'Not a problem');
     ask.type = no.type = 'button';
     ask.setAttribute('aria-label', 'Explain #' + i.n);
@@ -679,10 +719,14 @@ function renderTodo() {
     no.setAttribute('aria-label', `#${i.n} is not a problem`);
     no.onclick = () => { setOff(i, true); undoBar(`#${i.n} marked as not a problem.`, () => setOff(i, false)); };
     act.append(ask, no);
-    li.append(label, act);
+    li.append(body, act);
     return li;
   });
   if (wide && !$('todo-more').classList.contains('hidden')) $('todo-more').click();
+  const fixed = $('todo-done');
+  fixed.classList.toggle('hidden', !done.length);
+  fixed.querySelector('summary').textContent = `${plural(done.length, 'problem')} already repaired in the copy`;
+  fixed.querySelector('ul').replaceChildren(...done.map((i) => { const li = el('li'); li.append(`#${i.n} ${i.title} `, el('code', null, where(i))); if (full.get(i.id)) li.append(howTo(full.get(i.id), i)); return li; }));
   const bin = $('todo-off');
   bin.classList.toggle('hidden', !off.length);
   bin.querySelector('summary').textContent = `${off.length} marked as not a problem`;

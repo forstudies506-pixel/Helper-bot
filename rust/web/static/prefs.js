@@ -6,6 +6,7 @@ const Prefs = (() => {
   const DEFAULTS = {
     theme: 'ember', textSize: 'normal', headings: 'serif', motion: 'full', opening: 'always', backdrop: 'rich', glass: 'liquid', grid: true, graphs: true,
     host: 'detect', confirm: 'ask', hideLow: false, notify: false,
+    details: false,
     chat: true, model: 'auto', autoAI: false,
     keep: true, keepChats: true, zips: true, dropCopy: true,
   };

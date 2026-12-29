@@ -17,6 +17,7 @@
 .ba-lane{position:absolute;inset:1px var(--ba-room) 1px 0;overflow:hidden;border-left:1px solid var(--ba-before)}
 .ba-lane i{display:block;height:100%;border-radius:0 4px 4px 0;background:var(--ba-before);transition:transform .9s cubic-bezier(.2,.8,.2,1);will-change:transform}
 .ba-track.ba-after i{background:var(--ba-after)}
+.ba-track:not(.there) i{visibility:hidden}
 .ba-val{position:absolute;top:50%;font-size:.8rem;line-height:1;font-variant-numeric:tabular-nums;white-space:nowrap;color:var(--ink-2);opacity:0;transform:translateY(-50%);transition:opacity .35s .45s}
 .ba-track.ba-after .ba-val{color:var(--ink);font-weight:650}
 .ba-track.there .ba-val{opacity:1}

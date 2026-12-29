@@ -1,59 +1,162 @@
+# Builds the app for Windows, Mac and Linux, uses each one from start to quit on a real computer of that kind,
+# and publishes them when the version in rust/Cargo.toml has not been published yet.
 name: App
 on:
   push:
-    branches: [app-build]
+    branches: [main, app-build]
+    paths: ["rust/**", ".github/workflows/app.yml"]
 permissions:
   contents: read
+concurrency:
+  group: app-${{ github.ref }}
+  cancel-in-progress: true
 env:
   CARGO_TERM_COLOR: never
 jobs:
-  probe:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-14, macos-15, macos-26, macos-15-intel, macos-26-intel]
-    runs-on: ${{ matrix.os }}
-    steps:
-      - run: echo "::notice::here on ${{ matrix.os }} $(uname -m)"
   windows:
     runs-on: windows-latest
+    timeout-minutes: 60
     defaults:
       run:
         shell: bash
     env:
+      # Everything it needs is inside, so it runs on a fresh Windows.
       RUSTFLAGS: -C target-feature=+crt-static
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/cache@v4
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
         with:
           path: |
             rust/target
             ~/.cargo/registry
-          key: win-${{ hashFiles('rust/Cargo.lock') }}
+          key: win-${{ hashFiles('rust/Cargo.lock') }}-${{ github.sha }}
+          restore-keys: win-${{ hashFiles('rust/Cargo.lock') }}-
       - name: Build
         run: |
           cd rust
           cargo build --release --features window > build.log 2>&1 || { grep -E "^error" -A6 build.log | head -30 | sed 's/^/::error::/'; exit 1; }
+      - name: Use the app from start to quit
+        timeout-minutes: 15
+        run: python rust/tests/app_smoke.py "$PWD/rust/target/release/helper-bot-app.exe"
       - name: Tests
-        continue-on-error: true
+        timeout-minutes: 25
         run: |
           cd rust
-          cargo test --release --features window > test.log 2>&1 || true
-          grep -E "^test result|panicked at|FAILED$|^error" -A2 test.log | head -40 | sed 's/^/::notice::/'
-      - name: Use the app
-        run: python rust/tests/app_smoke.py "$PWD/rust/target/release/helper-bot-app.exe"
-      - name: Use the app from the command line
-        if: always()
-        run: python rust/tests/app_smoke.py "$PWD/rust/target/release/helperbot.exe"
-  linux:
-    runs-on: ubuntu-22.04
+          ok=0; cargo test --release > test.log 2>&1 || ok=1
+          grep -E "panicked at|FAILED$|^error" -A2 test.log | head -40 | sed 's/^/::error::/' || true
+          exit $ok
+      - name: Pack
+        run: |
+          mkdir out && cp rust/target/release/helper-bot-app.exe "out/Helper Bot.exe"
+          cd out && 7z a -tzip Helper-Bot-Windows.zip "Helper Bot.exe" > /dev/null
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows
+          path: out/Helper-Bot-Windows.zip
+          if-no-files-found: error
+  mac:
+    # This one is always free and can build for both kinds of Mac.
+    runs-on: macos-15-intel
+    timeout-minutes: 75
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/cache@v4
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
         with:
           path: |
             rust/target
             ~/.cargo/registry
-          key: linux-${{ hashFiles('rust/Cargo.lock') }}
+          key: mac-${{ hashFiles('rust/Cargo.lock') }}-${{ github.sha }}
+          restore-keys: mac-${{ hashFiles('rust/Cargo.lock') }}-
+      - name: Build for both kinds of Mac
+        run: |
+          rustup target add x86_64-apple-darwin aarch64-apple-darwin
+          cd rust
+          for t in x86_64-apple-darwin aarch64-apple-darwin; do
+            cargo build --release --bin helperbot --target $t > build.log 2>&1 || { grep -E "^error" -A6 build.log | head -30 | sed 's/^/::error::/'; exit 1; }
+          done
+          lipo -create -output helperbot-mac target/x86_64-apple-darwin/release/helperbot target/aarch64-apple-darwin/release/helperbot
+      - name: Pack
+        run: bash rust/app/pack-mac.sh rust/helperbot-mac "$(grep -m1 '^version' rust/Cargo.toml | cut -d'"' -f2)" out
+      - name: Use the app from start to quit
+        timeout-minutes: 15
+        run: |
+          mkdir fresh && ditto -x -k out/Helper-Bot-Mac.zip fresh
+          cat > opened.sh <<'S'
+          #!/bin/bash
+          exec open -n --env HELPERBOT_HOME="$HELPERBOT_HOME" --env HELPERBOT_NO_BROWSER=1 "$1"
+          S
+          python3 rust/tests/app_smoke.py bash opened.sh "$PWD/fresh/Helper Bot.app"
+      - name: Tests
+        timeout-minutes: 25
+        run: |
+          cd rust
+          ok=0; cargo test --release --target x86_64-apple-darwin > test.log 2>&1 || ok=1
+          grep -E "panicked at|FAILED$|^error" -A2 test.log | head -40 | sed 's/^/::error::/' || true
+          exit $ok
+      - uses: actions/upload-artifact@v7
+        with:
+          name: mac
+          path: out/Helper-Bot-Mac.zip
+          if-no-files-found: error
+  mac-arm:
+    # The newer kind of Mac. GitHub is often short of these, so nothing waits for it.
+    needs: mac
+    runs-on: macos-latest
+    timeout-minutes: 20
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: mac
+      - run: |
+          mkdir fresh && ditto -x -k Helper-Bot-Mac.zip fresh
+          python3 rust/tests/app_smoke.py "$PWD/fresh/Helper Bot.app/Contents/MacOS/helperbot"
+  linux:
+    # An older system on purpose, so that it runs on newer ones too.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
+        with:
+          path: |
+            rust/target
+            ~/.cargo/registry
+          key: linux-${{ hashFiles('rust/Cargo.lock') }}-${{ github.sha }}
+          restore-keys: linux-${{ hashFiles('rust/Cargo.lock') }}-
       - run: cd rust && cargo build --release
       - run: python3 rust/tests/app_smoke.py "$PWD/rust/target/release/helperbot"
+      - run: cd rust && cargo test --release
+      - run: |
+          mkdir -p "out/Helper Bot" && install -m755 rust/target/release/helperbot "out/Helper Bot/helper-bot"
+          tar -C out -czf out/Helper-Bot-Linux.tar.gz "Helper Bot"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux
+          path: out/Helper-Bot-Linux.tar.gz
+          if-no-files-found: error
+  publish:
+    needs: [windows, mac, linux]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: files
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v=v$(grep -m1 '^version' rust/Cargo.toml | cut -d'"' -f2)
+          if gh release view "$v" > /dev/null 2>&1; then echo "::notice::$v is out already"; exit 0; fi
+          cd files
+          sha256sum Helper-Bot-* > SHA256SUMS.txt
+          { cat ../rust/app/RELEASE.md; echo; echo '```'; cat SHA256SUMS.txt; echo '```'; } > ../notes.md
+          gh release create "$v" Helper-Bot-* SHA256SUMS.txt --target "$GITHUB_SHA" --title "Helper Bot ${v#v}" --notes-file ../notes.md
+          echo "::notice::$v is out"

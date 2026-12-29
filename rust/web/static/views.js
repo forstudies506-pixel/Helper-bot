@@ -1,12 +1,12 @@
 'use strict';
 /* ---- Scan, Projects, Settings ---- */
-const VIEWS = { scan: 'Helper Bot — your cybersecurity companion', projects: 'Projects — Helper Bot', settings: 'Settings — Helper Bot' };
+const VIEWS = { scan: document.title, projects: 'Projects: Helper Bot', settings: 'Settings: Helper Bot', app: 'Get the app: Helper Bot', privacy: 'Privacy: Helper Bot' };
 function showView(first) {
   const name = VIEWS[location.hash.slice(1)] ? location.hash.slice(1) : 'scan';
   for (const v in VIEWS) {
     $('view-' + v).hidden = v !== name;
     const a = document.querySelector(`.tabs [data-view=${v}]`);
-    if (v === name) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
+    if (a) { if (v === name) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); }
   }
   slide(document.querySelector('.tabs'), document.querySelector('.tabs [aria-current]'));
   document.title = VIEWS[name];
@@ -107,20 +107,20 @@ async function afterScan(job, d) {
   if (Folder.state !== 'ok' || !Prefs.get('zips') || !Prefs.get('keep') || !job.download) return;
   const mine = desk;
   try {
-    await Folder.saveZip(d.repo, 'hardened.zip', job.download);
-    if (job.download_applied) await Folder.saveZip(d.repo, 'hardened-with-changes.zip', job.download_applied);
+    await Folder.saveZip(d.repo, 'added-files-only.zip', job.download);
+    if (job.download_applied) await Folder.saveZip(d.repo, 'repaired-copy.zip', job.download_applied);
     await Folder.queue;
     if (Folder.state !== 'ok') return;
   } catch (e) { return Folder.lost(e); }
   const cfg = await Saved.config();
   let gone = false;
   // With an AI on the server, its answers need the scan to stay there.
-  if (Prefs.get('dropCopy') && !cfg.ai) gone = await fetch('/api/jobs/' + job.id, { method: 'DELETE' }).then((r) => r.ok).catch(() => false);
+  if (Prefs.get('dropCopy') && !cfg.ai && !APP.on) gone = await fetch('/api/jobs/' + job.id, { method: 'DELETE' }).then((r) => r.ok).catch(() => false);
   if (desk !== mine) return;
   const n = $('from-saved');
   n.textContent = `Saved to ${Folder.dir.name}/${Folder.name(d.repo)} on this computer.${gone ? ' The copy on our server has been deleted.' : ''}`;
   n.classList.remove('hidden');
-  if (gone) { mine.jobId = null; $('download').classList.add('hidden'); $('applied').classList.add('hidden'); }
+  if (gone) { mine.jobId = null; renderGet({}, d); $('get-note').textContent = 'The repaired copy is in that folder.'; }
 }
 
 function notifyDone(title, body) {
@@ -174,11 +174,11 @@ function renderProjects(recs) {
   const list = $('project-list');
   if (!recs.length) {
     const li = el('li', 'empty');
-    li.append(el('p', null, 'No projects yet. Scan a GitHub repository and it will show up here.'), button('Scan a repository', 'primary', () => { location.hash = '#scan'; urlInput.focus(); }));
+    li.append(el('p', null, 'No projects yet. Scan one and it will show up here.'), button('Scan a project', 'primary', () => { location.hash = '#scan'; urlInput.focus(); }));
     return list.replaceChildren(li);
   }
   list.replaceChildren(...recs.map((r) => {
-    const li = el('li'), done = r.issues.filter((i) => i.done && !i.off).length, left = r.issues.filter((i) => !i.off).length - done;
+    const li = el('li'), done = r.issues.filter((i) => i.done && !i.off && !i.solved).length, left = r.issues.filter((i) => !i.off && !i.solved).length - done;
     const main = el('div', 'pj-main'), facts = el('p', 'pj-facts');
     facts.append(`Scanned ${ago(r.at)}. `, left ? `${plural(left, 'thing')} to do` : 'Nothing left to do', done ? `, ${done} ticked off.` : '.');
     const kind = r.kind || (r.result && r.result.profile);
@@ -253,10 +253,10 @@ async function settingsList() {
     account.push([me.name, `Signed in as ${me.email}. Your projects are kept separately from anyone else’s in this browser.`, button('Sign out', 'linkish', () => { Account.signOut(); location.reload(); })]);
     const before = await Saved.signedOut().catch(() => []), mine = new Set((await Saved.all().catch(() => [])).map((r) => r.repo)), more = before.filter((r) => !mine.has(r.repo));
     if (more.length) account.push([`${plural(more.length, 'project')} from before you signed in`, more.slice(0, 3).map((r) => r.repo).join(', ') + (more.length > 3 ? '…' : ''), button('Add to my account', 'primary', async () => { for (const r of more) await Saved.put(await Saved.signedOutFull(r)); renderSaved(); renderSettings(); })]);
-  } else if (cfg.google) account.push(['Sign in with your Google account', 'Keeps your projects apart from other people’s on a shared computer. Google tells this browser your name and email. We never receive or store them.', button('Continue with Google', 'primary', () => Account.signIn(cfg.google))]);
-  else account.push(['Google sign-in isn’t set up on this site yet', 'Everything else works without an account.', null]);
+  } else account.push(['Sign in with your Google account', 'Keeps your projects apart from other people’s on a shared computer. Google tells this browser your name and email. We never receive or store them.', button('Continue with Google', 'primary', () => Account.signIn(cfg.google))]);
+  const mine = APP.on ? [['Repairs', await putRows().catch(() => [])]] : cfg.google || me ? [['Account', account]] : [];
   return [
-    ['Account', account],
+    ...mine,
     ['Look', [
       ['Colours', 'You can also use the round button at the top.', pick('theme', [['ember', 'Black and orange'], ['paper', 'White and orange'], ['device', 'Match my device']], 'colours')],
       ['Text size', '', pick('textSize', [['small', 'Small'], ['normal', 'Normal'], ['large', 'Large']])],
@@ -267,10 +267,11 @@ async function settingsList() {
       ['Background', '', pick('backdrop', [['rich', 'Gradient and grain'], ['simple', 'Simple']])],
       ['Background grid', '', flip('grid')],
       ['Before and after graphs', 'Shown with every result.', flip('graphs', () => renderCompare())],
+      ['Open all details under the results', 'The added files, how sure we are, and the full report.', flip('details', (on) => document.querySelectorAll('.folds>details').forEach((x) => { x.open = on; }))],
     ]],
     ['Scanning', [
-      ['Where your projects run', 'Decides whether firewall and nginx files are added.', pick('host', [['detect', 'Work it out'], ['managed', 'Hosting service'], ['own', 'My own server']])],
-      ['Check the project type with me', 'Off: when the evidence is clear, hardening starts without asking.', { key: 'confirm', on: 'ask', off: 'auto' }],
+      ['Where your projects run', 'Decides whether files for your own server, such as a firewall, are added.', pick('host', [['detect', 'Work it out'], ['managed', 'Hosting service'], ['own', 'My own server']])],
+      ['Check the project type with me', 'Off: when it is clear what your project is, the scan goes on without asking.', { key: 'confirm', on: 'ask', off: 'auto' }],
       ['Hide low-priority to-dos', 'They stay in the report.', flip('hideLow', () => desk && renderTodo())],
       ['Tell me when a scan finishes', 'Shows a notification if you are in another tab.', flip('notify', async (on) => {
         if (!on) return;
@@ -293,10 +294,10 @@ async function settingsList() {
         })]] : []),
     ]],
     ['Saving and privacy', [
-      ['Keep my projects', cfg.storage === 'server' ? 'Saved in this server’s own database.' : 'In this browser, and in your folder if you chose one under Projects. Never on our server.', flip('keep', () => drawFolder())],
+      ['Keep my projects', cfg.storage === 'server' ? 'Saved in this server’s own database.' : 'In this browser, and in your folder if you chose one under Projects. Never with us.', flip('keep', () => drawFolder())],
       ['Keep my chats', 'With each project.', flip('keepChats')],
-      ['Save downloads to my folder', 'The hardened copy goes straight there after each scan.', flip('zips')],
-      ['Delete our copy straight away', 'As soon as your files are in your folder. Otherwise it is deleted after about an hour.', flip('dropCopy')],
+      ['Save downloads to my folder', 'The repaired copy goes straight there after each scan.', flip('zips')],
+      ...(APP.on ? [] : [['Delete our copy straight away', 'As soon as your files are in your folder. Otherwise it is deleted after about an hour.', flip('dropCopy')]]),
       ['Backup', 'One file with all of your projects.', button('Download', 'linkish', exportAll), button('Add from a backup', 'linkish', importAll)],
       ['Delete everything here', 'Projects, chats and settings in this browser. Files in your own folder stay.', button('Delete', 'linkish danger', async (e) => {
         const b = e.currentTarget;
@@ -394,6 +395,8 @@ pill(document.querySelector('.tabs'), () => document.querySelector('.tabs [aria-
 if (Account.problem) say('settings-note', Account.problem);
 // The opening scene waits for this.
 window.helperbotReady = (async () => {
+  const cfg = await Saved.config();
+  if (cfg.app) beTheApp(); else if (cfg.download) drawGetApp(cfg);
   await Promise.all([drawAccount(), renderSettings()]);
   await renderSaved();
   Folder.init().then(renderSaved);
@@ -406,6 +409,7 @@ let asked = Date.now();
 document.addEventListener('visibilitychange', async () => {
   if (document.hidden || Date.now() - asked < 300000) return;
   asked = Date.now();
+  if (APP.on) return;
   const v = await fetch('/api/config').then((r) => r.json()).then((c) => c.version).catch(() => null);
   if (v && v !== document.documentElement.dataset.version) $('update').classList.remove('hidden');
 });

@@ -27,6 +27,7 @@ const SCRIPTS: &[(&str, &str)] = &[
     ("/static/glass.js", include_str!("../web/static/glass.js")),
     ("/static/live.js", include_str!("../web/static/live.js")),
     ("/static/graph.js", include_str!("../web/static/graph.js")),
+    ("/static/own.js", include_str!("../web/static/own.js")),
     ("/static/views.js", include_str!("../web/static/views.js")),
     ("/static/device.js", include_str!("../web/static/device.js")),
     ("/static/wllama.js", include_str!("../web/vendor/wllama.js")),
@@ -39,12 +40,32 @@ const WASM: &[(&str, &[u8])] = &[
     ("/static/wllama-compat.wasm", include_bytes!("../web/vendor/wllama-compat.wasm.gz")),
 ];
 
+const MISSING_HTML: &str = include_str!("../web/static/missing.html");
+const FONTS: &[(&str, &[u8])] = &[
+    ("/static/fraunces.woff2", include_bytes!("../web/vendor/fonts/fraunces.woff2")),
+    ("/static/fraunces-italic.woff2", include_bytes!("../web/vendor/fonts/fraunces-italic.woff2")),
+    ("/static/hanken.woff2", include_bytes!("../web/vendor/fonts/hanken.woff2")),
+    ("/static/jetbrains.woff2", include_bytes!("../web/vendor/fonts/jetbrains.woff2")),
+];
+const SHARE_PNG: &[u8] = include_bytes!("../web/static/share.png");
+const SOURCE: &str = "https://github.com/forstudies506-pixel/Helper-bot";
+
+/// Where this site lives, as its host tells us. Links that leave the site, such as a preview in a chat, need it.
+fn site() -> Option<String> { std::env::var("RENDER_EXTERNAL_URL").ok().or_else(|| std::env::var("HELPERBOT_SITE").ok()).map(|u| u.trim().trim_end_matches('/').to_string()).filter(|u| u.starts_with("https://") && !u.contains(['"', '<', ' '])) }
+
+/// What a chat or a search engine shows of this site.
+fn share() -> String {
+    let Some(at) = site() else { return String::new() };
+    let (name, text) = ("Helper Bot: finds and repairs the security holes in your project", "Paste a GitHub link. See what is wrong, get a repaired copy that was tested, and see before and after.");
+    format!("<link rel=\"canonical\" href=\"{at}/\">\n<meta property=\"og:type\" content=\"website\">\n<meta property=\"og:url\" content=\"{at}/\">\n<meta property=\"og:title\" content=\"{name}\">\n<meta property=\"og:description\" content=\"{text}\">\n<meta property=\"og:image\" content=\"{at}/share.png\">\n<meta property=\"og:image:width\" content=\"1200\">\n<meta property=\"og:image:height\" content=\"630\">\n<meta property=\"og:image:alt\" content=\"Helper Bot\">\n<meta name=\"twitter:card\" content=\"summary_large_image\">")
+}
+
 /// Changes whenever any part of the page does.
 fn version() -> &'static str {
     static V: OnceLock<String> = OnceLock::new();
     V.get_or_init(|| {
         let mut h = Sha256::new();
-        for t in [INDEX_HTML, STYLE_CSS, GRAPH_CSS, FAVICON].into_iter().chain(SCRIPTS.iter().map(|s| s.1)) { h.update(t.as_bytes()); }
+        for t in [INDEX_HTML, STYLE_CSS, GRAPH_CSS, FAVICON, MISSING_HTML].into_iter().chain(SCRIPTS.iter().map(|s| s.1)) { h.update(t.as_bytes()); }
         for w in WASM { h.update(w.1); }
         h.finalize().iter().take(6).map(|b| format!("{b:02x}")).collect()
     })
@@ -54,7 +75,7 @@ fn version() -> &'static str {
 /// so a repeat visit loads almost nothing and an update still arrives at once.
 fn index() -> &'static str {
     static H: OnceLock<String> = OnceLock::new();
-    H.get_or_init(|| rx(r#"((?:src|href)=")(/static/[\w.]+|/favicon\.svg)""#).replace_all(INDEX_HTML, format!("${{1}}${{2}}?v={}\"", version())).replace("<html ", &format!("<html data-version=\"{}\" ", version())))
+    H.get_or_init(|| rx(r#"((?:src|href)=")(/static/[\w.-]+\.(?:js|css)|/favicon\.svg)""#).replace_all(INDEX_HTML, format!("${{1}}${{2}}?v={}\"", version())).replace("<!--share-->", &share()).replace("<html ", &format!("<html data-version=\"{}\" ", version())))
 }
 
 fn asset(req: tiny_http::Request, kind: &str, body: &'static str) {
@@ -373,7 +394,7 @@ fn summarise(spec: &Spec, sha: &str, branch: &str, th: &threats::ThreatResult, h
     // One numbered to-do list for the page and the assistant. The id ignores the line number, so a
     // finding keeps its identity when code above it moves.
     let mut seen: HashMap<String, usize> = HashMap::new();
-    let issues: Vec<Value> = fs.iter().filter(|f| f.status != "fixed" && f.status != "hygiene" && f.status != "aside" && f.status != "cleared").enumerate().map(|(i, f)| {
+    let issues: Vec<Value> = fs.iter().filter(|f| f.status != "fixed" && f.status != "hygiene" && f.status != "aside" && f.status != "cleared" && f.rule != "PRJ-NO-CI").enumerate().map(|(i, f)| {
         let base = format!("{}|{}|{}", f.rule, f.file, f.snippet);
         let k = seen.entry(base.clone()).or_default();
         *k += 1;
@@ -382,6 +403,7 @@ fn summarise(spec: &Spec, sha: &str, branch: &str, th: &threats::ThreatResult, h
         v["n"] = json!(i + 1);
         v["id"] = json!(id);
         v["weight"] = json!(crate::model::weight(f));
+        v["solved"] = json!(hr.solved(f));
         v
     }).collect();
     let weight = fs.iter().filter(|f| f.counts()).map(crate::model::weight).fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
@@ -715,7 +737,7 @@ fn security_headers<R: Read>(mut resp: Response<R>) -> Response<R> {
             .map(|u| u.split('/').take(3).collect::<Vec<_>>().join("/")).filter(|o| !o.contains([' ', ';', ','])).collect();
         from.dedup();
         if from.iter().any(|o| o == "https://huggingface.co") { from.push("https://*.hf.co".into()); }
-        format!("default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; worker-src 'self' blob:; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self' blob: {}; frame-ancestors 'none'; base-uri 'none'; form-action 'self'", from.join(" "))
+        format!("default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; worker-src 'self' blob:; style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src 'self' blob: {}; frame-ancestors 'none'; base-uri 'none'; form-action 'self'", from.join(" "))
     }).as_bytes());
     add(&mut resp, b"X-Content-Type-Options", b"nosniff");
     add(&mut resp, b"X-Frame-Options", b"DENY");
@@ -750,6 +772,16 @@ fn handle(req: tiny_http::Request, jobs: &Jobs, recent: &Recent, work: &Path, st
             }
             let _ = req.respond(security_headers(r));
             return;
+        }
+        // Named by what they are and never changed, so a browser may keep them for good.
+        if let Some((_, body)) = FONTS.iter().find(|f| f.0 == path) { return bytes(req, "font/woff2", "public, max-age=31536000, immutable", body); }
+        if path == "/share.png" { return bytes(req, "image/png", "public, max-age=86400", SHARE_PNG); }
+        if app::here().is_none() {
+            let text = |req: tiny_http::Request, t: String| { let mut r = Response::from_string(t); r.add_header(Header::from_bytes(&b"Cache-Control"[..], &b"public, max-age=3600"[..]).unwrap()); let _ = req.respond(security_headers(r)); };
+            let at = site();
+            if path == "/robots.txt" { return text(req, format!("User-agent: *\nDisallow: /api/\n{}", at.map(|a| format!("Sitemap: {a}/sitemap.xml\n")).unwrap_or_default())); }
+            if let ("/sitemap.xml", Some(a)) = (path.as_str(), &at) { return bytes(req, "application/xml", "public, max-age=3600", format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\"><url><loc>{a}/</loc></url></urlset>\n").as_bytes()); }
+            if path == "/.well-known/security.txt" { return text(req, format!("Contact: {SOURCE}/security\nExpires: {}T00:00:00Z\nPreferred-Languages: en\n", crate::day(180))); }
         }
         if path == "/api/config" {
             let ai = assistant::Model::from_env().map(|m| m.describe());
@@ -802,7 +834,19 @@ fn handle(req: tiny_http::Request, jobs: &Jobs, recent: &Recent, work: &Path, st
     if path == "/api/records" {
         return records(req, method, store);
     }
-    let _ = req.respond(security_headers(Response::from_string("not found").with_status_code(404)));
+    if method == Method::Get && !path.starts_with("/api/") && !path.starts_with("/static/") {
+        let mut r = Response::from_string(MISSING_HTML).with_status_code(404);
+        r.add_header(Header::from_bytes(&b"Content-Type"[..], &b"text/html; charset=utf-8"[..]).unwrap());
+        let _ = req.respond(security_headers(r));
+        return;
+    }
+    plain(req, 404, "not found")
+}
+
+fn bytes(req: tiny_http::Request, kind: &str, keep: &str, body: &[u8]) {
+    let mut r = Response::from_data(body.to_vec());
+    for (k, v) in [("Content-Type", kind), ("Cache-Control", keep)] { r.add_header(Header::from_bytes(k.as_bytes(), v.as_bytes()).unwrap()); }
+    let _ = req.respond(security_headers(r));
 }
 
 /// What to say about an address that isn't a project on GitHub.
@@ -826,7 +870,7 @@ fn create(mut req: tiny_http::Request, jobs: &Jobs, recent: &Recent, work: &Path
     };
     let ip = client_ip(&req);
     {
-        let mut rec = recent.lock().unwrap();
+        let mut rec = lock(recent);
         let now = Instant::now();
         let q = rec.entry(ip).or_default();
         q.retain(|t| now.duration_since(*t) < Duration::from_secs(3600));
@@ -924,7 +968,7 @@ fn ask(mut req: tiny_http::Request, jobs: &Jobs, recent: &Recent, id: &str) {
     let model = assistant::Model::from_env();
     {
         // The second limit covers everyone together, so a shared model can't run up a surprise bill.
-        let mut rec = recent.lock().unwrap();
+        let mut rec = lock(recent);
         let now = Instant::now();
         let limits = [(format!("ask:{}", client_ip(&req)), env_usize("HELPERBOT_ASK_RATE", 60)), ("ask-model-total".to_string(), env_usize("HELPERBOT_AI_HOURLY", 300))];
         for (key, max) in limits.iter().take(if model.is_some() { 2 } else { 1 }) {
@@ -1072,9 +1116,12 @@ pub fn run(server: Server, work: PathBuf, store: Option<Arc<store::Store>>) {
     // reaper
     {
         let jobs = jobs.clone();
+        let recent = recent.clone();
         let ttl = limits().job_ttl;
         std::thread::spawn(move || loop {
             std::thread::sleep(Duration::from_secs(60));
+            // Who was here is forgotten after an hour, not just ignored.
+            lock(&recent).retain(|_, q| { q.retain(|t| t.elapsed() < Duration::from_secs(3600)); !q.is_empty() });
             let mut map = lock(&jobs);
             let old: Vec<String> = map.iter().filter(|(_, j)| j.status != "running" && j.updated.elapsed().as_secs() > ttl).map(|(k, _)| k.clone()).collect();
             for k in old {

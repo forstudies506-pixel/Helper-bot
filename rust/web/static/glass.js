@@ -91,6 +91,7 @@ class Slider {
 const itemsOf = (box) => [...box.children].filter((c) => !c.classList.contains('pill'));
 function slide(box, target, still) {
   const s = box.slider;
+  box.classList.toggle('none', !target); // a page that has no tab of its own
   if (!s || !target || !target.offsetWidth) return;
   if (s.w !== box.clientWidth || !s.at) { s.measure(itemsOf(box)); still = true; }
   s.go({ l: target.offsetLeft, r: target.offsetLeft + target.offsetWidth, t: target.offsetTop }, still);

@@ -10,7 +10,7 @@ const Show = (() => {
   };
   // Said while the server is still busy with a step.
   const BUSY = {
-    clone: 'Fetching a copy from GitHub.', leaks: 'Reading every file and the git history. This is the longest step.', profile: 'Looking at how it is built.',
+    clone: 'Making a copy to work on.', leaks: 'Reading every file and the git history. This is the longest step.', profile: 'Looking at how it is built.',
     map: 'Following every route into your code.', harden: 'Writing the files that fit your project.', verify: 'Testing the repaired copy.', package: 'Building your download.',
   };
   const STEP = 21; // degrees between two steps on the track
@@ -94,7 +94,7 @@ const Show = (() => {
     let n = it.from;
     const { rows } = sheet('repair', it.file, it.lines.map((l) => l[1]), 0);
     it.lines.forEach(([k], x) => { rows[x].classList.add(k === '-' ? 'old' : k === '+' ? 'new' : 'same'); rows[x].firstChild.textContent = k === '-' ? '−' : k === '+' ? '+' : n; if (k !== '+') n++; });
-    now(`Repairing ${it.file.split('/').pop()}`, 'In the copy with the changes made. Your repository stays as it is.');
+    now(`Repairing ${it.file.split('/').pop()}`, 'In the copy. Your own project stays as it is.');
     await wait(me, 620);
     rows.forEach((r) => r.classList.contains('old') && r.classList.add('gone'));
     await wait(me, 420);
@@ -205,7 +205,7 @@ const Show = (() => {
     }
     if (me.dead) return;
     turn(n - 1, n, true);
-    now('Your copy is ready', $('now-sub').textContent.replace(', ready to download', ''));
+    now('Your copy is ready');
     $('skip').classList.add('hidden');
     me.onDone(me.job);
   }
@@ -221,8 +221,8 @@ const Show = (() => {
       body().replaceChildren();
       $('win').className = 'win idle';
       $('show').classList.remove('hidden');
-      name('github.com/' + repo);
-      now(TITLES.clone, 'Fetching a copy from GitHub.');
+      name((APP.on ? '' : 'github.com/') + repo);
+      now(TITLES.clone, BUSY.clone);
     },
     have: () => (run ? Object.keys(run.live).join(',') : ''),
     feed(j) {

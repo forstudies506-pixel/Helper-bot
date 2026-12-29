@@ -5,15 +5,17 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#0e0a07">
 <script src="/static/prefs.js"></script>
-<title>Helper Bot — your cybersecurity companion</title>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,400;0,9..144,600;0,9..144,700;1,9..144,500;1,9..144,600&family=Hanken+Grotesk:wght@400;500;600&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+<title>Helper Bot: finds and repairs the security holes in your project</title>
+<meta name="description" content="Paste the link of a GitHub project. Helper Bot finds the security holes, repairs what it safely can in a copy, tests that everything still works, and shows you before and after. Free and open source.">
+<!--share-->
+<link rel="preload" href="/static/fraunces.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/static/hanken.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/static/style.css">
 <link rel="stylesheet" href="/static/graph.css">
 </head>
 <body>
+<noscript><p class="no-js">Helper Bot needs JavaScript. Turn it on in your browser and load this page again.</p></noscript>
 <div id="intro">
   <canvas aria-hidden="true"></canvas>
   <svg viewBox="-100 -100 200 200" fill="none" aria-hidden="true">
@@ -52,6 +54,7 @@
       <a href="#settings" data-view="settings">Settings</a>
     </nav>
     <button id="account" type="button" class="who hidden"></button>
+    <button id="quit" type="button" class="linkish quiet hidden">Quit</button>
     <button id="theme" type="button" class="swap" data-lens="1" aria-label="Change colours" title="Change colours">
       <svg viewBox="0 0 24 24" width="22" height="22" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="2"/><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor"/></svg>
     </button>
@@ -63,17 +66,16 @@
   <section class="hero">
    <div class="hero-text">
     <h1>Your cybersecurity <em>companion.</em></h1>
-    <p class="lede">Helper Bot handles your primary security needs — starting with your code. Point it at a public
-      GitHub repo and it maps every way in, scores your security out of 100, and hardens it with
-      <strong>new files</strong> like firewalls, headers and CI — never changing a line of yours.
-      Fixes that need a code change are written up for you, never applied.</p>
+    <p class="lede" id="lede">Paste the link of a GitHub project. Helper Bot finds the security holes, repairs what it
+      safely can in a copy, tests that everything still works, and shows you before and after.</p>
 
-    <form id="form" class="launch" autocomplete="off">
-      <input id="url" class="glass" name="url" type="url" inputmode="url" spellcheck="false"
-             placeholder="https://github.com/owner/repo" aria-label="GitHub repository URL">
-      <button id="go" class="glass" type="submit">Harden it</button>
+    <form id="form" class="launch" autocomplete="off" novalidate>
+      <input id="url" class="glass" name="url" type="text" inputmode="url" spellcheck="false" autocapitalize="off"
+             placeholder="https://github.com/owner/project" aria-label="Link of a GitHub project" aria-describedby="hint">
+      <button id="go" class="glass" type="submit">Scan it</button>
     </form>
-    <p id="hint" class="hint">Public repositories only. The copy on our server is deleted after about an hour.</p>
+    <p id="folder-go" class="folder-line hidden"><button id="pick-folder" type="button" class="primary">Choose the folder of my project</button></p>
+    <p id="hint" class="hint">Free, no account. Works with public projects; our copy is deleted within the hour. <a href="#app">Private project? Use the app.</a></p>
    </div>
    <div class="orb" aria-hidden="true">
    <div class="orb-spin"><i class="turn"></i><i class="turn t2"></i><i class="turn t3"></i></div>
@@ -116,37 +118,29 @@
     <p id="run-error" class="error hidden" role="alert"></p>
   </section>
 
-  <section id="result" class="result hidden">
+  <section id="result" class="result hidden" aria-label="Results">
     <p id="from-saved" class="from-saved hidden"></p>
-    <div class="proof">
-      <span class="proof-check"><svg width="20" height="20" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M4 10.5l4 4 8-9" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
-      <div>
-        <strong id="proof-line">Your code was not changed.</strong>
-        <span id="proof-sub" class="proof-sub"></span>
-      </div>
-      <a id="download" class="download" href="#">Download hardened zip</a>
-    </div>
-    <div id="applied" class="applied hidden">
-      <div>
-        <strong>Want the changes made for you?</strong>
-        <p id="applied-sub"></p>
-      </div>
-      <a id="download-applied" class="linkish" href="#">Download a copy with the changes made</a>
-    </div>
-
     <div class="scorepanel">
       <div class="gauge">
         <svg width="200" height="200" viewBox="0 0 200 200" aria-hidden="true">
           <circle cx="100" cy="100" r="86" fill="none" stroke="var(--ivory)" stroke-width="16"/>
+          <circle id="arc2" class="arc-after" cx="100" cy="100" r="86" fill="none" stroke-width="16"
+                  stroke-linecap="round" stroke-dasharray="540.4" stroke-dashoffset="540.4"/>
           <circle id="arc" cx="100" cy="100" r="86" fill="none" stroke="var(--crit)" stroke-width="16"
                   stroke-linecap="round" stroke-dasharray="540.4" stroke-dashoffset="540.4"/>
         </svg>
-        <div class="gnum"><b id="scoreNum">0</b><small>out&nbsp;of&nbsp;100 now</small></div>
+        <div class="gnum"><b id="scoreNum">0</b><small>out&nbsp;of&nbsp;100</small></div>
       </div>
       <div class="climb">
         <span class="vtag" id="vtag">—</span>
-        <div class="delta"><span class="from" id="fromLabel"></span><span class="to" id="toNum">0</span><span class="plus" id="plus">+0</span><span class="aft">after hardening</span></div>
-        <div class="ladder" id="ladder"></div>
+        <h2 id="verdict"></h2>
+        <p id="verdict-sub"></p>
+        <div class="get">
+          <button id="put" type="button" class="primary hidden">Put the repairs into my folder</button>
+          <a id="download" class="download" href="#">Download the repaired copy</a>
+          <a id="download-plain" class="linkish hidden" href="#">Only the added files, my code as it was</a>
+        </div>
+        <p id="get-note" class="get-note" role="status"></p>
       </div>
     </div>
 
@@ -158,6 +152,17 @@
       <div id="compare-body" class="ba"></div>
     </section>
 
+    <section id="try" class="try hidden" aria-labelledby="try-h">
+      <h3 id="try-h">Test it for real</h3>
+      <p id="try-text"></p>
+      <div class="try-go">
+        <button id="try-go" type="button" class="primary">Run the test</button>
+        <button id="try-stop" type="button" class="linkish hidden">Stop</button>
+      </div>
+      <ol id="try-steps" class="try-steps" aria-live="polite"></ol>
+      <p id="try-error" class="error hidden" role="alert"></p>
+    </section>
+
     <section class="leaks" aria-labelledby="leaks-h">
       <h3 id="leaks-h">Exposed keys <span id="leaks-n" class="count"></span></h3>
       <p id="leaks-sub" class="col-sub"></p>
@@ -165,20 +170,17 @@
       <button id="leaks-more" type="button" class="linkish hidden"></button>
     </section>
 
-    <section id="second" class="second hidden" aria-labelledby="second-h">
-      <h3 id="second-h">How sure are we?</h3>
-      <p class="col-sub">Every alarm got a second look: we followed where its value comes from, across functions and files.</p>
-      <div id="second-bar" class="sure-bar" aria-hidden="true"></div>
-      <ul id="second-key" class="sure-key"></ul>
-      <div id="second-more"></div>
-    </section>
-
     <section class="desk">
       <div class="todo">
-        <h3>Your to-do list <span id="todo-n" class="count"></span></h3>
+        <h3>What is left for you <span id="todo-n" class="count"></span></h3>
         <p id="todo-sub" class="col-sub"></p>
         <ul id="todo-list"></ul>
         <button id="todo-more" type="button" class="linkish hidden"></button>
+        <details id="todo-done" class="aside hidden">
+          <summary></summary>
+          <p>Use the repaired copy to have these gone.</p>
+          <ul></ul>
+        </details>
         <details id="todo-off" class="aside hidden">
           <summary></summary>
           <p>They stay marked when you scan again. The score above still counts them.</p>
@@ -203,37 +205,43 @@
       </div>
     </section>
 
-    <div class="cols">
-      <div class="col">
-        <h3>Added as new files <span id="added-n" class="count"></span></h3>
+    <section class="folds" aria-label="Details">
+      <details id="fold-added">
+        <summary>Files we added <span id="added-n" class="count"></span></summary>
         <ul id="added" class="added"></ul>
         <div id="added-notes"></div>
         <div id="switch" class="switch hidden">
-          <h4>Switch them on</h4>
+          <h4>If you use only the added files</h4>
+          <p>In the repaired copy this is done already. Otherwise, switch them on like this:</p>
           <ol id="switch-steps"></ol>
         </div>
-      </div>
-      <div class="col">
-        <h3>Change these in your code <span id="code-n" class="count"></span></h3>
-        <p class="col-sub">Not applied. Review the bundled patch, or make these edits yourself.</p>
-        <ul id="code" class="code"></ul>
-        <div id="outside" class="outside"></div>
-      </div>
-    </div>
-
-    <details class="report">
-      <summary>Full report (REPORT.md, included in the zip)</summary>
-      <pre id="report"></pre>
-    </details>
+      </details>
+      <details id="second">
+        <summary>How sure we are</summary>
+        <p class="col-sub">Every alarm got a second look: we followed where its value comes from, across functions and files.</p>
+        <div id="second-bar" class="sure-bar" aria-hidden="true"></div>
+        <ul id="second-key" class="sure-key"></ul>
+        <div id="second-more"></div>
+      </details>
+      <details id="fold-aside" class="hidden">
+        <summary>In tests, docs and examples <span id="aside-n" class="count"></span></summary>
+        <p class="col-sub">These files don’t run on your site, so they don’t affect the score. Check them if people copy your examples.</p>
+        <ul id="aside-list"></ul>
+      </details>
+      <details id="fold-report">
+        <summary>The full report</summary>
+        <pre id="report" tabindex="0" aria-label="The full report"></pre>
+      </details>
+    </section>
   </section>
 
   <section class="how">
-    <h2>How “change nothing” is guaranteed</h2>
+    <h2>Safe to try on any project</h2>
     <div class="how-grid">
-      <div><span class="n">1</span><p>Every file is written with <strong>exclusive-create</strong> — the OS refuses to overwrite an existing file.</p></div>
-      <div><span class="n">2</span><p>Every existing file is <strong>SHA-256 hashed</strong> before and after. If any differ, everything added is removed and the run fails.</p></div>
-      <div><span class="n">3</span><p><strong>No AI touches your files.</strong> Added files come from fixed, tested templates. The assistant can only talk.</p></div>
-      <div><span class="n">4</span><p>Code-change fixes become a <strong>report and a reviewable patch</strong>. You apply them; Helper Bot won’t.</p></div>
+      <div><p><strong>Your own project isn’t touched.</strong> All the work happens in a copy, and you decide what to use.</p></div>
+      <div><p><strong>Every repair is checked.</strong> If one would break something, it is taken back and everything is checked again.</p></div>
+      <div><p><strong>No AI edits your code.</strong> Repairs come from fixed rules, so the same project always gets the same result.</p></div>
+      <div><p><strong>We don’t keep your code.</strong> <span id="how-keep">Our copy is deleted within the hour. With the app, it never leaves your computer.</span></p></div>
     </div>
   </section>
  </div>
@@ -252,23 +260,68 @@
   <p id="settings-note" class="note-line hidden" role="status"></p>
   <div id="settings-list"></div>
  </div>
+ <div id="view-app" class="view" hidden>
+  <h1 class="page" tabindex="-1">Helper Bot on your computer</h1>
+  <p class="lede">The same check, without sending your project anywhere. It can do three things the website can’t.</p>
+  <ul class="can">
+    <li><strong>Private projects.</strong> Choose a folder on your computer. Nothing is uploaded.</li>
+    <li><strong>A real test.</strong> One button runs your app and its own tests, before and after the repairs.</li>
+    <li><strong>Repairs where you need them.</strong> Put them straight into your folder, and take them out again with one click.</li>
+  </ul>
+  <div id="get-app" class="get-app"></div>
+  <div id="app-steps" class="page-text"></div>
+ </div>
+
+ <div id="view-privacy" class="view" hidden>
+  <h1 class="page" tabindex="-1">Privacy</h1>
+  <p class="lede">Short, because there is little to tell. All of it can be checked in the source code.</p>
+  <div class="page-text" id="privacy-text">
+   <h2>On this website</h2>
+   <ul>
+    <li><strong>Your project.</strong> We copy the public project you link to, check the copy, and delete it. That happens within about an hour, or sooner if you saved the result to a folder.</li>
+    <li><strong>Your results.</strong> They are kept in your own browser, not with us. You can delete them in <a href="#settings">Settings</a>.</li>
+    <li><strong>Keys we find.</strong> They are masked before they reach the page. We never try them out.</li>
+    <li><strong>Your internet address.</strong> It is held in memory for an hour, to stop one visitor from using up the site. It is never written down by us.</li>
+    <li><strong>No accounts, ads, trackers or cookies.</strong> Fonts and scripts come from this site.</li>
+   </ul>
+   <h2>Who else is involved</h2>
+   <ul>
+    <li><strong>Render</strong> runs the server for this site, and like any host it can keep technical logs of visits.</li>
+    <li><strong>GitHub</strong> sends us the project you link to.</li>
+    <li><strong>Public script libraries</strong> such as cdnjs and unpkg. If your page loads a file from one of them, we fetch that same public file to work out its fingerprint. The request says nothing about you or your project.</li>
+    <li><strong>Hugging Face</strong> only if you choose to download the optional AI. It then runs in your browser.</li>
+   </ul>
+   <h2>In the app</h2>
+   <p>Everything happens on your computer. It goes online for two things only: to fetch a project from GitHub if you paste a link, and to fetch public library files that your page loads, to work out their fingerprints. The real test also downloads the packages your project itself asks for. Your code is not sent anywhere.</p>
+   <h2>Questions</h2>
+   <p>Ask on <a href="https://github.com/forstudies506-pixel/Helper-bot/issues" target="_blank" rel="noopener noreferrer">GitHub</a>. That page is public, so leave out anything private.</p>
+  </div>
+ </div>
 </main>
 
 <footer class="foot">
-  <div class="ticker" aria-label="Helper Bot — a scanner and add-only hardening agent, built in Rust">
+  <div class="ticker" aria-hidden="true">
     <div class="ticker-track">
-      <span class="ticker-copy">A scanner &amp; add-only hardening agent<b>+</b>Your code is never changed<b>+</b>Proven by SHA-256, with rollback<b>+</b>Firewalls, headers &amp; CI added as new files<b>+</b>Finds exposed keys, even in git history<b>+</b>Built in Rust<b>+</b></span>
-      <span class="ticker-copy" aria-hidden="true">A scanner &amp; add-only hardening agent<b>+</b>Your code is never changed<b>+</b>Proven by SHA-256, with rollback<b>+</b>Firewalls, headers &amp; CI added as new files<b>+</b>Finds exposed keys, even in git history<b>+</b>Built in Rust<b>+</b></span>
+      <span class="ticker-copy">Finds security holes<b>+</b>Repairs them in a copy<b>+</b>Checks that everything still works<b>+</b>Finds exposed keys, even in old versions<b>+</b>Doesn’t keep your code<b>+</b>Free and open source<b>+</b></span>
+      <span class="ticker-copy">Finds security holes<b>+</b>Repairs them in a copy<b>+</b>Checks that everything still works<b>+</b>Finds exposed keys, even in old versions<b>+</b>Doesn’t keep your code<b>+</b>Free and open source<b>+</b></span>
     </div>
   </div>
+  <nav class="wrap foot-links" aria-label="More">
+    <a href="#app" class="web-only">Get the app</a>
+    <a href="#privacy">Privacy</a>
+    <a href="https://github.com/forstudies506-pixel/Helper-bot" target="_blank" rel="noopener noreferrer">Source code</a>
+    <a href="https://github.com/forstudies506-pixel/Helper-bot/issues" target="_blank" rel="noopener noreferrer">Report a problem</a>
+  </nav>
 </footer>
 
+<div id="closed" class="closed hidden" role="alertdialog" aria-modal="true" aria-labelledby="closed-h"><div><h2 id="closed-h" tabindex="-1">Helper Bot has closed</h2><p>You can close this tab. To use it again, open Helper Bot the way you did before.</p></div></div>
 <div id="undo" class="update hidden" role="status"><span></span> <button type="button" class="linkish">Undo</button></div>
 <div id="update" class="update hidden" role="status"><span>Helper Bot has been updated.</span> <button type="button" class="linkish">Reload</button></div>
 <script src="/static/app.js"></script>
 <script src="/static/glass.js"></script>
 <script src="/static/live.js"></script>
 <script src="/static/graph.js"></script>
+<script src="/static/own.js"></script>
 <script src="/static/views.js"></script>
 </body>
 </html>

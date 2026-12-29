@@ -69,9 +69,9 @@ function drawCompare(root, data, opts = {}) {
   const wait = (b) => b / data.phone;
   const pages = ((t && t.pages) || []).filter((p) => p.status[0] === 200 && !p.locked && p.bytes[0] > 1500);
   if (pages.length) {
-    const a = pages.reduce((n, p) => n + p.bytes[0], 0), b = pages.reduce((n, p) => n + p.bytes[1], 0), top = [...pages].sort((x, y) => y.bytes[0] - x.bytes[0]).slice(0, 7);
+    const a = pages.reduce((n, p) => n + p.bytes[0], 0), b = pages.reduce((n, p) => n + p.bytes[1], 0), top = [...pages].sort((x, y) => y.bytes[0] - x.bytes[0]).slice(0, 7), biggest = Math.max(...top.flatMap((p) => p.bytes));
     fast.append(el('p', 'ba-say', b < a * 0.97 ? `Your pages are ${less(a, b)}% smaller to download: ${size(a)} before, ${size(b)} after.` : 'Your pages are as big as before, and nothing got slower to download.'), el('p', 'ba-cap', 'What a visitor downloads'), legend(),
-      plot(top.map((p) => row(p.path === '/' ? 'Front page' : p.path, p.bytes[0], p.bytes[1], top[0].bytes[0], size, `${p.path}: ${size(p.bytes[0])} in ${p.ms[0]} ms before, ${size(p.bytes[1])} in ${p.ms[1]} ms after`))),
+      plot(top.map((p) => row(p.path === '/' ? 'Front page' : p.path, p.bytes[0], p.bytes[1], biggest, size, `${p.path}: ${size(p.bytes[0])} in ${p.ms[0]} ms before, ${size(p.bytes[1])} in ${p.ms[1]} ms after`))),
       table(['Address', 'Size before', 'Size after', 'Server time before', 'Server time after'], pages.map((p) => [p.path, size(p.bytes[0]), size(p.bytes[1]), `${p.ms[0]} ms`, `${p.ms[1]} ms`])),
       el('p', 'ba-note', `Measured on this computer: your app ran twice, once as it was and once repaired. For ${top[0].path === '/' ? 'the front page' : top[0].path} the server itself needed ${top[0].ms[0]} ms before and ${top[0].ms[1]} ms after.`));
   } else if (w && w.after < w.before) {
@@ -99,8 +99,11 @@ function drawCompare(root, data, opts = {}) {
     work.append(el('p', 'ba-say', ticks.length ? `${t ? 'Yes. ' : ''}After the repairs we tested the copy${c.undone.length ? ', took back what would have broken something, and tested it again from the start' : ''}. ${t ? 'Everything that worked before still does.' : 'Nothing we tested stopped working.'}` : 'Your code was left exactly as it was, because every repair we tried would have broken something.'));
     work.append(el('ul', 'ba-ticks', ...ticks.map((x) => el('li', null, x))));
     if (c.undone.length) work.append(el('h4', null, 'Taken back'), el('ul', 'ba-back', ...c.undone.slice(0, 12).map((u) => el('li', null, el('b', null, u.what.replace(/`/g, '')), ` in ${u.file}${u.line ? ` line ${u.line}` : ''}: ${u.why.replace(/`/g, '')}.`))));
-    if (!t) work.append(el('p', 'ba-note', opts.site ? 'This reads the repaired code but doesn’t run it. We never run your code on our server. To run your own tests before and after as well, use the command line version on your computer: ' : 'This reads the repaired code but doesn’t run it. '));
-    if (!t && opts.site) { const how = el('a', null, 'How to do that'); how.href = 'https://github.com/forstudies506-pixel/Helper-bot#the-command-line'; how.target = '_blank'; how.rel = 'noopener noreferrer'; work.lastChild.append(el('code', null, 'helperbot harden . --apply --test'), '. ', how); }
+    if (!t) {
+      const note = el('p', 'ba-note', opts.own ? 'So far this only reads the repaired code. To see your app really run, before and after, use the test below.' : 'This reads the repaired code but doesn’t run it: we never run your code on our server. The app does, on your own computer. ');
+      if (!opts.own) { const a = el('a', null, 'Get the app'); a.href = opts.site ? '#app' : 'https://helperbot-xe08.onrender.com/#app'; note.append(a); }
+      work.append(note);
+    }
   }
   if (t && t.notes.length && !nothing) work.append(el('ul', 'ba-notes', ...t.notes.map((n) => el('li', null, n.replace(/`/g, '')))));
 
