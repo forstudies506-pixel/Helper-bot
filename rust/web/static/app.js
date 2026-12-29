@@ -246,7 +246,7 @@ function renderResult(j, saved) {
 // The one thing to do next: take the repaired copy, or put the repairs into the folder they came from.
 function renderGet(j, d) {
   const ap = d.applied || { files: [], connected: [], settings: [] }, whole = !!j.download_applied, dl = $('download'), plain = $('download-plain'), put = $('put');
-  const own = APP.on && !!d.folder && !!j.id;
+  const own = APP.on && !!d.folder && !!j.id && ap.files.length + d.added.length > 0;
   dl.classList.toggle('hidden', !j.download);
   dl.classList.toggle('second-best', own);
   dl.textContent = whole ? 'Download the repaired copy' : 'Download with the added files';
@@ -257,6 +257,7 @@ function renderGet(j, d) {
   plain.onclick = () => logWork('Downloaded only the added files');
   put.classList.toggle('hidden', !own);
   put.disabled = false;
+  put.textContent = ap.files.length ? 'Put the repairs into my folder' : `Put the added ${d.added.length === 1 ? 'file' : 'files'} into my folder`;
   const what = `${ap.files.length ? `${plural(ap.files.length, 'file')} of yours changed, ` : ''}${plural(d.added.length, 'file')} added.`;
   const set = ap.settings.length ? ` Before you start it, set ${ap.settings.join(', ')}.` : '';
   const note = $('get-note');
@@ -698,14 +699,14 @@ function howTo(f, i) {
 function renderTodo() {
   const mine = desk.rec.issues.filter((i) => !(Prefs.get('hideLow') && i.severity === 'low')), items = mine.filter((i) => !i.off && !i.solved), done = mine.filter((i) => !i.off && i.solved), off = mine.filter((i) => i.off), left = items.filter((i) => !i.done).length;
   const without = scoreWithout(off);
-  $('todo-n').textContent = left;
+  $('todo-n').textContent = left || '';
   $('todo-sub').textContent = [desk.since, desk.unsaved ? 'This browser is blocking storage, so ticks won’t be remembered.' : (items.length ? 'Tick things off as you fix them. Scan again to confirm.' : 'Nothing. Scan again after big changes.'), without == null ? '' : `Leaving out what you marked, your score is ${without}.`].filter(Boolean).join(' ');
   const wide = $('todo-list').children.length > 8, full = new Map((desk.result.issues || []).map((i) => [i.id, i]));
   shortList($('todo-list'), $('todo-more'), items, 8, (i) => {
     const li = el('li', i.severity + (i.done ? ' did' : ''));
     const label = el('label'), box = el('input');
     box.type = 'checkbox'; box.checked = i.done;
-    box.onchange = () => { i.done = box.checked; li.classList.toggle('did', i.done); $('todo-n').textContent = items.filter((x) => !x.done).length; logWork(`${i.done ? 'Fixed' : 'Reopened'} #${i.n}: ${i.title}`); };
+    box.onchange = () => { i.done = box.checked; li.classList.toggle('did', i.done); $('todo-n').textContent = items.filter((x) => !x.done).length || ''; logWork(`${i.done ? 'Fixed' : 'Reopened'} #${i.n}: ${i.title}`); };
     const text = el('span'), sure = i.sure === 'confirmed' || i.sure === 'check' ? sureTag(i) : null;
     text.append(el('span', 'num', '#' + i.n), document.createTextNode(' ' + i.title + ' '));
     if (sure) text.append(sure);
