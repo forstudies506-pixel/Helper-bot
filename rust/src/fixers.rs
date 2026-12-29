@@ -155,12 +155,20 @@ fn fx_sql_param(line: &str, _f: &Finding, ctx: &mut Ctx) -> Option<String> {
 }
 
 fn fx_innerhtml(line: &str, _f: &Finding, _ctx: &mut Ctx) -> Option<String> {
+    inner_html_to_text(line)
+}
+
+fn inner_html_to_text(line: &str) -> Option<String> {
     let c = rx(r#"\.(innerHTML|outerHTML)\s*=(?!=)\s*(.*)"#).captures(line).ok()??;
     if c.get(1).map(|m| m.as_str()) == Some("outerHTML") {
         return None;
     }
     let rhs = c.get(2).map(|m| m.as_str().trim()).unwrap_or("");
-    if rx(r#"^(["'`])[^"'`]*<"#).is_match(rhs).unwrap_or(false) {
+    // textContent shows tags as text, so a wrong guess breaks the page. Only offer it when the
+    // value is plainly data: field lookups and tag-free text, not markup, a call or a bare variable.
+    let plain = r#"^(?:(?:[A-Za-z_$][\w$]*(?:\??\.[A-Za-z_$][\w$]*|\[[^\[\]()]+\])+|'[^'<>&]*'|"[^"<>&]*")\s*(?:\+\s*(?=\S)(?!;)|;?\s*$))+$"#;
+    let markup = r#"</?[A-Za-z]|(?i:html|markup|template)\b(?!\s*=)"#;
+    if !rx(plain).is_match(rhs).unwrap_or(false) || rx(markup).is_match(rhs).unwrap_or(true) {
         return None;
     }
     let replaced = rx(r#"\.innerHTML(\s*)=(?!=)"#).replacen(line, 1, ".textContent${1}=");
@@ -491,4 +499,27 @@ pub fn apply_fixes(files: &HashMap<String, String>, findings: &[Finding], approv
         out.insert(k.clone(), v.clone());
     }
     (out, ctx)
+}
+
+#[cfg(test)]
+mod innerhtml_tests {
+    use super::*;
+
+    #[test]
+    fn only_plain_data_becomes_text() {
+        assert_eq!(inner_html_to_text("a.innerHTML = obj['answer'];").unwrap(), "a.textContent = obj['answer'];");
+        assert_eq!(inner_html_to_text("a.innerHTML = 'Hi ' + user.name;").unwrap(), "a.textContent = 'Hi ' + user.name;");
+        for line in [
+            "c.innerHTML = user['id'] + '<input value=\"' + user['id'] + '\" />';",
+            "w.forEach(function(w){tk+='<b>'+w+'</b>'});$('#t').innerHTML=tk;",
+            "t.innerHTML = snarkdown(hint.text)",
+            "s.innerHTML =",
+            "d.innerHTML = html;",
+            "w.el.innerHTML = w.html;",
+            "a.innerHTML = other.innerHTML;",
+            "a.innerHTML = lines.join('<br>');",
+        ] {
+            assert_eq!(inner_html_to_text(line), None, "{line}");
+        }
+    }
 }
