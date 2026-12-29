@@ -579,6 +579,15 @@ section.how{padding:60px 0 20px;max-width:1080px}
 .aside p{margin:6px 0 10px;max-width:64ch}
 .aside li{overflow-wrap:anywhere}
 
+/* before and after (the graphs themselves are in graph.css) */
+:root{--ink-2:var(--ink-soft);--paper:var(--bg);--rule:var(--line);--ba-before:#978d86;--ba-after:#cf5410;--ba-ok:var(--accent-strong)}
+:root[data-theme=ember]{--ba-before:#94847a;--ba-after:#ff8433}
+.compare{margin:0 0 34px;padding:26px 30px 30px;border:1px solid var(--glass-brd);border-radius:22px;background:var(--panel)}
+.compare-top{display:flex;justify-content:space-between;align-items:baseline;gap:16px;margin-bottom:18px}
+.compare-top h3{font-family:var(--disp);font-weight:700;font-size:1.5rem;letter-spacing:-.02em;margin:0}
+.compare .ba-panel h3{font-size:1.12rem;font-weight:600}
+@media (max-width:760px){.compare{padding:20px 18px 24px}}
+
 /* the second look: how sure we are, and why */
 .second{margin:34px 0}
 .sure-bar{display:flex;gap:3px;height:12px;margin:14px 0 10px;max-width:640px}

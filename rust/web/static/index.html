@@ -11,6 +11,7 @@
 <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,400;0,9..144,600;0,9..144,700;1,9..144,500;1,9..144,600&family=Hanken+Grotesk:wght@400;500;600&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/static/style.css">
+<link rel="stylesheet" href="/static/graph.css">
 </head>
 <body>
 <div id="intro">
@@ -149,6 +150,14 @@
       </div>
     </div>
 
+    <section id="compare" class="compare hidden" aria-labelledby="compare-h">
+      <div class="compare-top">
+        <h3 id="compare-h">Before and after</h3>
+        <button id="compare-hide" type="button" class="linkish">Hide the graphs</button>
+      </div>
+      <div id="compare-body" class="ba"></div>
+    </section>
+
     <section class="leaks" aria-labelledby="leaks-h">
       <h3 id="leaks-h">Exposed keys <span id="leaks-n" class="count"></span></h3>
       <p id="leaks-sub" class="col-sub"></p>
@@ -259,6 +268,7 @@
 <script src="/static/app.js"></script>
 <script src="/static/glass.js"></script>
 <script src="/static/live.js"></script>
+<script src="/static/graph.js"></script>
 <script src="/static/views.js"></script>
 </body>
 </html>

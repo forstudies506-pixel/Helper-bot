@@ -214,6 +214,7 @@ function renderResult(j, saved) {
     $('applied-sub').textContent = `This copy also has ${plural(ap.files.length, 'file')} edited for you: ${ap.files.slice(0, 4).join(', ')}${ap.files.length > 4 ? '…' : ''}.` + (ap.connected.length ? ` ${ap.connected.map((p) => p.split('/').pop()).join(' and ')} ${ap.connected.length === 1 ? 'is' : 'are'} already connected.` : '') + (ap.settings.length ? ` Set ${ap.settings.join(', ')} before you start it.` : '') + ' It has not been run, so test it first. Your repository stays as it is.';
   }
   renderScore(d);
+  renderCompare(d);
   renderLeaks(d);
   renderSecond(d);
   openDesk(j, d, saved);
@@ -251,6 +252,7 @@ function renderResult(j, saved) {
     if (sure) { const p = el('p', 'surely'); p.append(sure); if (f.why) p.append(' ' + f.why); li.append(p); }
     if (f.route && f.route.length > 1) li.append(routeList(f.route));
     li.append(el('div', 'how', f.fix));
+    if (f.tried) li.append(el('div', 'how', `We tried to repair this for you and took it back: ${f.tried.replace(/`/g, '')}.`));
     const sug = f.suggested || f.example;
     if (sug) li.append(el('div', 'sug', sug));
     if (f.rotate) li.append(el('div', 'how', '↻ Rotate this credential — moving it does not un-leak the old value.'));
@@ -371,6 +373,20 @@ function renderScore(d) {
     setTimeout(() => { fill.style.width = r[1] + '%'; }, Prefs.calm() ? 0 : 120 * i + 200);
   });
 }
+
+// How safe and how fast, before and now. Older saved results don't have the numbers for it.
+let compared = null;
+function renderCompare(d = compared) {
+  compared = d;
+  const on = Boolean(d && d.compare) && Prefs.get('graphs');
+  $('compare').classList.toggle('hidden', !on);
+  if (on) drawCompare($('compare-body'), d.compare, { site: true, calm: Prefs.calm() });
+}
+$('compare-hide').addEventListener('click', () => {
+  Prefs.set('graphs', false);
+  renderCompare();
+  undoBar('Graphs hidden. You can bring them back in Settings.', () => { Prefs.set('graphs', true); renderCompare(); });
+});
 
 // render text that may contain `code` spans and ```fenced``` blocks, safely (no HTML injection)
 function frag(text) {
@@ -591,7 +607,7 @@ async function openDesk(job, d, saved) {
   const gone = [...old.keys()].filter((k) => !now.has(k)).length;
   const stillThere = d.issues.filter((i) => old.has(i.id) && old.get(i.id).done).length;
   desk = {
-    jobId: job.id, busy: false, result: { repo: d.repo, issues: d.issues, leaks: d.leaks, scores: d.scores, added: d.added, profile: d.profile },
+    jobId: job.id, busy: false, result: { repo: d.repo, issues: d.issues, leaks: d.leaks, scores: d.scores, added: d.added, profile: d.profile, compare: d.compare },
     rec: saved || {
       repo: d.repo, url: d.url, at: Date.now(), score: d.scores.before,
       // Ticks are cleared on a new scan: if a finding is still here, it isn't fixed yet.
@@ -607,7 +623,7 @@ async function openDesk(job, d, saved) {
   $('chat-sub').textContent = !cfg.ai ? 'Your questions stay on this device.'
     : cfg.ai.local ? `Answered by ${cfg.ai.model} on this server. Your findings stay here.`
     : `Answered by ${cfg.ai.model}. Your question and findings are sent to ${cfg.ai.host}, with keys masked.`;
-  $('chat-ideas').replaceChildren(...['What should I fix first?', 'Are any keys exposed?', 'How do I switch on the added files?'].map((q) => {
+  $('chat-ideas').replaceChildren(...['What should I fix first?', 'Are any keys exposed?', 'How do I switch on the added files?', 'Did the repairs break anything?'].map((q) => {
     const b = el('button', 'idea', q); b.type = 'button'; b.onclick = () => askDesk(q); return b;
   }));
   renderTodo();

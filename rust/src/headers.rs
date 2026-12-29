@@ -3,6 +3,30 @@
 use crate::util::{basename, dirname, extension, rx};
 use std::collections::{BTreeSet, HashMap};
 
+/// Everything that ends up in a visitor's browser: pages and scripts, and also the styles and bundled libraries
+/// that the rules don't read. What a page is allowed to do has to be decided from all of it.
+pub fn front(root: &str, texts: &HashMap<String, String>) -> HashMap<String, String> {
+    const WEB: &[&str] = &[".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".html", ".htm", ".vue", ".svelte", ".ejs", ".hbs", ".pug", ".php", ".jinja", ".jinja2", ".j2", ".erb"];
+    let mut out: HashMap<String, String> = texts.iter().filter(|(f, _)| WEB.contains(&extension(f).as_str()) || matches!(basename(f), "vercel.json" | "netlify.toml")).map(|(f, t)| (f.clone(), t.clone())).collect();
+    let skip = ["node_modules", ".git", "venv", ".venv", "__pycache__", "helperbot-out"];
+    let mut room = 30_000_000u64;
+    let walk = walkdir::WalkDir::new(root).sort_by_file_name().into_iter().filter_entry(|e| e.depth() == 0 || !e.file_type().is_dir() || !skip.contains(&e.file_name().to_string_lossy().as_ref()));
+    for e in walk.flatten().filter(|e| e.file_type().is_file()) {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let size = e.metadata().map(|m| m.len()).unwrap_or(u64::MAX);
+        if !(name.ends_with(".css") || name.ends_with(".min.js") || name.ends_with(".js")) || size > 3_000_000 || size > room { continue; }
+        let Ok(rel) = e.path().strip_prefix(root) else { continue };
+        let rel = rel.to_string_lossy().replace('\\', "/");
+        if out.contains_key(&rel) || crate::stack::aside(&rel) { continue; }
+        room -= size;
+        out.insert(rel.clone(), crate::scan::read_text(root, &rel));
+    }
+    out
+}
+
+/// Libraries that run text as code or load more of themselves.
+const FREE: &str = r"(?i)alpine|vue(?!.*runtime)|babel|angular|mathjax|tailwind|htmx|petite|jsrender|underscore|lodash|handlebars";
+
 /// Leaves the camera, microphone and location to the site itself if its code asks for them.
 pub fn permissions(texts: &HashMap<String, String>) -> String {
     let own = |f: &String| [".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".html", ".htm", ".vue", ".svelte", ".ejs", ".hbs", ".pug", ".php"].contains(&extension(f).as_str());
@@ -49,9 +73,9 @@ pub fn policy(texts: &HashMap<String, String>, dir: &str, built: bool) -> Policy
             if let Ok(Some(s)) = rx(r#"(?i)\bsrc\s*=\s*["']?([^"'\s>]+)"#).captures(&tag) {
                 if let Some(h) = host(&s[1]) {
                     if !LIBRARY_HOSTS.contains(&h.as_str()) { return light(&format!("the script from {h} may load more scripts from places we can't see")); }
-                    if rx(r"(?i)alpine|vue(?!.*runtime)|babel|angular|mathjax|tailwind|htmx|petite|jsrender|underscore|lodash|handlebars").is_match(&s[1]).unwrap_or(false) { return light(&format!("{} needs more freedom than a strict policy gives", basename(&s[1]))); }
+                    if rx(FREE).is_match(&s[1]).unwrap_or(false) { return light(&format!("{} needs more freedom than a strict policy gives", basename(&s[1]))); }
                     script.insert(h);
-                }
+                } else if rx(FREE).is_match(basename(&s[1])).unwrap_or(false) { return light(&format!("{} needs more freedom than a strict policy gives", basename(&s[1]).split('?').next().unwrap_or(""))); }
             } else if !rx(r#"(?i)type\s*=\s*["'](application/(ld\+)?json|text/(template|x-|plain))"#).is_match(&tag).unwrap_or(false) && !c[2].trim().is_empty() { inline = true; code += &c[2]; code.push('\n'); }
         }
         if rx(r#"(?i)<[a-z][^>]*\son[a-z]+\s*=\s*["']|href\s*=\s*["']javascript:"#).is_match(t).unwrap_or(false) { inline = true; }

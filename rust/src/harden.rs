@@ -305,7 +305,7 @@ fn audit_steps(eco: &BTreeSet<&str>) -> String {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn plan_additions(target: &str, findings: &[Finding], texts: &HashMap<String, String>, app: &App, fixer_new_files: &[(String, String)], arch: crate::profile::Archetype, stack: &crate::stack::Stack, host: crate::stack::Host, notes: &mut Vec<String>) -> Vec<Addition> {
+fn plan_additions(target: &str, findings: &[Finding], texts: &HashMap<String, String>, front: &HashMap<String, String>, app: &App, fixer_new_files: &[(String, String)], arch: crate::profile::Archetype, stack: &crate::stack::Stack, host: crate::stack::Host, notes: &mut Vec<String>) -> Vec<Addition> {
     use crate::profile::Archetype;
     use crate::stack::Host;
     // A library or tool has example servers at most, so server files would only be clutter.
@@ -313,7 +313,7 @@ fn plan_additions(target: &str, findings: &[Finding], texts: &HashMap<String, St
     let own = host == Host::Own;
     let rules: HashSet<&str> = findings.iter().map(|f| f.rule.as_str()).collect();
     let mut adds: Vec<Addition> = Vec::new();
-    let perms = crate::headers::permissions(texts);
+    let perms = crate::headers::permissions(front);
     // Compressing twice helps nobody.
     let compress = crate::speed::compressed_by(texts, stack).is_none();
     let py = |t: &str| t.replace("__PERMISSIONS__", &perms).replace("__COMPRESS__", if compress { "True" } else { "False" });
@@ -352,7 +352,7 @@ fn plan_additions(target: &str, findings: &[Finding], texts: &HashMap<String, St
     if let Some((app_file, line, var)) = app.flask.as_ref().filter(|_| runs) {
         let rel = if dirname(app_file).is_empty() { "helperbot_security.py".to_string() } else { format!("{}/helperbot_security.py", dirname(app_file)) };
         let code = format!("from {} import harden\nharden({var})", py_import(target, app_file, "helperbot_security"));
-        adds.push(addition(&rel, py(FLASK_HELPER), &says("Security headers and request limits for the Flask app"), &["TH-PUBLIC-NO-LIMIT", "TH-LOGIN-NO-LIMIT"], &[],
+        adds.push(addition(&rel, py(FLASK_HELPER), &says("Security headers and request limits for the Flask app"), &["PRJ-NO-HEADERS", "TH-PUBLIC-NO-LIMIT", "TH-LOGIN-NO-LIMIT"], &[],
             vec![format!("In `{app_file}`, right after line {line} (`{var} = Flask(...)`), add:\n\n  ```python\n  {}\n  ```", code.replace('\n', "\n  "))], vec![], false));
         if let Some(a) = adds.last_mut() { a.wire.push((app_file.clone(), Place::After(format!("{var} = Flask(")), code)); }
     }
@@ -360,7 +360,7 @@ fn plan_additions(target: &str, findings: &[Finding], texts: &HashMap<String, St
         let rel = if dirname(app_file).is_empty() { "helperbot_security.py".to_string() } else { format!("{}/helperbot_security.py", dirname(app_file)) };
         if !adds.iter().any(|a| a.path == rel) {
             let code = format!("from {} import harden\nharden({var})", py_import(target, app_file, "helperbot_security"));
-            adds.push(addition(&rel, py(FASTAPI_HELPER), &says("Security headers and request limits for the FastAPI app"), &["TH-PUBLIC-NO-LIMIT", "TH-LOGIN-NO-LIMIT"], &[],
+            adds.push(addition(&rel, py(FASTAPI_HELPER), &says("Security headers and request limits for the FastAPI app"), &["PRJ-NO-HEADERS", "TH-PUBLIC-NO-LIMIT", "TH-LOGIN-NO-LIMIT"], &[],
                 vec![format!("In `{app_file}`, after the `{var} = FastAPI(...)` that starts on line {line}, add:\n\n  ```python\n  {}\n  ```", code.replace('\n', "\n  "))], vec![], false));
             if let Some(a) = adds.last_mut() { a.wire.push((app_file.clone(), Place::After("FastAPI(".into()), code)); }
         }
@@ -418,7 +418,7 @@ fn plan_additions(target: &str, findings: &[Finding], texts: &HashMap<String, St
     if let Some((file, line, class)) = app.pyserver.as_ref().filter(|_| runs && app.flask.is_none() && app.fastapi.is_none()) {
         let rel = if dirname(file).is_empty() { "helperbot_security.py".to_string() } else { format!("{}/helperbot_security.py", dirname(file)) };
         let code = format!("from {} import harden\n\n@harden", py_import(target, file, "helperbot_security"));
-        adds.push(addition(&rel, py(PYSERVER_HELPER), &says("Security headers, request limits and time limits for the Python web server"), &["TH-PUBLIC-NO-LIMIT", "TH-LOGIN-NO-LIMIT", "TH-VERSION"], &[],
+        adds.push(addition(&rel, py(PYSERVER_HELPER), &says("Security headers, request limits and time limits for the Python web server"), &["PRJ-NO-HEADERS", "TH-PUBLIC-NO-LIMIT", "TH-LOGIN-NO-LIMIT", "TH-VERSION"], &[],
             vec![format!("In `{file}`, right above line {line} (`class {class}(...)`), add:\n\n  ```python\n  {}\n  ```", code.replace('\n', "\n  "))], vec![], false));
         if let Some(a) = adds.last_mut() { a.wire.push((file.clone(), Place::Before(format!("class {class}(")), code)); }
     }
@@ -545,7 +545,7 @@ fn plan_additions(target: &str, findings: &[Finding], texts: &HashMap<String, St
             done = true;
             let dir = dirname(f);
             let built = real.iter().any(|p| p.ecosystem == "npm" && p.dir == dir) || texts[f].contains("buildCommand");
-            let policy = crate::headers::policy(texts, &dir, built);
+            let policy = crate::headers::policy(front, &dir, built);
             match crate::headers::vercel(&texts[f], &crate::headers::wanted(&policy.text, &perms)) {
                 crate::headers::Vercel::Fine => notes.push(format!("`{f}` already sends the security headers that matter, so nothing was added.")),
                 crate::headers::Vercel::CantAdd => notes.push(format!("`{f}` uses the older `routes` setting, which Vercel doesn't allow together with `headers`. Move to `rewrites` and `redirects` first, then scan again.")),
@@ -563,7 +563,7 @@ fn plan_additions(target: &str, findings: &[Finding], texts: &HashMap<String, St
             done = true;
             let dir = crate::headers::publish_dir(texts).unwrap_or_default();
             let built = eco.contains("npm");
-            let policy = crate::headers::policy(texts, &dir, built);
+            let policy = crate::headers::policy(front, &dir, built);
             let file = crate::headers::static_file(&crate::headers::wanted(&policy.text, &perms));
             if !built && exists(&if dir.is_empty() { "index.html".to_string() } else { format!("{dir}/index.html") }) {
                 // The host reads this file by itself, so there is nothing left to do.
@@ -577,7 +577,7 @@ fn plan_additions(target: &str, findings: &[Finding], texts: &HashMap<String, St
             if on("GitHub Pages") {
                 notes.push("GitHub Pages can't send security headers. If you need them, Netlify and Cloudflare Pages are free and can.".into());
             } else {
-                let policy = crate::headers::policy(texts, "", eco.contains("npm"));
+                let policy = crate::headers::policy(front, "", eco.contains("npm"));
                 adds.push(addition(&format!("{OUT}/static-site/_headers"), crate::headers::static_file(&crate::headers::wanted(&policy.text, &perms)),
                     "Security headers for a static host (Netlify / Cloudflare Pages format)", &[], &["TH-DEPLOY-HEADERS"],
                     vec!["Copy `_headers` into the folder your site is published from. Netlify and Cloudflare Pages read it by themselves.".to_string()], vec![], false));
@@ -726,6 +726,8 @@ fn remove_all(root: &str, written: &[String], created_dirs: &[String]) {
 struct Maker<'a> {
     target: &'a str,
     texts: &'a HashMap<String, String>,
+    /// What a visitor's browser gets to see, styles and bundled libraries included.
+    front: &'a HashMap<String, String>,
     findings: &'a [Finding],
     deps: &'a HashSet<String>,
     app: &'a App,
@@ -756,7 +758,7 @@ impl Maker<'_> {
         let leans = |f: &Finding| matches!(f.fixer.as_deref(), Some("security_middleware" | "escape_html" | "safe_path" | "admin_guard"));
         let alone = off.iter().any(|o| o.starts_with('+') && o.contains(fixers::SECURITY_STEM));
         let fixable: HashSet<String> = self.findings.iter().filter(|f| f.fixer.is_some() && f.counts() && !off.contains(&f.id) && !(alone && leans(f))).map(|f| f.id.clone()).collect();
-        let (proposed, ctx) = fixers::apply_fixes(texts, self.findings, &fixable, self.deps.clone());
+        let (proposed, ctx) = fixers::apply_fixes(texts, self.findings, &fixable, self.deps.clone(), self.app);
         let new_files: Vec<(String, String)> = ctx.new_files.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
         let edits: BTreeMap<String, String> = proposed.into_iter().filter(|(rel, t)| texts.get(rel).is_some_and(|old| old != t) && !new_files.iter().any(|n| n.0 == *rel)).collect();
         let before: HashMap<String, String> = edits.keys().map(|r| (r.clone(), texts[r].clone())).collect();
@@ -768,8 +770,8 @@ impl Maker<'_> {
         let key = new_files.iter().map(|f| format!("{}\n{}\n", f.0, f.1)).collect::<String>();
         let (plan, refused, notes) = plans.entry(key).or_insert_with(|| {
             let mut notes = Vec::new();
-            let planned = plan_additions(self.target, self.findings, texts, self.app, &new_files, self.arch, self.stack, self.host, &mut notes);
-            let (plan, refused) = safe_only(planned, texts);
+            let planned = plan_additions(self.target, self.findings, texts, self.front, self.app, &new_files, self.arch, self.stack, self.host, &mut notes);
+            let (plan, refused) = safe_only(planned, self.front);
             (plan, refused, notes)
         }).clone();
         let mut refused = refused;
@@ -811,7 +813,7 @@ impl Maker<'_> {
         loop {
             let made = self.make(&off, &mut plans);
             log.rounds += 1;
-            let (checks, bad) = verify::check(&verify::Repaired { old: self.texts, new: &made.applied, lines: &made.lines, plan: &made.plan, connected: &made.connected, findings: self.findings, exists: &exists });
+            let (checks, bad) = verify::check(&verify::Repaired { old: self.texts, front: self.front, new: &made.applied, lines: &made.lines, plan: &made.plan, connected: &made.connected, findings: self.findings, exists: &exists });
             let mut bad = bad;
             // A patch the guard refuses: take out the lines it named, instead of dropping every repair.
             if !made.patch_guard.passed {
@@ -829,7 +831,7 @@ impl Maker<'_> {
                     let everything: BTreeSet<String> = made.lines.iter().map(|l| l.id.clone()).chain(made.plan.iter().map(|a| format!("+{}", a.path))).chain(off.iter().cloned()).collect();
                     for one in here.iter().take(40) {
                         let alone = self.make(&everything.iter().filter(|x| *x != one).cloned().collect(), &mut plans);
-                        let (_, still) = verify::check(&verify::Repaired { old: self.texts, new: &alone.applied, lines: &alone.lines, plan: &alone.plan, connected: &alone.connected, findings: self.findings, exists: &exists });
+                        let (_, still) = verify::check(&verify::Repaired { old: self.texts, front: self.front, new: &alone.applied, lines: &alone.lines, plan: &alone.plan, connected: &alone.connected, findings: self.findings, exists: &exists });
                         if still.iter().any(|q| q.file == p.file && q.why == p.why) { ids.push(one.clone()); }
                     }
                     if ids.is_empty() { ids = here; }
@@ -951,7 +953,8 @@ pub fn run_without(project: &str, out: Option<&str>, in_place: bool, profile_ove
     scope.sort(&mut findings);
 
     let mut notes: Vec<String> = Vec::new();
-    let maker = Maker { target: &target, texts: &texts, findings: &findings, deps: &deps, app: &app, arch, stack: &stack, host };
+    let front = crate::headers::front(&target, &texts);
+    let maker = Maker { target: &target, texts: &texts, front: &front, findings: &findings, deps: &deps, app: &app, arch, stack: &stack, host };
     let (made, check) = maker.until_clean(broke);
     let Made { edits, applied, connected, plan, refused, lines, patch, patch_guard, notes: said, .. } = made;
     notes.extend(said);
@@ -959,7 +962,7 @@ pub fn run_without(project: &str, out: Option<&str>, in_place: bool, profile_ove
     if applied.values().any(|t| t.contains("helperbot.requireAdmin,")) { notes.push("Admin pages in the ready-made copy now open only for a signed-in user whose `role` is `admin`. If your app stores that differently, change `requireAdmin` in the added security file first, or admins are locked out too.".into()); }
     // Only what is connected in the ready-made copy makes anything faster.
     let helped = connected.iter().any(|c| plan.iter().any(|a| a.path == *c && (a.content.contains("compress=True") || basename(c).starts_with(fixers::SPEED_STEM))));
-    let weight = crate::speed::weigh(&texts, crate::speed::compressed_by(&texts, &stack), helped);
+    let weight = crate::speed::weigh(&front, crate::speed::compressed_by(&texts, &stack), helped);
     let env = rx(r#"process\.env\.([A-Z][A-Z0-9_]*)|os\.environ(?:\.get\(|\[)["']([A-Z][A-Z0-9_]*)"#);
     let mut settings: Vec<String> = applied.iter().flat_map(|(f, t)| {
         let old = texts.get(f).cloned().unwrap_or_default();

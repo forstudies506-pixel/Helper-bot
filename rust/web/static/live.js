@@ -6,12 +6,12 @@
 const Show = (() => {
   const TITLES = {
     clone: 'Opening your project', leaks: 'Working on your keys', profile: 'Working out what it is', map: 'Working on the ways in',
-    harden: 'Working on protection', verify: 'Checking your files are untouched', package: 'Packing it up',
+    harden: 'Working on protection', verify: 'Checking that everything still works', package: 'Packing it up',
   };
   // Said while the server is still busy with a step.
   const BUSY = {
     clone: 'Fetching a copy from GitHub.', leaks: 'Reading every file and the git history. This is the longest step.', profile: 'Looking at how it is built.',
-    map: 'Following every route into your code.', harden: 'Writing the files that fit your project.', verify: 'Comparing every file with the original.', package: 'Building your download.',
+    map: 'Following every route into your code.', harden: 'Writing the files that fit your project.', verify: 'Testing the repaired copy.', package: 'Building your download.',
   };
   const STEP = 21; // degrees between two steps on the track
   let run = null;
@@ -168,6 +168,11 @@ const Show = (() => {
     },
     async verify(me, d) {
       page(me, false);
+      if (d.checks && (d.checks.length || d.undone.length)) {
+        now(null, 'Testing the repaired copy.');
+        for (const u of d.undone) { await list(me, 'Taking back what would break something', [[u.file, 'undone']], 700); now(null, `Taken back in ${u.file.split('/').pop()}: ${u.why.replace(/`/g, '')}.`); await wait(me, 900); }
+        if (d.checks.length) { await list(me, d.rounds > 1 ? 'Tested again from the start' : 'Does everything still work?', d.checks.map((c) => [c, 'ok']), 1700); await wait(me, 500); }
+      }
       now(null, `Comparing ${plural(d.total, 'file')} with the originals.`);
       await list(me, 'Fingerprints, before and after', d.files.slice(0, 14).map(([f, h]) => [f, h]), 1500);
       now(null, `All ${plural(d.total, 'file')} match. Nothing of yours was changed.`);

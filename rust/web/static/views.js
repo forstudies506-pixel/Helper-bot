@@ -266,6 +266,7 @@ async function settingsList() {
       ['Tabs and switches', '', pick('glass', [['liquid', 'Frosted glass'], ['clear', 'Clear glass'], ['solid', 'Solid']])],
       ['Background', '', pick('backdrop', [['rich', 'Gradient and grain'], ['simple', 'Simple']])],
       ['Background grid', '', flip('grid')],
+      ['Before and after graphs', 'Shown with every result.', flip('graphs', () => renderCompare())],
     ]],
     ['Scanning', [
       ['Where your projects run', 'Decides whether firewall and nginx files are added.', pick('host', [['detect', 'Work it out'], ['managed', 'Hosting service'], ['own', 'My own server']])],

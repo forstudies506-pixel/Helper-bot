@@ -221,13 +221,13 @@ fn an_express_app_needs_no_packages_and_keeps_its_own_style() {
     assert!(!r.applied.contains_key("package.json"));
     let js = &r.applied["server.js"];
     // Loaded at the top, where every function in the file can reach them, and used right after the app is made.
-    assert!(js.starts_with("'use strict';\nconst dosProtect = require('./helperbot-dos.js');") && js.contains("\nconst helperbot = require('./helperbot.security.js');"), "{js}");
+    assert!(js.starts_with("'use strict';\nconst speed = require('./helperbot-speed.js');") && js.contains("\nconst dosProtect = require('./helperbot-dos.js');") && js.contains("\nconst helperbot = require('./helperbot.security.js');"), "{js}");
     let (limits, headers) = (js.find("\ndosProtect(app);").unwrap(), js.find("\nhelperbot(app);").unwrap());
     assert!(js.find("express();").unwrap() < limits && limits < headers);
     let esm = r#"{ "name": "s", "private": true, "type": "module", "dependencies": { "express": "^4.21.0" } }"#;
     let (_, r) = project("esm", &[("package.json", esm), ("server.js", "import express from 'express';\nexport function make() {\n  const app = express();\n  app.post('/login', (req, res) => res.json({}));\n  return app;\n}\n")]);
     let js = &r.applied["server.js"];
-    assert!(js.starts_with("import dosProtect from './helperbot-dos.cjs';") && !js.contains("require("), "{js}");
+    assert!(js.starts_with("import speed from './helperbot-speed.cjs';") && js.contains("import dosProtect from './helperbot-dos.cjs';") && !js.contains("require("), "{js}");
     assert!(js.contains("\n  dosProtect(app);") && js.contains("\n  helperbot(app);"));
     assert!(added(&r, "helperbot.security.cjs").contains("require('./helperbot-dos.cjs')"));
     // A TypeScript build doesn't carry plain files along, so the owner connects those.
@@ -283,7 +283,7 @@ fn a_clean_repair_passes_in_one_round() {
     assert!(r.applied["server.js"].contains("db.query('SELECT * FROM users WHERE id = ?', [req.query.id], (e, rows)"), "{}", r.applied["server.js"]);
     assert_eq!((r.check.rounds, r.check.undone.len(), r.check.repaired), (1, 0, 1), "{:?}", r.check);
     let said: String = r.check.checks.iter().map(|c| c.what.clone() + "; ").collect();
-    for w in ["changed file still reads", "1 page or endpoint is still there", "2 connections", "1 problem is really gone"] { assert!(said.contains(w), "{said}"); }
+    for w in ["changed file still reads", "1 page or endpoint is still there", "3 connections", "1 problem is really gone"] { assert!(said.contains(w), "{said}"); }
     assert!(r.report_md.contains("does everything still work?") && r.report_md.contains("all of them passed"));
 }
 
@@ -376,4 +376,97 @@ fn the_same_answer_every_time() {
         (time(&r.report_md), r.applied.clone(), r.added.iter().map(|a| (a.path.clone(), a.content.clone())).collect::<Vec<_>>(), serde_json::to_string(&r.findings).unwrap(), serde_json::to_string(&r.check).unwrap())
     }).collect();
     for r in &runs[1..] { assert!(*r == runs[0]); }
+}
+
+/// The tests themselves, given a copy that is wrong on purpose. Each fault must be seen.
+#[test]
+fn the_self_check_sees_every_kind_of_fault() {
+    use helperbot::verify::{check, Repaired};
+    use std::collections::{BTreeMap, HashMap};
+    let old: HashMap<String, String> = [
+        ("server.js", "const express = require('express');\nconst app = express();\nfunction hello() { return 1; }\napp.get('/a', (q, s) => s.send('a'));\napp.get('/b', (q, s) => s.send('b'));\n"),
+        ("vercel.json", "{ \"rewrites\": [{ \"source\": \"/a\", \"destination\": \"/b\" }], \"cleanUrls\": true }"),
+        ("index.html", "<script src=\"https://cdn.jsdelivr.net/npm/x.js\"></script><script>go()</script>"),
+    ].iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
+    let exists = |p: &str| old.contains_key(p);
+    let faults = |f: &str, t: &str| { let new: BTreeMap<String, String> = [(f.to_string(), t.to_string())].into(); check(&Repaired { old: &old, front: &old, new: &new, lines: &[], plan: &[], connected: &[], findings: &[], exists: &exists }).1.into_iter().map(|p| p.why).collect::<Vec<_>>().join("; ") };
+    let js = &old["server.js"];
+    assert_eq!(faults("server.js", &format!("{js}// fine\n")), "");
+    assert!(faults("server.js", &js.replace("express();", "express(;")).contains("no longer read"));
+    assert!(faults("server.js", &js.replace("app.get('/b', (q, s) => s.send('b'));\n", "")).contains("`GET /b` was no longer there"));
+    assert!(faults("server.js", &js.replace("function hello() { return 1; }\n", "")).contains("`hello` was no longer there"));
+    assert!(faults("server.js", &format!("const speed = require('./helperbot-speed.js'); // added by Helper Bot\n{js}")).contains("could not be loaded"));
+    assert!(faults("vercel.json", "{ \"rewrites\": [{ \"source\": \"/a\", \"destination\": \"/b\" }] }").contains("your own settings"));
+    // A policy that forgets what the page loads.
+    let bad = "/*\n  Content-Security-Policy: default-src 'self'; script-src 'self'\n";
+    let (n, stopped) = helperbot::headers::blocked(bad, &old, "");
+    assert!(n == 2 && stopped.len() == 2 && stopped[0].contains("cdn.jsdelivr.net") && stopped[1].contains("written into a page"), "{stopped:?}");
+    assert!(helperbot::headers::blocked("/*\n  Content-Security-Policy: script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net\n", &old, "").1.is_empty());
+}
+
+/// The front page is weighed with what it loads, and nobody is told it got faster when the host did that already.
+#[test]
+fn speed_is_measured_and_never_made_up() {
+    let css = ".a{color:red}\n".repeat(900);
+    let html = format!("<!doctype html><html><link rel=\"stylesheet\" href=\"/static/a.css\"><body>{}</body></html>", "<p>words and more words</p>".repeat(80));
+    let app = "from flask import Flask, render_template\napp = Flask(__name__)\n@app.get('/')\ndef home():\n    return render_template('index.html')\n";
+    let files = |more: Vec<(&'static str, &'static str)>| { let mut v = vec![("app.py".to_string(), app.to_string()), ("requirements.txt".into(), "flask\n".into()), ("templates/index.html".into(), html.clone()), ("static/a.css".into(), css.clone())]; v.extend(more.into_iter().map(|(a, b)| (a.to_string(), b.to_string()))); v };
+    let run = |name: &str, v: Vec<(String, String)>| { let r: Vec<(&str, &str)> = v.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect(); project(name, &r).1 };
+    let r = run("heavy", files(vec![]));
+    let w = r.weight.clone().unwrap();
+    assert_eq!((w.page.as_str(), w.files, w.before, w.by.clone()), ("templates/index.html", 2, html.len() + css.len(), None));
+    assert!(w.after * 5 < w.before && added(&r, "helperbot_security.py").contains("compress=True"));
+    let r = run("hosted", files(vec![("vercel.json", "{}")]));
+    let w = r.weight.clone().unwrap();
+    assert!(w.before == w.after && w.by.as_deref() == Some("Vercel") && added(&r, "helperbot_security.py").contains("compress=False"));
+    let r = run("own", files(vec![("wsgi.py", "from flask_compress import Compress\n")]));
+    assert!(r.weight.clone().unwrap().by.as_deref() == Some("your app"));
+    let c = helperbot::graph::compare(&r, None);
+    assert!(c["safety"]["problems"][0].as_u64() >= c["safety"]["problems"][1].as_u64() && c["safety"]["after"] == r.scores.ready);
+}
+
+/// Styles and bundled libraries weren't read, so the policy would have blocked a font and switched the camera off.
+#[test]
+fn a_policy_knows_the_styles_and_the_libraries() {
+    let page = "<!doctype html><link rel=\"stylesheet\" href=\"css/a.css\"><script src=\"js/qr.min.js\"></script>";
+    let (_, r) = project("front", &[("netlify.toml", "[build]\npublish = \"site\"\n"), ("site/index.html", page), ("site/css/a.css", "@import url('https://fonts.bunny.net/css?family=x');\n@font-face{font-family:B;src:url(https://files.example.org/b.woff2)}\n"), ("site/js/qr.min.js", "function q(){return navigator.mediaDevices.getUserMedia({video:true})}\n")]);
+    let h = added(&r, "site/_headers");
+    for want in ["style-src 'self' 'unsafe-inline' https://fonts.bunny.net", "https://files.example.org", "camera=(self)"] { assert!(h.contains(want), "{want}\n{h}"); }
+    assert!(r.check.checks.iter().any(|c| c.what.contains("your pages load")), "{:?}", r.check);
+    let (_, r) = project("front2", &[("netlify.toml", "[build]\npublish = \"site\"\n"), ("site/index.html", "<!doctype html><script defer src=\"js/alpine.min.js\"></script><div x-data=\"{a:1}\"></div>"), ("site/js/alpine.min.js", "(()=>{})()\n")]);
+    assert!(!added(&r, "site/_headers").contains("script-src"));
+}
+
+/// The whole thing, for real: a Python server whose own test needs answers to stay uncompressed.
+#[test]
+fn a_repair_that_fails_the_owners_test_is_found_and_taken_back() {
+    let has = |a: &[&str]| std::process::Command::new("python3").args(a).output().is_ok_and(|o| o.status.success());
+    if !has(&["-c", "import http.server"]) { return; }
+    let app = "import os\nfrom http.server import BaseHTTPRequestHandler, HTTPServer\n\nclass Api(BaseHTTPRequestHandler):\n    def do_GET(self):\n        body = b'hello world ' * 400\n        self.send_response(200)\n        self.send_header('Content-Type', 'text/html')\n        self.send_header('Content-Length', str(len(body)))\n        self.end_headers()\n        self.wfile.write(body)\n    def do_POST(self):\n        self.send_response(200)\n        self.end_headers()\n    def log_message(self, *a):\n        pass\n\nif __name__ == '__main__':\n    HTTPServer(('127.0.0.1', int(os.environ.get('PORT', 8000))), Api).serve_forever()\n";
+    let test = "import threading, unittest, urllib.request\nfrom http.server import HTTPServer\nimport server\n\nclass T(unittest.TestCase):\n    def test_plain(self):\n        s = HTTPServer(('127.0.0.1', 0), server.Api)\n        threading.Thread(target=s.serve_forever, daemon=True).start()\n        r = urllib.request.urlopen(urllib.request.Request(f'http://127.0.0.1:{s.server_port}/', headers={'Accept-Encoding': 'gzip'}))\n        self.assertEqual(r.read()[:5], b'hello')\n        s.shutdown()\n";
+    let quiet = |_: &str| {};
+    for (name, files, broken) in [("fine", vec![("server.py", app)], false), ("clash", vec![("server.py", app), ("test_server.py", test)], true)] {
+        let (root, r) = project(&format!("trial-{name}"), &files);
+        let lab = helperbot::trial::Lab::new(root.to_str().unwrap()).unwrap();
+        let (t, bad) = lab.compare(&r, &quiet);
+        assert_eq!(t.pages.iter().map(|p| (p.path.as_str(), p.status)).collect::<Vec<_>>(), [("/", (200, 200))], "{:?}", t.notes);
+        assert!(t.pages[0].bytes.1 * 3 < t.pages[0].bytes.0 && t.headers.unwrap().1 >= 5, "{t:?}");
+        assert_eq!(!bad.is_empty(), broken, "{bad:?}");
+        if !broken { continue; }
+        assert_eq!((t.suites[0].before.passed, t.suites[0].after.passed), (1, 0));
+        let guilty = lab.blame(&r, &bad, &quiet);
+        assert_eq!(guilty.keys().collect::<Vec<_>>(), ["+helperbot_security.py"]);
+        let again = harden::run_without(root.to_str().unwrap(), Some(tmp("trial-again").to_str().unwrap()), false, None, None, &[], None, &guilty).unwrap();
+        assert!(again.applied.is_empty() && again.check.undone[0].why.contains("test_plain"), "{:?}", again.check);
+        assert!(lab.compare(&again, &quiet).1.is_empty());
+    }
+}
+
+#[test]
+fn reads_what_test_programs_print() {
+    use helperbot::trial::read_outcome;
+    for (text, want) in [
+        ("ok 1 - a\nnot ok 2 - b c\n# tests 2\n# pass 1\n# fail 1\n", (1, 1)), ("ℹ pass 7\nℹ fail 0\n", (7, 0)), ("Tests:       1 failed, 5 passed, 6 total\n", (5, 1)), ("  12 passing (40ms)\n  2 failing\n", (12, 2)),
+        (" Tests  3 passed (3)\n", (3, 0)), ("FAILED tests/test_a.py::test_x - assert\n1 failed, 19 passed in 2.31s\n", (19, 1)), ("FAIL: test_x (t.T.test_x)\nRan 20 tests in 0.1s\n\nFAILED (failures=1, errors=2)\n", (17, 3)), ("nothing we know", (0, 0)),
+    ] { let o = read_outcome(want.1 == 0, text); assert_eq!((o.passed, o.failed), want, "{text}"); if want.1 > 0 && (text.contains("not ok") || text.contains("FAIL")) { assert!(!o.failing.is_empty(), "{text}"); } }
 }

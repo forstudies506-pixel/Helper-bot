@@ -102,8 +102,8 @@ pub fn harden(src: &Path, hr: &HardenResult) -> Value {
     json!({"added": added, "added_total": hr.added.len(), "edits": edits, "edits_total": hr.applied.len()})
 }
 
-pub fn verified(prints: &std::collections::BTreeMap<String, String>) -> Value {
-    json!({"files": prints.iter().take(24).map(|(n, h)| json!([n, h.chars().take(12).collect::<String>()])).collect::<Vec<_>>(), "total": prints.len()})
+pub fn verified(prints: &std::collections::BTreeMap<String, String>, check: &crate::verify::SelfCheck) -> Value {
+    json!({"checks": check.checks.iter().map(|c| &c.what).collect::<Vec<_>>(), "rounds": check.rounds, "undone": check.undone.iter().map(|u| json!({"file": u.file, "why": u.why})).take(4).collect::<Vec<_>>(),"files": prints.iter().take(24).map(|(n, h)| json!([n, h.chars().take(12).collect::<String>()])).collect::<Vec<_>>(), "total": prints.len()})
 }
 
 /* ---- the project's own page ---- */

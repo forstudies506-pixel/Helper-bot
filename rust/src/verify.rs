@@ -37,6 +37,8 @@ pub struct Problem { pub file: String, pub why: String, pub ids: Vec<String> }
 /// A repaired copy, as it would be handed over.
 pub struct Repaired<'a> {
     pub old: &'a HashMap<String, String>,
+    /// What a visitor's browser gets: the pages with all their scripts and styles.
+    pub front: &'a HashMap<String, String>,
     /// Edited files only.
     pub new: &'a BTreeMap<String, String>,
     pub lines: &'a [Line],
@@ -221,7 +223,7 @@ pub fn check(r: &Repaired) -> (Vec<Check>, Vec<Problem>) {
         let to = a.wire.iter().find(|w| matches!(w.1, crate::harden::Place::Whole)).map(|w| w.0.clone());
         if !(a.path.ends_with("vercel.json") || a.path.ends_with("_headers")) { continue; }
         let dir = to.map(|f| dirname(&f).to_string()).unwrap_or_else(|| if a.path.starts_with(crate::harden::OUT) { crate::headers::publish_dir(r.old).unwrap_or_default() } else { dirname(&a.path).to_string() });
-        let (n, blocked) = crate::headers::blocked(&a.content, r.old, &dir);
+        let (n, blocked) = crate::headers::blocked(&a.content, r.front, &dir);
         loads += n;
         if let Some(x) = blocked.first() { fail(&mut bad, &a.path, format!("your pages use {x}, and it would have been blocked"), vec![format!("+{}", a.path)]); }
     }

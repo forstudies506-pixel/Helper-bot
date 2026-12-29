@@ -379,6 +379,21 @@ fn project_checks(_root: &str, files: &[String], texts: &HashMap<String, String>
         }
     }
 
+    // The same for a Python server that hands out pages, unless something in the project sends them already.
+    let py = |pat: &str| files.iter().any(|f| f.ends_with(".py") && !scope.aside(f) && !crate::scope::ours(f) && texts.get(f).is_some_and(|t| is_match(pat, t)));
+    let pages = || files.iter().any(|f| [".html", ".htm", ".jinja2", ".j2"].contains(&extension(f).as_str()) && !scope.aside(f) && !f.to_lowercase().contains("mail"));
+    // On these hosts the pages' headers come from a settings file, which has a check of its own.
+    let hosted = files.iter().any(|f| matches!(basename(f), "vercel.json" | "netlify.toml") && !scope.aside(f));
+    if app_file.is_none() && !hosted && py(r"(?m)^\s*\w+\s*(?::\s*FastAPI\s*)?=\s*(?:Flask|FastAPI)\(|\((?:http\.server\.)?(?:Base|Simple)HTTPRequestHandler\)") && pages() {
+        let sent = files.iter().any(|f| !scope.aside(f) && !crate::scope::ours(f) && ![".md", ".html", ".htm"].contains(&extension(f).as_str()) && texts.get(f).is_some_and(|t| is_match(r"(?i)content-security-policy|x-frame-options|flask_talisman|secure_headers|\bimport harden\b", t)));
+        let app = crate::harden::detect_app(texts);
+        if let Some((f, line, _)) = app.flask.or(app.fastapi).or(app.pyserver).filter(|_| !sent) {
+            out.push(pf("PRJ-NO-HEADERS", "medium", "Security headers are missing",
+                "Without headers such as Content-Security-Policy, other sites can show your pages inside theirs and trick visitors into clicking, and browsers protect less against injected scripts.",
+                "Send X-Frame-Options, X-Content-Type-Options, Referrer-Policy and a Content-Security-Policy with every answer.", &f, line, "CWE-693", "A05 Security Misconfiguration", None, "auto"));
+        }
+    }
+
     let has_env = files.iter().any(|f| is_env_file(basename(f)) && !scope.aside(f));
     if has_env && !env_ignored {
         out.push(pf("PRJ-ENV-NOT-IGNORED", "high", ".env is not in .gitignore",

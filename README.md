@@ -21,11 +21,12 @@ Open `http://127.0.0.1:8080`, paste a public GitHub repository link, and Helper 
 2. **map** every entry point and vulnerability,
 3. **harden** it — adding firewalls, security headers, a dependency-audit workflow, `.gitignore`
    and more as *new files*,
-4. **verify** that not one existing file changed (SHA-256 before and after), and
+4. **test** the repaired copy, take back any repair that would have broken something and test again from the
+   start, and check that not one existing file changed (SHA-256 before and after), and
 5. **package** a zip with the hardened tree, a `REPORT.md`, and a reviewable `suggested-changes.patch`.
 
-The page shows the security score, the files added, the code changes to make yourself, and a
-download button. See `rust/deploy/AWS.md` to run it on AWS App Runner or Fargate (a `Dockerfile`
+The page shows the security score, graphs of how safe and how fast the project was and is now, the files
+added, the code changes to make yourself, and a download button. See `rust/deploy/AWS.md` to run it on AWS App Runner or Fargate (a `Dockerfile`
 is included; the binary serves the whole site, so there is nothing else to host).
 
 ## The command line
@@ -35,6 +36,8 @@ cargo run --release -- scan    <project> [--json]     # list findings
 cargo run --release -- leaks   <project> [--json]     # exposed keys, in files and git history
 cargo run --release -- threats <project> [--out FILE]  # entry points + way-in / way-out / run-code
 cargo run --release -- harden  <project> [--out DIR] [--in-place]
+cargo run --release -- harden  <project> --apply          # a copy with the repairs made
+cargo run --release -- harden  <project> --apply --test   # and your own tests and app run in it, before and after
 cargo run --release -- harden  --undo <project>        # remove what a run added (if unchanged)
 cargo run --release -- accuracy <folder> <answers.csv> [--show]   # found, missed and wrong, on code with known holes
 ```
@@ -217,6 +220,36 @@ in a patch you review and `git apply` yourself. If you'd rather have it done, th
 download, and the command line `--apply`: a **copy** with those edits made and the added files connected.
 Your own project is never touched either way. Run your tests on the copy first.
 
+### After every repair: the self-check
+
+Helper Bot looks at what it changed and tests the ready-made copy (`rust/src/verify.rs`):
+
+- every changed file still reads, and every page, endpoint and function that was there is still there,
+- every added file that is connected can be loaded, gives what is asked of it and clashes with no name in use,
+- each repaired line still does what it did *in the place where it runs*: a key isn't moved to a server setting in
+  a script that runs in the browser, a query keeps its meaning, an admin lock isn't put on when nobody has the key,
+- the problem is really gone, and nothing new came with the repair,
+- your settings files keep everything in them, and your pages may still load what they load now.
+
+If a test fails, the repair that did it is found and **taken back**, and *all* tests run again from the start,
+until they are clean. What was taken back, and why, is in the report and stays on your list.
+
+The website only reads code, it never runs it. On your own computer you can go further with `--test`: two copies are
+made in a temporary folder, one as it was and one repaired. Your own tests (`npm test`, `node --test`, `pytest`,
+`unittest`) run in both, and your app is started in both and asked for the same pages. Whatever worked before has to
+work after; if not, the repair to blame is taken back and everything starts over (`rust/src/trial.rs`). This runs
+your code, so only use it on projects you trust.
+
+### Faster, too
+
+Text is three to five times smaller compressed. If neither the app nor its host compresses what it sends, the added
+files for Express, Flask, FastAPI, Django and `http.server` do. Pages and data for someone who is signed in are left
+alone, because compressing a secret next to text a visitor chose can give it away (the BREACH attack). Vercel,
+Netlify, Cloudflare, GitHub Pages, Firebase and Render already compress, so nothing changes there, and the graph says so.
+
+The graphs only show what was counted or measured. On the website the size of the front page is worked out from its
+files; with `--test` it is measured, and the graphs are saved as `helperbot-hardening/before-and-after.html`.
+
 ### How the limits tell visitors apart
 
 Behind a host such as Render or Heroku, every request reaches the app from the host's own address. Counting by
@@ -240,7 +273,7 @@ The rule is enforced by the program, not promised by it:
    added is removed and the run fails.
 3. **No language model touches your files.** The assistant can only talk. Every added file comes from a fixed, tested template, so
    nothing can be hallucinated.
-4. In the ready-made copy, **every edited file must still parse**. One that doesn't is left as it was.
+4. The ready-made copy goes through the **self-check** above, and a repair that breaks something is taken back.
 5. A **diff guard** independently checks any suggested patch: it may only edit lines a finding
    points at (keeping ≥70% of the original line's code), never deletes unrelated code, and rejects
    dangerous additions (eval, shell calls, secrets, outbound URLs).
@@ -250,7 +283,7 @@ The rule is enforced by the program, not promised by it:
 ```
 cd rust
 cargo build --release
-cargo test          # scanner parity, the add-only guarantee, rollback, undo, the diff guard
+cargo test          # the scanner, the add-only guarantee, undo, the diff guard, and repairs broken on purpose
 ```
 
 Demo projects to try it on live under `demo/` (`vulnerable-shop`, `vulnerable-infra`).

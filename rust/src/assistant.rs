@@ -94,6 +94,34 @@ fn explain(f: &Value) -> String {
 
 fn line_of(f: &Value) -> String { format!("#{} {} (`{}`)", f["n"], s(f, "title"), place(f)) }
 
+/// "What did you change?", "Did anything break?", "Is it faster now?": from the self-check and the measurements.
+fn repaired(r: &Value, q: &str) -> Option<String> {
+    use regex::Regex;
+    use std::sync::OnceLock;
+    static WORK: OnceLock<Regex> = OnceLock::new();
+    static FAST: OnceLock<Regex> = OnceLock::new();
+    let c = &r["compare"];
+    if !c.is_object() { return None; }
+    let many = |n: u64, one: &str, more: &str| if n == 1 { format!("1 {one}") } else { format!("{n} {more}") };
+    if FAST.get_or_init(|| Regex::new(r"\b(?:fast|faster|speed|slow|slower|quick|quicker|performance|load(?:s|ing)? time)\b").expect("fixed")).is_match(q) {
+        let w = &c["weight"];
+        let (a, b) = (w["before"].as_f64().unwrap_or(0.0), w["after"].as_f64().unwrap_or(0.0));
+        if a <= 0.0 { return Some("The speed has not changed. There is no page here that is big enough to compare.".into()); }
+        let kb = |x: f64| format!("{:.0} KB", (x / 1024.0).max(1.0));
+        let secs = |x: f64| { let t = x / c["phone"].as_f64().unwrap_or(200_000.0); if t < 0.1 { "under 0.1 seconds".to_string() } else { format!("{t:.1} seconds") } };
+        if b < a { return Some(format!("In the repaired copy your front page is {:.0}% smaller to download: {} instead of {}. On a slow phone that is {} instead of {}.\n\nThis is worked out from your files, because text is now sent compressed. Pictures aren't counted.", (1.0 - b / a) * 100.0, kb(b), kb(a), secs(b), secs(a))); }
+        return Some(match w["by"].as_str() { Some(x) => format!("The speed has not changed: {x} already compresses what it sends. Your front page is about {} to download, {} on a slow phone.", kb(b), secs(b)), None => format!("The speed has not changed. Your front page is about {} to download.", kb(b)) });
+    }
+    if !WORK.get_or_init(|| Regex::new(r"\b(?:broke|(?:anything|something|everything|it|site|app|website)\b.*\b(?:break|broken|stop|stopped)|break (?:anything|something|my)|still works?|still working|stop(?:ped)? working|repair(?:ed|s)?|(?:taken|took) back|undone|(?:did|have) you (?:do|done|change|changed|fix|fixed|test|tested|check|checked))\b").expect("fixed")).is_match(q) { return None; }
+    let k = &c["check"];
+    let (lines, files) = (k["repaired"].as_u64().unwrap_or(0), k["connected"].as_u64().unwrap_or(0));
+    let mut t = if lines + files == 0 { "Nothing in your own code was changed, so nothing in it can have stopped working.".to_string() } else { format!("In the repaired copy {} changed and {} connected. Your own project was not touched.", many(lines, "line was", "lines were"), many(files, "added file is", "added files are")) };
+    if !list(k, "checks").is_empty() { t += &format!("\n\nThen the copy was tested, and everything passed:\n{}", list(k, "checks").iter().map(|x| format!("- {}", s(x, "what"))).collect::<Vec<_>>().join("\n")); }
+    let back = list(k, "undone");
+    if !back.is_empty() { t += &format!("\n\nTaken back, because it would have broken something:\n{}", back.iter().take(6).map(|u| format!("- `{}`: {}", place(u), s(u, "why").replace('`', ""))).collect::<Vec<_>>().join("\n")); }
+    Some(t + "\n\nThis read the code but did not run it. To run your own tests before and after, use `helperbot harden . --apply --test` on your computer.")
+}
+
 /// The built-in guide: a direct lookup in the findings, with no model involved.
 pub fn guide(r: &Value, question: &str) -> String {
     let q = question.to_lowercase();
@@ -116,6 +144,7 @@ pub fn guide(r: &Value, question: &str) -> String {
         if leaks.len() > 6 { t += &format!("\n\n{} more are in the Exposed keys list.", leaks.len() - 6); }
         return t;
     }
+    if let Some(t) = repaired(r, &q) { return t; }
     let look = &r["second_look"];
     if look.is_object() && has(&["sure", "certain", "wrong", "false", "real", "missed", "miss", "accurate", "accuracy", "trust", "reliable", "doubt"]) {
         let n = |k: &str| look[k].as_u64().unwrap_or(0);
@@ -140,7 +169,7 @@ pub fn guide(r: &Value, question: &str) -> String {
         let sc = &r["scores"];
         return format!("Your code scores {} out of 100. The added files take it to {}, connecting them to {}, and the suggested code changes to about {}. The biggest single drag is {}.", sc["before"], sc["now"], sc["switched_on"], sc["with_patch"], line_of(&issues[0]));
     }
-    "That isn't something this scan can answer. I can tell you what to fix first, which keys are exposed, how to switch on the added files, how your score is made up, or explain any finding by number, like #1.".into()
+    "That isn't something this scan can answer. I can tell you what to fix first, which keys are exposed, how to switch on the added files, whether the repairs broke anything, how your score is made up, or explain any finding by number, like #1.".into()
 }
 
 #[cfg(test)]
@@ -166,5 +195,13 @@ mod tests {
         assert!(guide(&r, "how do I switch on the files").contains("1. Add a line"));
         assert!(guide(&r, "weather in paris").contains("isn't something"));
         assert!(guide(&json!({}), "what first?").contains("no open findings"));
+        // The repairs, and what they did.
+        let mut r = r;
+        assert!(guide(&r, "did you break anything?").contains("isn't something"));
+        r["compare"] = json!({"phone": 200000.0, "weight": {"before": 400000, "after": 100000}, "check": {"repaired": 2, "connected": 1, "checks": [{"what": "4 pages are still there"}], "undone": [{"file": "a.js", "line": 3, "why": "it would have locked everyone out"}]}});
+        for q in ["did the repairs break anything?", "Did anything stop working?", "what did you change?", "is my site still working"] { let a = guide(&r, q); assert!(a.contains("4 pages are still there") && a.contains("`a.js:3`: it would have locked") && a.contains("not touched"), "{q}: {a}"); }
+        let a = guide(&r, "is it faster now?");
+        assert!(a.contains("75% smaller") && a.contains("0.5 seconds instead of 2.0 seconds"), "{a}");
+        assert!(guide(&r, "how do I fix the broken access control in #2").contains("Weak cookie"));
     }
 }

@@ -19,12 +19,14 @@ use tiny_http::{Header, Method, Response, Server};
 
 const INDEX_HTML: &str = include_str!("../web/static/index.html");
 const STYLE_CSS: &str = include_str!("../web/static/style.css");
+const GRAPH_CSS: &str = include_str!("../web/static/graph.css");
 const SCRIPTS: &[(&str, &str)] = &[
     ("/static/prefs.js", include_str!("../web/static/prefs.js")),
     ("/static/intro.js", include_str!("../web/static/intro.js")),
     ("/static/app.js", include_str!("../web/static/app.js")),
     ("/static/glass.js", include_str!("../web/static/glass.js")),
     ("/static/live.js", include_str!("../web/static/live.js")),
+    ("/static/graph.js", include_str!("../web/static/graph.js")),
     ("/static/views.js", include_str!("../web/static/views.js")),
     ("/static/device.js", include_str!("../web/static/device.js")),
     ("/static/wllama.js", include_str!("../web/vendor/wllama.js")),
@@ -42,7 +44,7 @@ fn version() -> &'static str {
     static V: OnceLock<String> = OnceLock::new();
     V.get_or_init(|| {
         let mut h = Sha256::new();
-        for t in [INDEX_HTML, STYLE_CSS, FAVICON].into_iter().chain(SCRIPTS.iter().map(|s| s.1)) { h.update(t.as_bytes()); }
+        for t in [INDEX_HTML, STYLE_CSS, GRAPH_CSS, FAVICON].into_iter().chain(SCRIPTS.iter().map(|s| s.1)) { h.update(t.as_bytes()); }
         for w in WASM { h.update(w.1); }
         h.finalize().iter().take(6).map(|b| format!("{b:02x}")).collect()
     })
@@ -115,7 +117,7 @@ const STAGES: &[(&str, &str)] = &[
     ("profile", "Recognise what kind of project it is"),
     ("map", "Map entry points and vulnerabilities"),
     ("harden", "Add protections as new files"),
-    ("verify", "Prove no existing file changed"),
+    ("verify", "Test that everything still works"),
     ("package", "Package the zip"),
 ];
 
@@ -325,7 +327,7 @@ fn brief(f: &Finding) -> Value {
         "explain": f.explain, "fix": f.fix, "suggested": f.suggested.as_deref().map(secrets::redact),
         "snippet": f.snippet.chars().take(200).collect::<String>(),
         "mitigated_by": f.mitigated_by, "example": harden::example(f),
-        "rotate": f.rule.starts_with("SEC-") || f.rule.starts_with("GITLEAKS"),
+        "rotate": f.rule.starts_with("SEC-") || f.rule.starts_with("GITLEAKS"), "tried": f.tried,
         "sure": if f.sure == "confirmed" || f.sure == "check" { f.sure.as_str() } else { "likely" }, "why": f.why,
         "route": f.route.iter().take(8).collect::<Vec<_>>(),
     })
@@ -390,6 +392,7 @@ fn summarise(spec: &Spec, sha: &str, branch: &str, th: &threats::ThreatResult, h
         "weight": weight,
         "aside": aside,
         "scores": hr.scores,
+        "compare": crate::graph::compare(hr, None),
         "added": hr.added.iter().map(|a| json!({"path": a.path, "title": a.title, "switch_on": a.switch_on, "fill_in": a.fill_in})).collect::<Vec<_>>(),
         "skipped": hr.skipped.iter().map(|(p, r)| json!({"path": p, "reason": r})).collect::<Vec<_>>(),
         "introduced": hr.introduced.len(),
@@ -402,7 +405,7 @@ fn summarise(spec: &Spec, sha: &str, branch: &str, th: &threats::ThreatResult, h
 }
 
 fn fail_job(jobs: &Jobs, id: &str, base: &Path, msg: String) {
-    if let Some(j) = jobs.lock().unwrap().get_mut(id) {
+    if let Some(j) = lock(jobs).get_mut(id) {
         j.status = "error".into();
         j.error = Some(msg);
         j.updated = Instant::now();
@@ -410,19 +413,29 @@ fn fail_job(jobs: &Jobs, id: &str, base: &Path, msg: String) {
     let _ = std::fs::remove_dir_all(base);
 }
 
+/// If anything goes wrong that nobody foresaw, the visitor hears so at once instead of waiting for nothing.
+fn guarded(jobs: Jobs, id: String, work: impl FnOnce()) {
+    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).is_ok() { return; }
+    let base = lock(&jobs).get(&id).map(|j| j.dir.clone());
+    if let Some(base) = base { fail_job(&jobs, &id, &base, "Something went wrong on our side while working on this project. Nothing of yours was changed. Please try again; if it happens again, tell us on GitHub which project it was.".into()); }
+}
+
+/// A crash in one job must not lock out the others.
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> { m.lock().unwrap_or_else(|e| e.into_inner()) }
+
 /// Phase 1: fetch the repo and recognise its archetype, then pause for the user to confirm.
 fn run_detect(jobs: Jobs, id: String, spec: Spec) {
     let lim = limits();
-    let base = jobs.lock().unwrap().get(&id).map(|j| j.dir.clone()).unwrap();
+    let base = lock(&jobs).get(&id).map(|j| j.dir.clone()).unwrap();
     let set_stage = |s: &str| {
-        if let Some(j) = jobs.lock().unwrap().get_mut(&id) {
+        if let Some(j) = lock(&jobs).get_mut(&id) {
             j.stage = s.to_string();
             j.updated = Instant::now();
         }
     };
 
     let show = |s: &str, v: Value| {
-        if let Some(j) = jobs.lock().unwrap().get_mut(&id) { j.live.insert(s.to_string(), v); }
+        if let Some(j) = lock(&jobs).get_mut(&id) { j.live.insert(s.to_string(), v); }
     };
     set_stage("clone");
     let src = base.join("src").join(&spec.repo);
@@ -438,7 +451,7 @@ fn run_detect(jobs: Jobs, id: String, spec: Spec) {
     // The page can be a couple of megabytes, so it waits on disk rather than in memory.
     let page = live::page(&src).map(|h| (base.join("page.html"), h)).filter(|(p, h)| std::fs::write(p, h).is_ok()).map(|x| x.0);
     show("clone", live::fetched(&src, page.is_some()));
-    if let Some(j) = jobs.lock().unwrap().get_mut(&id) { j.page = page; }
+    if let Some(j) = lock(&jobs).get_mut(&id) { j.page = page; }
 
     set_stage("leaks");
     let mut found = secrets::Leaks::default();
@@ -460,7 +473,7 @@ fn run_detect(jobs: Jobs, id: String, spec: Spec) {
         "stack": det.stack, "hosting": det.hosting, "host": det.host,
     });
 
-    if let Some(j) = jobs.lock().unwrap().get_mut(&id) {
+    if let Some(j) = lock(&jobs).get_mut(&id) {
         j.sha = sha;
         j.branch = branch;
         j.src = Some(src);
@@ -476,7 +489,7 @@ fn run_detect(jobs: Jobs, id: String, spec: Spec) {
 /// Phase 2: harden with the chosen archetype, verify nothing changed, and package the zip.
 fn run_harden(jobs: Jobs, id: String, arch: crate::profile::Archetype, host: Option<crate::stack::Host>) {
     let (base, src, repo_name, url, sha, branch, leaks, history) = {
-        let map = jobs.lock().unwrap();
+        let map = lock(&jobs);
         let j = match map.get(&id) {
             Some(j) => j,
             None => return,
@@ -488,9 +501,9 @@ fn run_harden(jobs: Jobs, id: String, arch: crate::profile::Archetype, host: Opt
         None => return fail_job(&jobs, &id, &base, "internal error: the fetched project was lost; please try again.".into()),
     };
     let src_str = src.to_string_lossy().into_owned();
-    let spec = Spec { owner: String::new(), repo: repo_name.clone(), reff: None, url: url.clone(), display: jobs.lock().unwrap().get(&id).map(|j| j.repo.clone()).unwrap_or_default() };
+    let spec = Spec { owner: String::new(), repo: repo_name.clone(), reff: None, url: url.clone(), display: lock(&jobs).get(&id).map(|j| j.repo.clone()).unwrap_or_default() };
     let set_stage = |s: &str| {
-        if let Some(j) = jobs.lock().unwrap().get_mut(&id) {
+        if let Some(j) = lock(&jobs).get_mut(&id) {
             j.status = "running".into();
             j.stage = s.to_string();
             j.updated = Instant::now();
@@ -498,7 +511,7 @@ fn run_harden(jobs: Jobs, id: String, arch: crate::profile::Archetype, host: Opt
     };
 
     let show = |s: &str, v: Value| {
-        if let Some(j) = jobs.lock().unwrap().get_mut(&id) { j.live.insert(s.to_string(), v); }
+        if let Some(j) = lock(&jobs).get_mut(&id) { j.live.insert(s.to_string(), v); }
     };
     set_stage("map");
     let th = threats::analyse(&src_str);
@@ -524,7 +537,7 @@ fn run_harden(jobs: Jobs, id: String, arch: crate::profile::Archetype, host: Opt
         return fail_job(&jobs, &id, &base, "Safety check failed: the hardened copy differs from the original.".into());
     }
 
-    show("verify", live::verified(&original));
+    show("verify", live::verified(&original, &hr.check));
 
     set_stage("package");
     let zname = format!("{repo_name}-helperbot.zip");
@@ -540,7 +553,7 @@ fn run_harden(jobs: Jobs, id: String, arch: crate::profile::Archetype, host: Opt
     let mut summary = summarise(&spec, &sha, &branch, &th, &hr, bytes);
     summary["leaks"] = json!(leaks);
     summary["history"] = json!(history);
-    if let Some(j) = jobs.lock().unwrap().get_mut(&id) {
+    if let Some(j) = lock(&jobs).get_mut(&id) {
         j.zip = Some(zpath);
         j.zip_name = zname;
         j.applied = applied;
@@ -606,6 +619,7 @@ fn handle(req: tiny_http::Request, jobs: &Jobs, recent: &Recent, work: &Path, st
     if method == Method::Get {
         if path == "/" { return asset(req, "text/html; charset=utf-8", index()); }
         if path == "/static/style.css" { return asset(req, "text/css; charset=utf-8", STYLE_CSS); }
+        if path == "/static/graph.css" { return asset(req, "text/css; charset=utf-8", GRAPH_CSS); }
         if path == "/favicon.svg" { return asset(req, "image/svg+xml", FAVICON); }
         if let Some((_, body)) = SCRIPTS.iter().find(|x| x.0 == path) { return asset(req, "application/javascript; charset=utf-8", body); }
         if let Some((_, body)) = WASM.iter().find(|w| w.0 == path) {
@@ -652,7 +666,7 @@ fn handle(req: tiny_http::Request, jobs: &Jobs, recent: &Recent, work: &Path, st
     if method == Method::Delete {
         if let Some(id) = path.strip_prefix("/api/jobs/") {
             let gone = {
-                let mut all = jobs.lock().unwrap();
+                let mut all = lock(&jobs);
                 if all.get(id).is_some_and(|j| j.status != "running") { all.remove(id) } else { None }
             };
             if let Some(j) = &gone { let _ = std::fs::remove_dir_all(&j.dir); }
@@ -683,7 +697,7 @@ fn create(mut req: tiny_http::Request, jobs: &Jobs, recent: &Recent, work: &Path
         if q.len() >= lim.per_ip_per_hour {
             return respond(req, json_resp(429, json!({"error": "You've reached the limit of repositories per hour. Try again later."})));
         }
-        let running = jobs.lock().unwrap().values().filter(|j| j.status == "running").count();
+        let running = lock(&jobs).values().filter(|j| j.status == "running").count();
         if running >= lim.max_queue {
             return respond(req, json_resp(503, json!({"error": "The site is busy right now. Try again in a minute."})));
         }
@@ -695,7 +709,7 @@ fn create(mut req: tiny_http::Request, jobs: &Jobs, recent: &Recent, work: &Path
         return respond(req, json_resp(500, json!({"error": "workspace error"})));
     }
     let display = spec.display.clone();
-    jobs.lock().unwrap().insert(id.clone(), Job {
+    lock(&jobs).insert(id.clone(), Job {
         repo: display.clone(),
         status: "running".into(),
         stage: "queued".into(),
@@ -720,7 +734,7 @@ fn create(mut req: tiny_http::Request, jobs: &Jobs, recent: &Recent, work: &Path
     let jobs2 = jobs.clone();
     let id2 = id.clone();
     let _ = work;
-    std::thread::spawn(move || run_detect(jobs2, id2, spec));
+    std::thread::spawn(move || guarded(jobs2.clone(), id2.clone(), move || run_detect(jobs2, id2, spec)));
     respond(req, json_resp(202, json!({"id": id, "repo": display})));
 }
 
@@ -736,7 +750,7 @@ fn choose_profile(mut req: tiny_http::Request, jobs: &Jobs, id: &str) {
     };
     // Only a job that is paused waiting for a profile can be advanced, and only once.
     {
-        let mut map = jobs.lock().unwrap();
+        let mut map = lock(&jobs);
         match map.get_mut(id) {
             Some(j) if j.status == "awaiting_profile" && j.src.is_some() => {
                 j.status = "running".into();
@@ -749,7 +763,7 @@ fn choose_profile(mut req: tiny_http::Request, jobs: &Jobs, id: &str) {
     }
     let jobs2 = jobs.clone();
     let id2 = id.to_string();
-    std::thread::spawn(move || run_harden(jobs2, id2, arch, host));
+    std::thread::spawn(move || guarded(jobs2.clone(), id2.clone(), move || run_harden(jobs2, id2, arch, host)));
     respond(req, json_resp(202, json!({"id": id, "profile": slug})));
 }
 
@@ -764,7 +778,7 @@ fn ask(mut req: tiny_http::Request, jobs: &Jobs, recent: &Recent, id: &str) {
     if question.is_empty() {
         return respond(req, json_resp(400, json!({"error": "Type a question first."})));
     }
-    let result = match jobs.lock().unwrap().get(id).and_then(|j| j.result.clone()) {
+    let result = match lock(&jobs).get(id).and_then(|j| j.result.clone()) {
         Some(r) => r,
         None => return respond(req, json_resp(404, json!({"error": "This scan has expired. Scan the repository again to keep asking about it."}))),
     };
@@ -835,7 +849,7 @@ fn records(mut req: tiny_http::Request, method: Method, store: &Option<Arc<store
 /// scripts, no network, no forms and no origin, and it opens in a frame on our page and nowhere else.
 fn own_page(req: tiny_http::Request, jobs: &Jobs, id: &str) {
     let framed = req.headers().iter().any(|h| h.field.equiv("Sec-Fetch-Dest") && h.value.as_str() == "iframe");
-    let file = jobs.lock().unwrap().get(id).and_then(|j| j.page.clone()).filter(|_| framed);
+    let file = lock(&jobs).get(id).and_then(|j| j.page.clone()).filter(|_| framed);
     let mut r = match file.and_then(|p| std::fs::read(p).ok()) {
         Some(b) => Response::from_data(b),
         None => return respond(req, json_resp(404, json!({"error": "no page"}))),
@@ -851,7 +865,7 @@ fn own_page(req: tiny_http::Request, jobs: &Jobs, id: &str) {
 }
 
 fn status(req: tiny_http::Request, jobs: &Jobs, id: &str, have: &str) {
-    let map = jobs.lock().unwrap();
+    let map = lock(&jobs);
     let job = match map.get(id) {
         Some(j) => j,
         None => return respond(req, json_resp(404, json!({"error": "no such job"}))),
@@ -875,7 +889,7 @@ fn status(req: tiny_http::Request, jobs: &Jobs, id: &str, have: &str) {
 
 fn download(req: tiny_http::Request, jobs: &Jobs, id: &str, applied: bool) {
     let (zpath, zname) = {
-        let map = jobs.lock().unwrap();
+        let map = lock(&jobs);
         match map.get(id) {
             Some(j) if j.status == "done" && applied && j.applied.is_some() => (j.applied.clone().unwrap(), j.zip_name.replace("-helperbot.zip", "-helperbot-applied.zip")),
             Some(j) if j.status == "done" && !applied && j.zip.is_some() => (j.zip.clone().unwrap(), j.zip_name.clone()),
@@ -913,7 +927,7 @@ pub fn serve(addr: &str) -> std::io::Result<()> {
         let ttl = limits().job_ttl;
         std::thread::spawn(move || loop {
             std::thread::sleep(Duration::from_secs(60));
-            let mut map = jobs.lock().unwrap();
+            let mut map = lock(&jobs);
             let old: Vec<String> = map.iter().filter(|(_, j)| j.status != "running" && j.updated.elapsed().as_secs() > ttl).map(|(k, _)| k.clone()).collect();
             for k in old {
                 if let Some(j) = map.remove(&k) {
@@ -943,4 +957,24 @@ pub fn serve(addr: &str) -> std::io::Result<()> {
         let _ = h.join();
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_crash_is_told_and_the_next_job_still_works() {
+        let jobs: Jobs = Default::default();
+        let dir = std::env::temp_dir().join(format!("hb-crash-{}", std::process::id()));
+        let job = |dir: &Path| Job { repo: "a/b".into(), status: "running".into(), stage: "map".into(), error: None, dir: dir.into(), zip: None, zip_name: String::new(), applied: None, result: None, updated: Instant::now(), repo_name: "b".into(), url: String::new(), sha: String::new(), branch: String::new(), src: None, detection: None, leaks: vec![], history: Default::default(), live: Default::default(), page: None };
+        for id in ["one", "two"] { lock(&jobs).insert(id.into(), job(&dir)); }
+        let inside = jobs.clone();
+        // The worst case: it crashes while holding the list of jobs.
+        guarded(jobs.clone(), "one".into(), move || { let _held = lock(&inside); panic!("on purpose"); });
+        assert!(lock(&jobs)["one"].status == "error" && lock(&jobs)["one"].error.as_deref().unwrap().contains("went wrong on our side"));
+        let inside = jobs.clone();
+        guarded(jobs.clone(), "two".into(), move || lock(&inside).get_mut("two").unwrap().status = "done".into());
+        assert_eq!(lock(&jobs)["two"].status, "done");
+    }
 }

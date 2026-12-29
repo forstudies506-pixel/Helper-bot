@@ -456,8 +456,8 @@ fn insert_requires(ctx: &mut Ctx, app_file: &str, app_idx: usize, app_var: &str,
 }
 
 /// files: rel -> text. Returns (new_files_map rel->text, ctx).
-pub fn apply_fixes(files: &HashMap<String, String>, findings: &[Finding], approved: &HashSet<String>, deps: HashSet<String>) -> (HashMap<String, String>, Ctx) {
-    let app = crate::harden::detect_app(files).express.map(|(f, line, var)| (f, line - 1, var));
+pub fn apply_fixes(files: &HashMap<String, String>, findings: &[Finding], approved: &HashSet<String>, deps: HashSet<String>, app: &crate::harden::App) -> (HashMap<String, String>, Ctx) {
+    let app = app.express.clone().map(|(f, line, var)| (f, line - 1, var));
     let touched: HashSet<&str> = findings.iter().filter(|f| f.fixer.is_some() && approved.contains(&f.id)).map(|f| f.file.as_str()).chain(app.as_ref().map(|a| a.0.as_str())).collect();
     let some: HashMap<String, String> = files.iter().filter(|(k, _)| touched.contains(k.as_str()) || matches!(basename(k), ".env" | ".gitignore" | ".env.example")).map(|(k, v)| (k.clone(), v.clone())).collect();
     let mut ctx = Ctx::new(&some, deps);

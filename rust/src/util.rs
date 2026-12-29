@@ -8,7 +8,7 @@ static CACHE: OnceLock<Mutex<HashMap<String, Arc<Regex>>>> = OnceLock::new();
 /// Compile a pattern once and reuse it for the rest of the process.
 pub fn rx(pattern: &str) -> Arc<Regex> {
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    let mut map = cache.lock().unwrap();
+    let mut map = cache.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(r) = map.get(pattern) {
         return r.clone();
     }
