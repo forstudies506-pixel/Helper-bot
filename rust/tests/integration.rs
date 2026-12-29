@@ -467,6 +467,6 @@ fn reads_what_test_programs_print() {
     use helperbot::trial::read_outcome;
     for (text, want) in [
         ("ok 1 - a\nnot ok 2 - b c\n# tests 2\n# pass 1\n# fail 1\n", (1, 1)), ("ℹ pass 7\nℹ fail 0\n", (7, 0)), ("Tests:       1 failed, 5 passed, 6 total\n", (5, 1)), ("  12 passing (40ms)\n  2 failing\n", (12, 2)),
-        (" Tests  3 passed (3)\n", (3, 0)), ("FAILED tests/test_a.py::test_x - assert\n1 failed, 19 passed in 2.31s\n", (19, 1)), ("FAIL: test_x (t.T.test_x)\nRan 20 tests in 0.1s\n\nFAILED (failures=1, errors=2)\n", (17, 3)), ("nothing we know", (0, 0)),
+        (" Tests  3 passed (3)\n", (3, 0)), ("FAILED tests/test_a.py::test_x - assert\n1 failed, 19 passed in 2.31s\n", (19, 1)), ("FAIL: test_x (t.T.test_x)\nRan 20 tests in 0.1s\n\nFAILED (failures=1, errors=2)\n", (17, 3)), ("nothing we know", (0, 0)), ("# pass 96\n# fail 0\n.....\n73 passed, 2 skipped in 500.12s (0:08:20)\n", (169, 0)),
     ] { let o = read_outcome(want.1 == 0, text); assert_eq!((o.passed, o.failed), want, "{text}"); if want.1 > 0 && (text.contains("not ok") || text.contains("FAIL")) { assert!(!o.failing.is_empty(), "{text}"); } }
 }

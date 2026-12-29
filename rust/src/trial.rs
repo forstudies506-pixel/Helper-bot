@@ -92,12 +92,15 @@ fn have(dir: &Path, line: &[&str]) -> bool { run(dir, &line.iter().map(|s| s.to_
 pub fn read_outcome(ok: bool, text: &str) -> Outcome {
     let clean = rx(r"\x1b\[[0-9;]*m").replace_all(text, "").into_owned();
     let last = |p: &str| rx(p).captures_iter(&clean).flatten().last().and_then(|c| c.get(1).and_then(|m| m.as_str().parse::<usize>().ok()));
+    // One command can run several test programs, so what each of them says is added up.
     let (mut passed, mut failed) = (0, 0);
-    if let Some(p) = last(r"(?m)^(?:#|ℹ) pass (\d+)") { passed = p; failed = last(r"(?m)^(?:#|ℹ) fail (\d+)").unwrap_or(0); }
-    else if rx(r"(?m)^\s*Tests:?\s+.*\d+ (?:passed|failed)").is_match(&clean).unwrap_or(false) { passed = last(r"(?m)^\s*Tests:?\s.*?(\d+) passed").unwrap_or(0); failed = last(r"(?m)^\s*Tests:?\s.*?(\d+) failed").unwrap_or(0); }
-    else if let Some(p) = last(r"(?m)^\s*(\d+) passing\b") { passed = p; failed = last(r"(?m)^\s*(\d+) failing\b").unwrap_or(0); }
-    else if let Some(n) = last(r"(?m)^Ran (\d+) tests?\b") { failed = last(r"failures=(\d+)").unwrap_or(0) + last(r"errors=(\d+)").unwrap_or(0); passed = n.saturating_sub(failed); }
-    else if rx(r"(?m)\b\d+ (?:passed|failed|errors?)\b.*\bin [\d.]+s").is_match(&clean).unwrap_or(false) { passed = last(r"(\d+) passed\b").unwrap_or(0); failed = last(r"(\d+) failed\b").unwrap_or(0) + last(r"(\d+) errors?\b").unwrap_or(0); }
+    let mut add = |p: usize, f: usize| { passed += p; failed += f; };
+    if let Some(p) = last(r"(?m)^(?:#|ℹ) pass (\d+)") { add(p, last(r"(?m)^(?:#|ℹ) fail (\d+)").unwrap_or(0)); }
+    if rx(r"(?m)^\s*Tests:?\s+.*\d+ (?:passed|failed)").is_match(&clean).unwrap_or(false) { add(last(r"(?m)^\s*Tests:?\s.*?(\d+) passed").unwrap_or(0), last(r"(?m)^\s*Tests:?\s.*?(\d+) failed").unwrap_or(0)); }
+    if let Some(p) = last(r"(?m)^\s*(\d+) passing\b") { add(p, last(r"(?m)^\s*(\d+) failing\b").unwrap_or(0)); }
+    if let Some(n) = last(r"(?m)^Ran (\d+) tests?\b") { let f = last(r"failures=(\d+)").unwrap_or(0) + last(r"errors=(\d+)").unwrap_or(0); add(n.saturating_sub(f), f); }
+    // pytest ends with one line that has everything on it.
+    if let Some(l) = clean.lines().rev().find(|l| rx(r"\b\d+ (?:passed|failed|errors?)\b.*\bin [\d.]+s").is_match(l).unwrap_or(false)) { let n = |p: &str| rx(p).captures(l).ok().flatten().and_then(|c| c[1].parse::<usize>().ok()).unwrap_or(0); add(n(r"(\d+) passed\b"), n(r"(\d+) failed\b") + n(r"(\d+) errors?\b")); }
     let failing = rx(r"(?m)^(?:FAILED|ERROR) (\S+::\S+)|^(?:FAIL|ERROR): (.+)$|^\s*not ok \d+ - (.+)$|^\s*[✖✕×] (.+?)(?: \(?[\d.]+ ?ms\)?)?$").captures_iter(&clean).flatten()
         .filter_map(|c| (1..=4).find_map(|i| c.get(i)).map(|m| m.as_str().trim().to_string())).filter(|n| n != "failing tests:").collect();
     let lines: Vec<&str> = clean.lines().filter(|l| !l.trim().is_empty()).collect();
@@ -116,11 +119,15 @@ fn suites(root: &Path, files: &[String], notes: &mut Vec<String>) -> Vec<Plan> {
     let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
     let inside = |f: &str| !f.split('/').any(|p| ["node_modules", "vendor", "examples", "example", "fixtures"].contains(&p));
     let mut node_dirs: Vec<String> = Vec::new();
+    let mut runs_python = false;
     for f in files.iter().filter(|f| basename(f) == "package.json" && inside(f)) {
         let dir = dirname(f).to_string();
         let Ok(v) = serde_json::from_str::<serde_json::Value>(&crate::scan::read_text(&root.to_string_lossy(), f)) else { continue };
         if v["scripts"]["test"].as_str().is_none_or(|t| t.contains("no test specified")) { continue; }
         let needs = ["dependencies", "devDependencies"].iter().any(|k| v[k].as_object().is_some_and(|o| !o.is_empty()));
+        // `npm test` often runs the Python tests as well; once is enough.
+        let all: String = v["scripts"].as_object().into_iter().flatten().filter_map(|(k, x)| k.starts_with("test").then(|| x.as_str().unwrap_or("")).map(String::from)).collect::<Vec<_>>().join(" ");
+        if dir.is_empty() && rx(r"\b(?:pytest|unittest)\b").is_match(&all).unwrap_or(false) && !(needs && !root.join("node_modules").exists()) { runs_python = true; }
         node_dirs.push(dir.clone());
         if needs && !root.join(&dir).join("node_modules").exists() { notes.push(format!("The tests in `{f}` need their packages. Run `npm install` there first, then try again.")); continue; }
         out.push(Plan { name: format!("npm test{}", if dir.is_empty() { String::new() } else { format!(" ({dir})") }), dir, line: s(&["npm", "test", "--silent"]) });
@@ -136,7 +143,7 @@ fn suites(root: &Path, files: &[String], notes: &mut Vec<String>) -> Vec<Plan> {
     }
     for (dir, fs) in by_dir { let mut line = s(&["node", "--test"]); line.extend(fs); out.push(Plan { name: format!("node --test{}", if dir.is_empty() { String::new() } else { format!(" ({dir})") }), dir, line }); }
     let py: Vec<&String> = files.iter().filter(|f| inside(f) && rx(r"(?:^|/)(?:test_[^/]*|[^/]*_test)\.py$").is_match(f).unwrap_or(false)).collect();
-    if !py.is_empty() {
+    if !py.is_empty() && !runs_python {
         // One run for each folder that holds a "tests" folder, or the files themselves.
         let mut dirs: BTreeSet<String> = py.iter().map(|f| { let p: Vec<&str> = f.split('/').collect(); match p.iter().position(|x| ["test", "tests"].contains(x)) { Some(i) => p[..i].join("/"), None => dirname(f).to_string() } }).collect();
         let all: Vec<String> = dirs.iter().cloned().collect();
