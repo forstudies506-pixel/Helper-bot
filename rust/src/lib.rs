@@ -19,6 +19,7 @@ pub mod secrets;
 pub mod sri;
 pub mod stack;
 pub mod verdict;
+pub mod verify;
 pub mod store;
 pub mod threats;
 pub mod util;

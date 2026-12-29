@@ -8,7 +8,6 @@ pub const LIMITS_STEM: &str = "helperbot-dos.";
 pub const SECURITY_JS: &str = r#"// Added by Helper Bot: security headers and a login limit for an Express app. Needs no packages.
 // Undo: delete this file and the "helperbot" line in your app.
 'use strict';
-const path = require('path');
 const { visitor, counter } = require('./helperbot-dos');
 
 const HEADERS = {
@@ -52,12 +51,13 @@ helperbot.requireAdmin = function requireAdmin(req, res, next) {
 
 helperbot.escapeHtml = function escapeHtml(value) {
   const map = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
-  return String(value).replace(/[&<>"']/g, (c) => map[c]);
+  // Nothing stays nothing, so "escapeHtml(x) || 'default'" still gives the default.
+  return String(value == null ? '' : value).replace(/[&<>"']/g, (c) => map[c]);
 };
 
-// Keeps only the file name, so "../../.env" becomes ".env" inside the intended folder.
+// Keeps the path inside the intended folder: no way up, no hidden files. "docs/a.pdf" stays as it is.
 helperbot.safeFileName = function safeFileName(name) {
-  return path.basename(String(name));
+  return String(name == null ? '' : name).split(/[\\/]+/).filter((part) => part && !part.startsWith('.') && !/[\0:]/.test(part)).join('/');
 };
 
 module.exports = helperbot;
@@ -102,12 +102,26 @@ pub struct Skipped {
     pub reason: String,
 }
 
+/// One repaired line: whose problem it was, and the line before and after.
+#[derive(Clone, Debug)]
+pub struct Line {
+    pub id: String,
+    pub file: String,
+    pub line: usize,
+    pub fixer: String,
+    pub before: String,
+    pub after: String,
+}
+
 pub struct Ctx {
+    pub lines: Vec<Line>,
     pub files: HashMap<String, Vec<String>>,
     pub deps: HashSet<String>,
     pub need_security: BTreeSet<String>,
     pub need_middleware: bool,
     pub env_vars: OrderedMap,
+    /// The value each new setting had, so that two different ones never share a name.
+    env_was: HashMap<String, String>,
     pub applied: Vec<Applied>,
     pub skipped: Vec<Skipped>,
     pub new_files: OrderedMap,
@@ -118,11 +132,13 @@ impl Ctx {
     fn new(files: &HashMap<String, String>, deps: HashSet<String>) -> Ctx {
         let split = files.iter().map(|(k, v)| (k.clone(), v.split('\n').map(|s| s.to_string()).collect())).collect();
         Ctx {
+            lines: Vec::new(),
             files: split,
             deps,
             need_security: BTreeSet::new(),
             need_middleware: false,
             env_vars: OrderedMap::default(),
+            env_was: HashMap::new(),
             applied: Vec::new(),
             skipped: Vec::new(),
             new_files: OrderedMap::default(),
@@ -153,25 +169,62 @@ fn to_env_name(name: &str) -> String {
 
 // ---------------- line fixers: return Some(new_line) or None ----------------
 
-fn fx_sql_param(line: &str, _f: &Finding, ctx: &mut Ctx) -> Option<String> {
-    let ph = if ctx.deps.contains("pg") { "$1" } else { "?" };
-    let r1 = rx(r#"(?<q>["'])(?<sql>[^"']*?)(?<open>'?)\k<q>\s*\+\s*(?<expr>[\w$.\[\]]+)(?:\s*\+\s*(?<q2>["'])'\k<q2>)?(?=\s*[,)])"#);
-    if let Ok(Some(c)) = r1.captures(line) {
-        let m = c.get(0).unwrap();
-        let q = c.name("q").map(|x| x.as_str()).unwrap_or("\"");
-        let sql = c.name("sql").map(|x| x.as_str()).unwrap_or("");
-        let expr = c.name("expr").map(|x| x.as_str()).unwrap_or("");
-        return Some(format!("{}{q}{sql}{ph}{q}, [{expr}]{}", &line[..m.start()], &line[m.end()..]));
+/// How the call on this line takes its values, going by what stands right before the query text.
+enum Values { List, Named, Loose }
+
+fn takes_values(before: &str, line: &str, whole: &str) -> Option<Values> {
+    if rx(r"\$(?:query|execute)RawUnsafe\(\s*$").is_match(before).unwrap_or(false) { return Some(Values::Loose); }
+    // `prepare(sql)` and `exec(sql)` take the values elsewhere or not at all, and in `q = "..."` there is no call to pass them to.
+    if !rx(r"\.(?:query|execute|raw|all|get|run|each|any|one|none|many|oneOrNone|manyOrNone)\(\s*$").is_match(before).unwrap_or(false) { return None; }
+    if rx(r#"require\(\s*["']mssql|from\s*["']mssql"#).is_match(whole).unwrap_or(false) { return None; }
+    if line.contains("sequelize.query(") || (line.contains(".query(") && rx(r#"(?:require\(|from)\s*["']sequelize["']"#).is_match(whole).unwrap_or(false)) { return Some(Values::Named); }
+    Some(Values::List)
+}
+
+fn fx_sql_param(line: &str, f: &Finding, ctx: &mut Ctx) -> Option<String> {
+    let whole = ctx.files.get(&f.file).map(|l| l.join("\n")).unwrap_or_default();
+    let concat = rx(r#"(?<q>["'])(?<pre>[^"']*?'?)\k<q>\s*\+\s*(?<expr>[\w$.\[\]]+)(?:\s*\+\s*(?<q2>["'])(?<post>[^"]*?)\k<q2>)?(?=\s*[,)])"#);
+    let single = rx(r#"(?<q>["'])(?<sql>[^"']*?)(?<open>'?)\k<q>\s*\+\s*(?<expr>[\w$.\[\]]+)(?:\s*\+\s*(?<q2>["'])'\k<q2>)?(?=\s*[,)])"#);
+    let template = rx(r#"`(?<pre>[^`$]*)\$\{(?<expr>[^}]+)\}(?<post>[^`$]*)`"#);
+    let get = |c: &fancy_regex::Captures, n: &str| c.name(n).map(|x| x.as_str().to_string()).unwrap_or_default();
+    let (start, end, quote, mut pre, mut expr, mut post) = if let Ok(Some(c)) = template.captures(line) {
+        let m = c.get(0)?;
+        (m.start(), m.end(), "`".to_string(), get(&c, "pre"), get(&c, "expr").trim().to_string(), get(&c, "post"))
+    } else if let Some(c) = single.captures(line).ok().flatten() {
+        let m = c.get(0)?;
+        let closed = c.name("q2").is_some();
+        let pre = format!("{}{}", get(&c, "sql"), get(&c, "open"));
+        (m.start(), m.end(), get(&c, "q"), pre, get(&c, "expr"), if closed { "'".into() } else { String::new() })
+    } else {
+        let c = concat.captures(line).ok().flatten()?;
+        let m = c.get(0)?;
+        (m.start(), m.end(), get(&c, "q"), get(&c, "pre"), get(&c, "expr"), get(&c, "post"))
+    };
+    // There are values in it already, so the new one would shift the others.
+    if rx(r"\?|\$\d|:\w+\b(?!:)").is_match(&format!("{pre} {post}")).unwrap_or(true) { return None; }
+    // name LIKE '%x%': the signs belong to the value.
+    let signs = (rx(r"'(%?)$").captures(&pre).ok().flatten().map(|c| c[1].to_string()), rx(r"^(%?)'").captures(&post).ok().flatten().map(|c| c[1].to_string()));
+    if let (Some(a), Some(b)) = signs {
+        pre.truncate(pre.len() - 1 - a.len());
+        post = post[b.len() + 1..].to_string();
+        if !a.is_empty() || !b.is_empty() { expr = format!("`{a}${{{expr}}}{b}`"); }
     }
-    let r2 = rx(r#"`(?<pre>[^`$]*?)'?\$\{(?<expr>[^}]+)\}'?(?<post>[^`$]*)`"#);
-    if let Ok(Some(c)) = r2.captures(line) {
-        let m = c.get(0).unwrap();
-        let pre = c.name("pre").map(|x| x.as_str()).unwrap_or("");
-        let post = c.name("post").map(|x| x.as_str()).unwrap_or("");
-        let expr = c.name("expr").map(|x| x.as_str()).unwrap_or("").trim();
-        return Some(format!("{}`{pre}{ph}{post}`, [{expr}]{}", &line[..m.start()], &line[m.end()..]));
-    }
-    None
+    // Still inside quotes, or in a place that takes a name rather than a value: a table, a column, a sort order, a list.
+    if pre.matches('\'').count() % 2 == 1 || rx(r"(?i)\bin\s*\($").is_match(&pre).unwrap_or(true) || !rx(r"(?i)(?:[=<>,(]|\b(?:like|between|and|limit|offset))\s*$").is_match(&pre).unwrap_or(false) { return None; }
+    let (before, rest) = (&line[..start], &line[end..]);
+    let kind = takes_values(before, line, &whole)?;
+    if rx(r"^\s*,\s*\[").is_match(rest).unwrap_or(true) { return None; }
+    let pg = ctx.deps.contains("pg") && !matches!(kind, Values::Named) || matches!(kind, Values::Loose);
+    let q = format!("{quote}{pre}{}{post}{quote}", if pg { "$1" } else { "?" });
+    Some(match kind {
+        Values::List => format!("{before}{q}, [{expr}]{rest}"),
+        Values::Loose => format!("{before}{q}, {expr}{rest}"),
+        Values::Named => match rx(r"^\s*,\s*\{").find(rest).ok().flatten() {
+            Some(m) => format!("{before}{q}, {{ replacements: [{expr}],{}", &rest[m.end()..]),
+            None if rest.trim_start().starts_with(')') => format!("{before}{q}, {{ replacements: [{expr}] }}{rest}"),
+            None => return None,
+        },
+    })
 }
 
 fn fx_innerhtml(line: &str, _f: &Finding, _ctx: &mut Ctx) -> Option<String> {
@@ -251,22 +304,31 @@ fn fx_cookie(line: &str, f: &Finding, ctx: &mut Ctx) -> Option<String> {
 }
 
 fn fx_secret_env(line: &str, f: &Finding, ctx: &mut Ctx) -> Option<String> {
-    if let Ok(Some(c)) = rx(r#"\b(const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(['"])[^'"]*\3"#).captures(line) {
-        let m = c.get(0).unwrap();
-        let kw = c.get(1).map(|x| x.as_str()).unwrap_or("const");
-        let var = c.get(2).map(|x| x.as_str()).unwrap_or("VALUE");
-        let name = to_env_name(var);
-        ctx.env_vars.set(&name, &format!("moved out of {} - rotate the old value", f.file));
-        return Some(format!("{}{kw} {var} = process.env.{name}{}", &line[..m.start()], &line[m.end()..]));
-    }
-    if let Ok(Some(c)) = rx(r#"\b([A-Za-z_$][\w$]*)\s*:\s*(['"])[^'"]*\2"#).captures(line) {
-        let m = c.get(0).unwrap();
-        let key = c.get(1).map(|x| x.as_str()).unwrap_or("value");
-        let name = if key.to_lowercase() == "secret" { "SESSION_SECRET".to_string() } else { to_env_name(key) };
-        ctx.env_vars.set(&name, &format!("moved out of {} - rotate the old value", f.file));
-        return Some(format!("{}{key}: process.env.{name}{}", &line[..m.start()], &line[m.end()..]));
-    }
-    None
+    // Every `name = "text"` and `name: "text"` on the line, and which of them holds the key.
+    let all: Vec<(usize, usize, usize, String)> = rx(r#"\b([A-Za-z_$][\w$]*)["']?\s*[:=]\s*(["'])((?:\\.|(?!\2).)*)\2"#).captures_iter(line).flatten()
+        .filter_map(|c| { let lit = (c.get(3)?.start() - 1, c.get(3)?.end() + 1); Some((c.get(1)?.start(), lit.0, lit.1, c[1].to_string())) }).collect();
+    // Sample accounts and test data: moving those out would only leave them empty.
+    if rx(r"(?i)(?:^|[/_.-])(?:seeds?|seeding|fixtures?|mocks?|samples?|db-reset)(?:[/_.-]|$)").is_match(&f.file).unwrap_or(false) { return None; }
+    // The whole text must be the key. In a sentence that mentions one, the rest would be lost.
+    let shown = |a: usize, b: usize| crate::util::mask(line, a, b).trim() == f.snippet;
+    let named = |n: &str| rx(r"(?i)secret|passw|pwd|token|api_?key|access_?key|private_?key|credential|auth").is_match(n).unwrap_or(false);
+    let (at, from, to, name) = match all.len() {
+        0 => return None,
+        1 => all[0].clone(),
+        // `x ? "secret" : "secrets"` is a choice, not a name with a value.
+        _ if rx(r#"\?\s*["'`]"#).is_match(line).unwrap_or(true) => return None,
+        _ => all.iter().find(|x| shown(x.1 + 1, x.2 - 1)).or_else(|| { let mut n = all.iter().filter(|x| named(&x.3)); n.next().filter(|_| n.next().is_none()) })?.clone(),
+    };
+    if from + 2 >= to || (f.rule == "SEC-GENERIC" && !shown(from + 1, to - 1)) || line[from + 1..to - 1].contains([' ', '"', '\'']) || rx(r"\?\s*.$").is_match(&line[..at]).unwrap_or(true) { return None; }
+    let constant = rx(r"\b(?:const|let|var)\s+$").is_match(&line[..at]).unwrap_or(false);
+    let plain = if !constant && name.to_lowercase() == "secret" { "SESSION_SECRET".to_string() } else { to_env_name(&name) };
+    let was = &line[from + 1..to - 1];
+    let stem = basename(&f.file).split('.').next().unwrap_or("").replace(|c: char| !c.is_ascii_alphanumeric(), "_").to_uppercase();
+    let more = (2..).map(|k| format!("{stem}_{plain}_{k}"));
+    let setting = [plain.clone(), format!("{stem}_{plain}")].into_iter().chain(more).find(|n| ctx.env_was.get(n).is_none_or(|v| v == was) && !n.starts_with(|c: char| c.is_ascii_digit()))?;
+    ctx.env_was.insert(setting.clone(), was.to_string());
+    ctx.env_vars.set(&setting, &format!("moved out of {} - rotate the old value", f.file));
+    Some(format!("{}process.env.{setting}{}", &line[..from], &line[to..]))
 }
 
 fn fx_admin_guard(line: &str, f: &Finding, ctx: &mut Ctx) -> Option<String> {
@@ -367,7 +429,7 @@ pub fn can_connect(file: &str) -> bool { ![".ts", ".tsx", ".mts", ".cts"].contai
 pub fn connect(file: &str, texts: &HashMap<String, String>, name: &str, added: &str, call: &str) -> (String, String) {
     let req = rel_require(file, added);
     if is_module(file, texts) { (format!("import {name} from '{req}'; // added by Helper Bot"), format!("{call} // added by Helper Bot")) }
-    else { (String::new(), format!("const {name} = require('{req}'); {call} // added by Helper Bot")) }
+    else { (format!("const {name} = require('{req}'); // added by Helper Bot"), format!("{call} // added by Helper Bot")) }
 }
 
 fn insert_requires(ctx: &mut Ctx, app_file: &str, app_idx: usize, app_var: &str, texts: &HashMap<String, String>) -> String {
@@ -375,9 +437,10 @@ fn insert_requires(ctx: &mut Ctx, app_file: &str, app_idx: usize, app_var: &str,
     let sec_path = beside(app_file, SECURITY_STEM, module);
     ctx.new_files.set(&sec_path, &if module { SECURITY_JS.replace("./helperbot-dos", "./helperbot-dos.cjs") } else { SECURITY_JS.to_string() });
     if !can_connect(app_file) { return sec_path; }
+    let loaded = |t: Option<&Vec<String>>| t.is_some_and(|l| l.iter().any(|x| x.contains("helperbot.security")));
     let top = |lines: &[String]| lines.iter().take_while(|l| { let t = l.trim(); l.starts_with("#!") || t.starts_with("'use strict'") || t.starts_with("\"use strict\"") }).count();
     let (first, then) = connect(app_file, texts, "helperbot", &sec_path, &format!("helperbot({app_var});"));
-    if let Some(lines) = ctx.files.get_mut(app_file) {
+    if let Some(lines) = ctx.files.get_mut(app_file).filter(|l| !loaded(Some(l))) {
         let pad: String = lines[app_idx].chars().take_while(|c| c.is_whitespace()).collect();
         lines.insert(app_idx + 1, format!("{pad}{then}"));
         if !first.is_empty() { let at = top(lines); lines.insert(at, first); }
@@ -386,14 +449,17 @@ fn insert_requires(ctx: &mut Ctx, app_file: &str, app_idx: usize, app_var: &str,
     for rel in targets {
         let req = rel_require(&rel, &sec_path);
         let line = if is_module(&rel, texts) { format!("import helperbot from '{req}'; // added by Helper Bot") } else { format!("const helperbot = require('{req}'); // added by Helper Bot") };
-        if let Some(lines) = ctx.files.get_mut(&rel) { let at = top(lines); lines.insert(at, line); }
+        if let Some(lines) = ctx.files.get_mut(&rel).filter(|l| !loaded(Some(l))) { let at = top(lines); lines.insert(at, line); }
     }
     sec_path
 }
 
 /// files: rel -> text. Returns (new_files_map rel->text, ctx).
 pub fn apply_fixes(files: &HashMap<String, String>, findings: &[Finding], approved: &HashSet<String>, deps: HashSet<String>) -> (HashMap<String, String>, Ctx) {
-    let mut ctx = Ctx::new(files, deps);
+    let app = crate::harden::detect_app(files).express.map(|(f, line, var)| (f, line - 1, var));
+    let touched: HashSet<&str> = findings.iter().filter(|f| f.fixer.is_some() && approved.contains(&f.id)).map(|f| f.file.as_str()).chain(app.as_ref().map(|a| a.0.as_str())).collect();
+    let some: HashMap<String, String> = files.iter().filter(|(k, _)| touched.contains(k.as_str()) || matches!(basename(k), ".env" | ".gitignore" | ".env.example")).map(|(k, v)| (k.clone(), v.clone())).collect();
+    let mut ctx = Ctx::new(&some, deps);
     let mut by_line: HashMap<(String, usize), Vec<Finding>> = HashMap::new();
     for f in findings {
         if !approved.contains(&f.id) || f.fixer.is_none() {
@@ -420,6 +486,7 @@ pub fn apply_fixes(files: &HashMap<String, String>, findings: &[Finding], approv
             let current = ctx.files[&key.0][key.1 - 1].clone();
             match fixer(&current, &f, &mut ctx) {
                 Some(new) => {
+                    ctx.lines.push(Line { id: f.id.clone(), file: key.0.clone(), line: key.1, fixer: f.fixer.clone().unwrap_or_default(), before: current, after: new.clone() });
                     ctx.files.get_mut(&key.0).unwrap()[key.1 - 1] = new;
                     ctx.applied.push(Applied { finding: f.id.clone(), fixer: f.fixer.clone().unwrap(), note: "edited 1 line".into() });
                 }
@@ -429,8 +496,7 @@ pub fn apply_fixes(files: &HashMap<String, String>, findings: &[Finding], approv
     }
 
     if ctx.need_middleware || !ctx.need_security.is_empty() {
-        let found = crate::harden::detect_app(files).express.map(|(f, line, var)| (f, line - 1, var));
-        if let Some((af, idx, var)) = found {
+        if let Some((af, idx, var)) = app {
             ctx.need_security.insert(af.clone());
             insert_requires(&mut ctx, &af, idx, &var, files);
         } else {
@@ -456,7 +522,8 @@ pub fn apply_fixes(files: &HashMap<String, String>, findings: &[Finding], approv
     // .env.example lists every env var we introduced plus any name already in a .env file.
     let mut env_names: Vec<(String, String)> = ctx.env_vars.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
     let mut seen: HashSet<String> = env_names.iter().map(|(k, _)| k.clone()).collect();
-    let env_keys: Vec<String> = ctx.files.keys().filter(|r| basename(r) == ".env").cloned().collect();
+    let mut env_keys: Vec<String> = ctx.files.keys().filter(|r| basename(r) == ".env").cloned().collect();
+    env_keys.sort();
     for rel in env_keys {
         for l in &ctx.files[&rel] {
             if let Ok(Some(c)) = rx(r#"\s*([A-Z0-9_]+)\s*="#).captures(l) {

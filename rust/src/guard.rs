@@ -117,14 +117,32 @@ pub fn kept_ratio(old: &str, new: &str) -> f64 {
     equal as f64 / a.len() as f64
 }
 
+#[derive(Default)]
 pub struct GuardResult {
     pub passed: bool,
     pub reasons: Vec<String>,
+    /// The lines (as numbered before the patch) that the reasons are about, where known.
+    pub at: Vec<(String, usize)>,
+}
+
+/// Which added line replaces which removed one. A line that was only added in between must not shift the rest.
+fn pair(removed: &[(usize, String)], added: &[String]) -> Vec<Option<usize>> {
+    let mut from = 0;
+    let mut out = Vec::new();
+    for (k, (_, r)) in removed.iter().enumerate() {
+        let left = removed.len() - k - 1;
+        let to = added.len().saturating_sub(left).max(from);
+        let best = (from..to).map(|i| (i, kept_ratio(r, &added[i]) + if added[i].trim_start().get(..8) == r.trim_start().get(..8) { 0.5 } else { 0.0 })).fold(None, |b: Option<(usize, f64)>, x| if b.is_none_or(|b| x.1 > b.1) { Some(x) } else { b });
+        if let Some((i, _)) = best { from = i + 1; }
+        out.push(best.map(|b| b.0));
+    }
+    out
 }
 
 pub fn check(patch: &str, approved_lines: &HashSet<(String, usize)>, protected: &[String], max_added: usize, min_kept: f64) -> GuardResult {
     let banned: Vec<_> = BANNED.iter().map(|(p, why)| (rx(p), *why)).collect();
     let mut reasons = Vec::new();
+    let mut at: Vec<(String, usize)> = Vec::new();
     let mut added_total = 0usize;
     for fd in parse_unified(patch) {
         let old = fd.old.as_deref().and_then(strip);
@@ -163,17 +181,20 @@ pub fn check(patch: &str, approved_lines: &HashSet<(String, usize)>, protected: 
                     }
                 }
                 added_total += added.len();
-                for a in &added {
+                let pairs = pair(&removed, &added);
+                for (n, a) in added.iter().enumerate() {
                     for (re, why) in &banned {
                         if re.is_match(a).unwrap_or(false) {
                             // The address was on that line already.
                             if why.contains("outside URL") && re.find_iter(a).flatten().all(|m| removed.iter().any(|(_, r)| r.contains(m.as_str()))) { continue; }
+                            if let Some(k) = pairs.iter().position(|p| *p == Some(n)) { at.push((path.clone(), removed[k].0)); }
                             reasons.push(format!("{path}: {why}: {}", a.trim().chars().take(80).collect::<String>()));
                         }
                     }
                 }
                 for (k, (lineno, r)) in removed.iter().enumerate() {
-                    let repl = added.get(k);
+                    let repl = pairs[k].map(|i| &added[i]);
+                    let said = reasons.len();
                     if let Some(rep) = repl {
                         if rep.trim_end() == format!("{},", r.trim_end()) {
                             continue;
@@ -189,6 +210,7 @@ pub fn check(patch: &str, approved_lines: &HashSet<(String, usize)>, protected: 
                                 }
                             }
                         }
+                        if reasons.len() > said { at.push((path.clone(), *lineno)); }
                         continue;
                     }
                     reasons.push(format!("{path}:{lineno}: removes or rewrites user code that no approved finding covers: {}", r.trim().chars().take(80).collect::<String>()));
@@ -199,5 +221,5 @@ pub fn check(patch: &str, approved_lines: &HashSet<(String, usize)>, protected: 
     if added_total > max_added {
         reasons.push(format!("patch adds {added_total} lines (limit {max_added})"));
     }
-    GuardResult { passed: reasons.is_empty(), reasons }
+    GuardResult { passed: reasons.is_empty(), reasons, at }
 }

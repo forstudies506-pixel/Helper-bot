@@ -19,7 +19,7 @@ pub fn group_title(g: &str) -> &'static str {
 
 const INPUT_METHODS: [&str; 6] = ["POST", "PUT", "PATCH", "DELETE", "ALL", "ANY"];
 const AUTH_HINT: &str = r#"(?i)auth|login_required|jwt_required|requireAdmin|requireUser|isAuthenticated|verifyToken|protect\b|ensureLoggedIn|isLoggedIn|loggedIn\b|CurrentUser|current_user|passport\.authenticate|Depends\(.*(user|auth)"#;
-const RATE_HINT: &str = r#"(?i)rateLimit|rate-limit|rate_limit|limiter|slowapi|flask_limiter|throttle|too many requests|\b429\b"#;
+const RATE_HINT: &str = r#"(?i)dosProtect\(|helperbot_security import|rateLimit|rate-limit|rate_limit|limiter|slowapi|flask_limiter|throttle|too many requests|\b429\b"#;
 
 fn cwe_groups(cwe: &str) -> BTreeSet<&'static str> {
     let mut s = BTreeSet::new();
@@ -246,6 +246,8 @@ fn tf(rid: &str, sev: &str, cwe: &str, title: &str, explain: &str, fix: &str, fi
     f
 }
 
+static SECRET_WORD: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"(?i)password|passwd|pwd|secret|token|jwt|api_?key|access_?key|private_?key").expect("fixed pattern"));
+
 /// Is a password, token or key itself printed, rather than a sentence about one?
 fn logs_a_secret(line: &str, ext: &str) -> bool {
     let call = match ext {
@@ -268,7 +270,7 @@ fn logs_a_secret(line: &str, ext: &str) -> bool {
 pub fn extra_checks(files: &[String], texts: &HashMap<String, String>, eps: &[EntryPoint], scope: &crate::scope::Scope) -> Vec<Finding> {
     let mut out = Vec::new();
     // Words in a README or a test say nothing about what the app does.
-    let any_file = |pat: &str| texts.iter().any(|(f, t)| !scope.aside(f) && rx(pat).is_match(t).unwrap_or(false));
+    let any_file = |pat: &str| texts.iter().any(|(f, t)| !scope.aside(f) && !crate::scope::ours(f) && rx(pat).is_match(t).unwrap_or(false));
     let has_rate = any_file(RATE_HINT);
     let has_prod_server = any_file(r#"gunicorn|waitress|uwsgi|hypercorn"#);
     let login_rx = rx(r#"(?i)login|signin|sign-in|signup|register|reset|\btoken\b|\bauth\b"#);
@@ -333,24 +335,27 @@ pub fn extra_checks(files: &[String], texts: &HashMap<String, String>, eps: &[En
                 out.push(f);
             }
         }
-        for (i, l) in lines.iter().enumerate() {
+        let (multer, py_upload, php_upload) = (text.contains("multer("), ext == ".py" && text.contains("request.files") && !text.contains("secure_filename"), text.contains("move_uploaded_file("));
+        // In a script or a build file it runs. In a program's text it is only words.
+        let runs = [".sh", ".bash", ".yml", ".yaml", ".toml"].contains(&ext.as_str()) || crate::scan::is_dockerfile(&basename(rel).to_lowercase()) || ["package.json", "Makefile"].contains(&basename(rel));
+        let prints = SECRET_WORD.is_match(text);
+        for (i, l) in lines.iter().enumerate().filter(|_| multer || py_upload || php_upload || runs || prints) {
             let s = l.trim();
             if s.starts_with('#') || s.starts_with("//") {
                 continue;
             }
-            let window = lines[i..(i + 6).min(lines.len())].join("\n");
-            if rx(r#"\bmulter\("#).is_match(l).unwrap_or(false) && !rx(r#"fileFilter|limits"#).is_match(&window).unwrap_or(false) {
+            if multer && rx(r#"\bmulter\("#).is_match(l).unwrap_or(false) && !rx(r#"fileFilter|limits"#).is_match(&lines[i..(i + 6).min(lines.len())].join("\n")).unwrap_or(false) {
                 out.push(tf("TH-UPLOAD", "high", "CWE-434", "File upload with no type or size check",
                     "An attacker can upload a script or malware and, if it is served or run, take over the server.",
                     "Set limits.fileSize and a fileFilter allow-list, store uploads outside the web root (for example a private S3 bucket) and give them random names.",
                     rel, i + 1, l, None));
             }
-            if ext == ".py" && text.contains("request.files") && !text.contains("secure_filename") && rx(r#"\.save\(.*\bfilename\b"#).is_match(l).unwrap_or(false) {
+            if py_upload && rx(r#"\.save\(.*\bfilename\b"#).is_match(l).unwrap_or(false) {
                 out.push(tf("TH-UPLOAD", "high", "CWE-434", "Uploaded file saved with its original name",
                     "A name like ../../app.py can overwrite your code, and uploaded scripts may be run.",
                     "Use secure_filename, check the type and size, and save outside the code folder.", rel, i + 1, l, None));
             }
-            if rx(r#"move_uploaded_file\("#).is_match(l).unwrap_or(false) {
+            if php_upload && rx(r#"move_uploaded_file\("#).is_match(l).unwrap_or(false) {
                 let mut f = tf("TH-UPLOAD", "high", "CWE-434", "PHP file upload",
                     "Uploaded .php files in a web folder can be run by visiting them.",
                     "Check the type, rename with a random name and extension allow-list, and store outside the web root.", rel, i + 1, l, None);
@@ -360,14 +365,12 @@ pub fn extra_checks(files: &[String], texts: &HashMap<String, String>, eps: &[En
                 }
                 out.push(f);
             }
-            // In a script or a build file it runs. In a program's text it is only words.
-            let runs = [".sh", ".bash", ".yml", ".yaml", ".toml"].contains(&ext.as_str()) || crate::scan::is_dockerfile(&basename(rel).to_lowercase()) || ["package.json", "Makefile"].contains(&basename(rel));
-            if runs && rx(r#"(curl|wget)[^|\n]*\|\s*(sudo\s+)?(sh|bash)\b"#).is_match(l).unwrap_or(false) {
+            if runs && l.contains('|') && rx(r#"(curl|wget)[^|\n]*\|\s*(sudo\s+)?(sh|bash)\b"#).is_match(l).unwrap_or(false) {
                 out.push(tf("TH-PIPE-SHELL", "high", "CWE-494", "Script downloaded and run straight from the internet",
                     "Whoever controls that URL controls your server or build machine.",
                     "Download the file, check its hash or signature, then run it.", rel, i + 1, l, None));
             }
-            if logs_a_secret(l, &ext) {
+            if prints && SECRET_WORD.is_match(l) && logs_a_secret(l, &ext) {
                 out.push(tf("TH-LOG-SECRET", "medium", "CWE-532", "Password, token or key written to the logs",
                     "Logs are copied to many places and read by many people; secrets in them leak.",
                     "Log the event, never the value.", rel, i + 1, l, None));

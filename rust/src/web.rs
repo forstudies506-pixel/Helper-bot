@@ -293,7 +293,7 @@ fn git_out(dir: &Path, args: &[&str]) -> String {
 }
 
 /// `changed` replaces the contents of some files on their way into the zip; nothing on disk is edited.
-fn make_zip(src: &str, zpath: &Path, top: &str, changed: &HashMap<String, String>) -> std::io::Result<()> {
+fn make_zip(src: &str, zpath: &Path, top: &str, changed: &std::collections::BTreeMap<String, String>) -> std::io::Result<()> {
     let file = std::fs::File::create(zpath)?;
     let mut zipw = zip::ZipWriter::new(file);
     let opts: zip::write::FileOptions<()> = zip::write::FileOptions::default().compression_method(zip::CompressionMethod::Deflated);
@@ -529,7 +529,7 @@ fn run_harden(jobs: Jobs, id: String, arch: crate::profile::Archetype, host: Opt
     set_stage("package");
     let zname = format!("{repo_name}-helperbot.zip");
     let zpath = base.join(&zname);
-    if let Err(e) = make_zip(&hr.target, &zpath, &format!("{repo_name}-helperbot"), &HashMap::new()) {
+    if let Err(e) = make_zip(&hr.target, &zpath, &format!("{repo_name}-helperbot"), &Default::default()) {
         return fail_job(&jobs, &id, &base, format!("could not package the zip: {e}"));
     }
     let applied = base.join("applied.zip");

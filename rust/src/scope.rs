@@ -53,6 +53,9 @@ impl Scope {
     }
 }
 
+/// A protection file of ours. On its own it does nothing, so its words must not count as protection.
+pub fn ours(rel: &str) -> bool { ["helperbot-dos.", "helperbot.security.", "helperbot_security", "helperbot-headers", "helperbot-speed.", "helperbot_speed"].iter().any(|p| basename(rel).starts_with(p)) || rel.contains("helperbot-hardening/") }
+
 /// Which lines are code, rather than a comment or a Python docstring.
 pub fn code_lines(text: &str, ext: &str) -> Vec<bool> {
     let c_like = [".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".php", ".java", ".go", ".cs", ".vue", ".svelte", ".tf", ".hcl"].contains(&ext);

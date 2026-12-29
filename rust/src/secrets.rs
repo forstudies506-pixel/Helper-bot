@@ -220,7 +220,8 @@ fn hits(line: &str, env_file: bool) -> Vec<Hit> {
         for c in e.generic.captures_iter(line) {
             let m = c.get(1).unwrap();
             let public = ["pk_live_", "pk_test_", "$2a$", "$2b$", "$2y$", "$argon2"].iter().any(|p| m.as_str().starts_with(p)); // publishable keys, and hashes rather than passwords
-            if !public && entropy(m.as_str()) >= 3.0 && !e.placeholder.is_match(m.as_str()) && !not_a_value(m.as_str()) && !overlaps(&out, m.start(), m.end()) {
+            let name = c.get(0).map(|w| w.as_str().split([':', '=']).next().unwrap_or("")).unwrap_or("");
+            if !public && !a_plain_word(name, m.as_str()) && entropy(m.as_str()) >= 3.0 && !e.placeholder.is_match(m.as_str()) && !not_a_value(m.as_str()) && !overlaps(&out, m.start(), m.end()) {
                 out.push(Hit { kind: Kind::Generic, start: m.start(), end: m.end(), name: None, severity: "high" });
             }
         }
@@ -242,7 +243,15 @@ pub fn not_a_value(v: &str) -> bool {
     starts(&["$", "%(", "%{", "{{", "/run/secrets", "/etc/", "/var/", "./", "../", "http://", "https://", "vault:", "ssm:", "arn:", "secrets."])
         || (v.contains('_') && v.chars().all(|c| c.is_ascii_uppercase() || c == '_')) // the name of a setting or header
         || (v.contains('|') && ["required", "min:", "max:", "confirmed", "nullable", "string"].iter().any(|w| v.contains(w)))
-        || matches!(v.to_ascii_lowercase().trim_end_matches(['.', '!', ':']), "updated" | "invalid" | "incorrect" | "required" | "missing" | "password" | "username" | "changed" | "success" | "failed" | "string" | "notsupplied" | "not-supplied")
+        || matches!(v.to_ascii_lowercase().trim_end_matches(['.', '!', ':']), "updated" | "secrets" | "tokens" | "passwords" | "credentials" | "invalid" | "incorrect" | "required" | "missing" | "password" | "username" | "changed" | "success" | "failed" | "string" | "notsupplied" | "not-supplied")
+}
+
+/// `token: "comment.doc"` in an editor theme, `'x-token': 'default'` in a benchmark: a token that is only small
+/// letters and dots is a word, not a key. A password can well be a word, so this is for tokens alone.
+pub fn a_plain_word(name: &str, v: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    n.trim_matches(['"', '\'', ' ']).ends_with("token") && !["secret", "passw", "pwd", "key"].iter().any(|w| n.contains(w))
+        && v.len() < 48 && v.split(['.', '-', '_']).all(|w| !w.is_empty() && w.len() <= 16 && w.bytes().all(|b| b.is_ascii_lowercase()))
 }
 
 fn preview(v: &str) -> String {
@@ -429,6 +438,14 @@ pub fn looks_fake(file: &str, line: &str, start: usize, end: usize) -> bool {
 /// Training data for `verdict`: where each candidate is and its numbers, never its value.
 #[derive(Serialize)]
 pub struct Row { pub file: String, pub line: usize, pub start: usize, pub end: usize, pub rule: &'static str, pub severity: &'static str, pub sample: bool, pub fingerprint: String, pub x: Vec<f32> }
+
+/// The same reading, for files that are in memory.
+pub fn scan_texts<'a>(files: impl Iterator<Item = (&'a String, &'a String)>, env_is_private: bool, leaks: &mut Leaks) {
+    for (rel, text) in files {
+        if !worth_reading(rel) || (env_is_private && is_real_env(rel)) { continue; }
+        for (i, line) in text.lines().enumerate() { leaks.line(rel, i + 1, line, None); }
+    }
+}
 
 pub fn training_rows(root: &str) -> Vec<Row> {
     let mut out = Vec::new();

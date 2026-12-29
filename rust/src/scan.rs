@@ -34,6 +34,12 @@ pub fn is_env_file(name: &str) -> bool {
             && name != ".env.template")
 }
 
+/// By its name: is this a file the rules read?
+pub fn worth_scanning(rel: &str) -> bool {
+    let name = basename(rel);
+    !SKIP_FILES.contains(&name) && !name.ends_with(".min.js") && (TEXT_EXT.contains(&extension(name).as_str()) || is_env_file(name) || name == ".gitignore" || is_dockerfile(name))
+}
+
 pub fn iter_files(root: &str) -> Vec<String> {
     let root_path = Path::new(root);
     let mut files = Vec::new();
@@ -136,7 +142,8 @@ fn loose(p: &str) -> String {
     let (mut i, mut class) = (0, false);
     while i < b.len() {
         if b[i] == b'\\' && i + 1 < b.len() {
-            if !class && b[i + 1].is_ascii_digit() { out += ".*"; } else { out.push_str(&p[i..i + 2]); }
+            // Word edges go too: with them the first pass is many times slower on text that isn't English.
+            if !class && b[i + 1].is_ascii_digit() { out += ".*"; } else if !class && b[i + 1] == b'b' {} else { out.push_str(&p[i..i + 2]); }
             i += 2;
             continue;
         }
@@ -272,7 +279,7 @@ fn scan_file(rel: &str, text: &str, env_ignored: bool, c: &Compiled) -> Vec<Find
             if rule.id == "SEC-GENERIC" {
                 if let Some(v) = caps.get(5) {
                     if crate::secrets::looks_fake(rel, line, v.start(), v.end()) { severity = "medium"; }
-                    if c.placeholder.is_match(v.as_str()).unwrap_or(false) || crate::secrets::not_a_value(v.as_str()) {
+                    if c.placeholder.is_match(v.as_str()).unwrap_or(false) || crate::secrets::not_a_value(v.as_str()) || crate::secrets::a_plain_word(caps.get(1).map_or("", |n| n.as_str()), v.as_str()) {
                         continue;
                     }
                 }
@@ -325,7 +332,7 @@ fn project_checks(_root: &str, files: &[String], texts: &HashMap<String, String>
         .collect();
     // Ask "does any JS file contain X?" by scanning lazily and stopping at the first hit,
     // instead of copying every JS file into one big string (saves a full second copy of the code).
-    let any_js = |pat: &str| js.iter().any(|f| texts.get(*f).map(|t| is_match(pat, t)).unwrap_or(false));
+    let any_js = |pat: &str| js.iter().filter(|f| !crate::scope::ours(f)).any(|f| texts.get(*f).map(|t| is_match(pat, t)).unwrap_or(false));
 
     let express = rx(r#"=\s*express\(\s*\)"#);
     let mut app_file = None;
@@ -347,7 +354,7 @@ fn project_checks(_root: &str, files: &[String], texts: &HashMap<String, String>
     };
 
     if let Some(ref af) = app_file {
-        if !any_js(r#"\bhelmet\b"#) {
+        if !any_js(r#"\bhelmet\b|\bhelperbot\.security\b|(?i)["'`](?:Content-Security-Policy|X-Frame-Options|X-Content-Type-Options)["'`]\s*[,:]"#) {
             out.push(pf("PRJ-NO-HEADERS", "high", "Security headers are missing",
                 "Without headers such as Content-Security-Policy and HSTS, browsers give fewer protections against XSS, clickjacking and sniffing.",
                 "Add helmet as middleware.", af, app_line, "CWE-693", "A05 Security Misconfiguration", Some("security_middleware"), "auto"));
@@ -363,7 +370,7 @@ fn project_checks(_root: &str, files: &[String], texts: &HashMap<String, String>
             }
         }
         if let Some((lf, ll)) = login {
-            if !any_js(r#"rateLimit|rate-limit|express-slow-down"#) {
+            if !any_js(r#"rateLimit|rate-limit|express-slow-down|\bhelperbot\.security\b"#) {
                 out.push(pf("PRJ-NO-RATELIMIT", "high", "Login has no rate limit",
                     "An attacker can try thousands of passwords per minute against this login.",
                     "Limit login, signup and reset attempts per IP.", &lf, ll, "CWE-307",
@@ -550,20 +557,48 @@ pub struct ScanResult {
     pub blind: crate::trace::Blind,
 }
 
-pub fn scan(root: &str) -> ScanResult { scan_with(root, true) }
 
-/// Without the second look: enough to see whether something is still there.
-pub fn quick(root: &str) -> ScanResult { scan_with(root, false) }
+fn rules() -> &'static Compiled {
+    static RULES: std::sync::OnceLock<Compiled> = std::sync::OnceLock::new();
+    RULES.get_or_init(compiled)
+}
 
-fn scan_with(root: &str, second_look: bool) -> ScanResult {
+/// What the line-by-line rules say about one file.
+pub fn one_file(rel: &str, text: &str) -> Vec<Finding> { scan_file(rel, text, true, rules()) }
+
+/// A second scan after files were added. Files that were there before have not changed, so only the new ones
+/// are read again, along with everything that depends on the project as a whole.
+pub fn again(root: &str, texts: &HashMap<String, String>, new: &std::collections::HashSet<String>) -> Vec<Finding> {
+    let mut files: Vec<String> = texts.keys().cloned().collect();
+    files.sort();
+    let fresh: Vec<String> = files.iter().filter(|f| new.contains(*f)).cloned().collect();
+    let env_ignored = gitignored_env(root);
+    let mut findings = Vec::new();
+    for f in files.iter().filter(|f| new.contains(*f) || is_env_file(basename(f))) { findings.extend(scan_file(f, &texts[f], env_ignored, rules())); }
+    let scope = crate::scope::Scope::of(&files);
+    findings.extend(project_checks(root, &files, texts, env_ignored, &scope));
+    findings.extend(infra::infra_checks(root, &fresh, texts));
+    findings.extend(crate::malware::checks(&fresh, texts));
+    let routes = crate::threats::find_entry_points(&files, texts);
+    findings.extend(crate::threats::extra_checks(&files, texts, &routes, &scope));
+    let mut leaks = crate::secrets::Leaks::default();
+    crate::secrets::scan_texts(texts.iter().filter(|(f, _)| new.contains(*f)), env_ignored, &mut leaks);
+    findings.extend(crate::secrets::to_findings(&leaks.finish(), &findings));
+    scope.sort(&mut findings);
+    dedupe(findings)
+}
+
+/// Rules whose answer can change when files are added next to a file, rather than in it.
+pub fn looks_around(rule: &str) -> bool { ["PRJ-", "TH-", "EXPOSED-FILE", "SEC-ENV-COMMITTED"].iter().any(|p| rule.starts_with(p)) }
+
+pub fn scan(root: &str) -> ScanResult {
     let root = std::fs::canonicalize(root)
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_else(|_| root.to_string());
     let files = iter_files(&root);
     let texts: HashMap<String, String> = files.iter().map(|f| (f.clone(), read_text(&root, f))).collect();
     let env_ignored = gitignored_env(&root);
-    static RULES: std::sync::OnceLock<Compiled> = std::sync::OnceLock::new();
-    let c = RULES.get_or_init(compiled);
+    let c = rules();
     let mut findings = Vec::new();
     for f in &files {
         findings.extend(scan_file(f, &texts[f], env_ignored, c));
@@ -591,11 +626,8 @@ fn scan_with(root: &str, second_look: bool) -> ScanResult {
         f.snippet = crate::secrets::redact(&f.snippet);
     }
     scope.sort(&mut findings);
-    let mut blind = crate::trace::Blind::default();
-    if second_look {
-        blind = crate::trace::second_look(&files, &texts, &scope, &mut findings);
-        crate::trace::unread(&root, &mut blind);
-    }
+    let mut blind = crate::trace::second_look(&files, &texts, &scope, &mut findings);
+    crate::trace::unread(&root, &mut blind);
     let mut findings = dedupe(findings);
     scope.sort(&mut findings);
     sort_findings(&mut findings);

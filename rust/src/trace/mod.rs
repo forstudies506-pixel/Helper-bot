@@ -94,6 +94,30 @@ pub fn mistakes(text: &str, ext: &str) -> Option<usize> {
     Some(n)
 }
 
+/// The functions, classes and exported names in a file.
+pub fn names(text: &str, ext: &str) -> std::collections::BTreeSet<String> {
+    let mut out = std::collections::BTreeSet::new();
+    let Some((tree, src)) = lower::lang_of(ext).filter(|_| text.len() <= FILE_MAX).and_then(|_| lower::parse(text, ext)) else { return out };
+    let mut stack = vec![tree.root_node()];
+    while let Some(n) = stack.pop() {
+        let k = n.kind();
+        if k.contains("function") || k.contains("method") || k.contains("class") || k == "constructor_declaration" {
+            if let Some(name) = n.child_by_field_name("name").and_then(|x| src.get(x.byte_range())) { out.insert(name.to_string()); }
+        }
+        for i in 0..n.child_count() { if let Some(c) = n.child(i as u32) { stack.push(c); } }
+    }
+    for c in crate::util::rx(r"(?m)^\s*(?:module\.)?exports\.(\w+)\s*=|^\s*export\s+(?:const|let|var)\s+(\w+)").captures_iter(text).flatten() { if let Some(m) = c.get(1).or(c.get(2)) { out.insert(m.as_str().to_string()); } }
+    out
+}
+
+/// Lines where something a visitor sends provably does harm, in these files alone: (file, line, kind).
+pub fn reached(texts: &HashMap<String, String>) -> HashSet<(String, usize, String)> {
+    let mut files: Vec<&String> = texts.keys().filter(|f| lower::lang_of(&extension(f)).is_some()).collect();
+    files.sort();
+    let out = std::thread::scope(|s| std::thread::Builder::new().stack_size(128 << 20).spawn_scoped(s, || work(&files, texts, &HashMap::new(), Duration::from_secs(60))).ok().and_then(|h| h.join().ok()));
+    out.map(|o| o.hits.into_iter().filter(|h| !h.4).map(|h| (h.1, h.2, h.0.about().cwe.to_string())).collect()).unwrap_or_default()
+}
+
 /// These rules look for words that belong inside text or a page.
 fn may_sit_in_text(rule: &str) -> bool { matches!(rule, "PY-XSS-SAFE" | "RB-XSS" | "HTML-MIXED" | "JS-XSS-TEMPLATE" | "JS-XSS-RAW" | "PY-SQLI-BUILD") }
 
@@ -165,6 +189,8 @@ pub fn second_look(files: &[String], texts: &HashMap<String, String>, scope: &cr
         let sev = if weak { step_down(a.severity) } else { a.severity.to_string() };
         let mut f = finding(&format!("{lang}-{}", a.id), &sev, a.cwe, a.owasp, a.title, a.explain, a.fix, &file, line, &snippet, None, "report", "builtin");
         f.sure = if weak { "likely" } else { "confirmed" }.into();
+        // The value sits right there on the line, so the same one-line repairs fit.
+        if lang == "JS" { f.fixer = match bad { Bad::Sql => Some("sql_param"), Bad::Path => Some("safe_path"), Bad::Html if snippet.contains("res.send(") || snippet.contains("res.write(") || snippet.contains("res.end(") => Some("escape_html"), _ => None }.map(String::from); if f.fixer.is_some() { f.mode = "edit".into(); } }
         if weak { f.why = "The value passes through a check or a function we can't judge on the way.".into(); }
         f.route = steps;
         findings.push(f);

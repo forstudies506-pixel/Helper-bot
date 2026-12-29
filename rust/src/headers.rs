@@ -129,6 +129,7 @@ pub fn vercel(text: &str, want: &[(&'static str, String)]) -> Vercel {
     }).map(|(k, x)| (*k, x.clone())).collect();
     if missing.is_empty() { return Vercel::Fine; }
     let new: Vec<serde_json::Value> = missing.iter().map(|(k, x)| serde_json::json!({"key": k, "value": x})).collect();
+    let theirs = v.get("headers").is_none();
     let o = v.as_object_mut().unwrap();
     let list = o.entry("headers").or_insert_with(|| serde_json::json!([]));
     let Some(list) = list.as_array_mut() else { return Vercel::CantAdd };
@@ -137,7 +138,36 @@ pub fn vercel(text: &str, want: &[(&'static str, String)]) -> Vercel {
         // First in the list, so a rule of theirs for one page still wins.
         None => list.insert(0, serde_json::json!({"source": "/(.*)", "headers": new})),
     }
-    Vercel::New { text: serde_json::to_string_pretty(&v).unwrap() + "\n", added: missing.iter().map(|m| m.0.to_string()).collect() }
+    let neat = splice(text, &missing, theirs).filter(|t| serde_json::from_str::<serde_json::Value>(t).is_ok_and(|x| x == v));
+    Vercel::New { text: neat.unwrap_or_else(|| serde_json::to_string_pretty(&v).unwrap() + "\n"), added: missing.iter().map(|m| m.0.to_string()).collect() }
+}
+
+/// Writes the new headers into the text itself, so that nothing else in the file moves. Whether that worked out
+/// is checked by the caller.
+fn splice(text: &str, new: &[(&str, String)], first: bool) -> Option<String> {
+    let one = |k: &str, x: &str| format!("{{ \"key\": {}, \"value\": {} }}", serde_json::json!(k), serde_json::json!(x));
+    if first {
+        let end = text.rfind('}')?;
+        let body = text[..end].trim_end();
+        let pad = text.lines().find_map(|l| { let t = l.trim_start(); (t.starts_with('"') && t.len() < l.len()).then(|| l[..l.len() - t.len()].to_string()) }).unwrap_or_else(|| "  ".into());
+        let list = new.iter().map(|(k, x)| format!("{pad}{pad}{pad}{pad}{}", one(k, x))).collect::<Vec<_>>().join(",\n");
+        return Some(format!("{body}{}\n{pad}\"headers\": [\n{pad}{pad}{{\n{pad}{pad}{pad}\"source\": \"/(.*)\",\n{pad}{pad}{pad}\"headers\": [\n{list}\n{pad}{pad}{pad}]\n{pad}{pad}}}\n{pad}]\n}}\n", if body.ends_with('{') { "" } else { "," }));
+    }
+    let source = rx(r#""source"\s*:\s*"([^"]*)""#).captures_iter(text).flatten().find(|c| everywhere(&c[1]))?.get(0)?.end();
+    let open = source + rx(r#""headers"\s*:\s*\["#).find(&text[source..]).ok()??.end();
+    let (mut deep, mut quoted, mut skip, mut end) = (1, false, false, None);
+    for (i, c) in text[open..].char_indices() {
+        if skip { skip = false; continue; }
+        match c { '\\' if quoted => skip = true, '"' => quoted = !quoted, '[' if !quoted => deep += 1, ']' if !quoted => { deep -= 1; if deep == 0 { end = Some(open + i); break; } } _ => {} }
+    }
+    let end = end?;
+    let body = text[open..end].trim_end();
+    let last = body.lines().rev().find(|l| !l.trim().is_empty())?;
+    let line = &text[..open + body.len()];
+    let line = &line[line.rfind('\n').map_or(0, |i| i + 1)..];
+    let pad: String = line.chars().take_while(|c| c.is_whitespace()).collect();
+    let _ = last;
+    Some(format!("{}{},\n{}{}", &text[..open], body, new.iter().map(|(k, x)| format!("{pad}{}", one(k, x))).collect::<Vec<_>>().join(",\n"), &text[open + body.len()..]))
 }
 
 /// The `_headers` file that Netlify and Cloudflare Pages read.
@@ -145,6 +175,68 @@ pub fn static_file(want: &[(&'static str, String)]) -> String {
     let mut t = String::from("# Added by Helper Bot: security headers. Netlify and Cloudflare Pages read this file from the folder\n# they publish. The policy lists what the pages load now; add a host here when you add one to a page.\n/*\n");
     for (k, v) in want { t += &format!("  {k}: {v}\n"); }
     t
+}
+
+/// Does a source list of a policy allow this address?
+fn allows(list: &str, url: &str) -> bool {
+    let url = if let Some(r) = url.strip_prefix("//") { format!("https://{r}") } else { url.to_string() };
+    let scheme = url.split_once(':').map(|x| x.0).filter(|x| !x.contains(['/', '.', '?', '#']));
+    let host = url.split_once("://").map(|x| x.1.split(['/', '?', '#']).next().unwrap_or("").to_lowercase());
+    list.split_whitespace().any(|s| match s {
+        "*" => !matches!(scheme, Some("data" | "blob")),
+        "'self'" => scheme.is_none(),
+        _ if s.ends_with(':') => scheme.is_some_and(|x| s[..s.len() - 1] == *x || s == "https:" && x == "wss"),
+        _ => s.split_once("://").is_some_and(|(k, h)| scheme == Some(k) && host.as_deref().is_some_and(|x| x == h || h.strip_prefix('*').is_some_and(|e| x.ends_with(e)))),
+    })
+}
+
+/// Checks a finished header file against the pages it is for, without looking at how it was made: how many
+/// things the pages load, and which of them the policy would stop.
+pub fn blocked(file: &str, texts: &HashMap<String, String>, dir: &str) -> (usize, Vec<String>) {
+    let csp = match serde_json::from_str::<serde_json::Value>(file) {
+        Ok(v) => v["headers"].as_array().into_iter().flatten().filter(|r| r["source"].as_str().is_some_and(everywhere)).flat_map(|r| r["headers"].as_array().cloned().unwrap_or_default())
+            .find(|h| h["key"].as_str().is_some_and(|k| k.eq_ignore_ascii_case("content-security-policy"))).and_then(|h| h["value"].as_str().map(String::from)),
+        Err(_) => file.lines().find_map(|l| l.trim().strip_prefix("Content-Security-Policy:")).map(String::from),
+    };
+    let Some(csp) = csp else { return (0, vec![]) };
+    // Their own policy, left as it was.
+    if texts.iter().any(|(f, t)| basename(f) == "vercel.json" && t.contains(&csp)) { return (0, vec![]); }
+    let rules: HashMap<String, String> = csp.split(';').filter_map(|d| { let d = d.trim(); let (k, v) = d.split_once(' ').unwrap_or((d, "")); (!k.is_empty()).then(|| (k.to_lowercase(), v.to_string())) }).collect();
+    let (mut n, mut bad) = (0, Vec::new());
+    let mut look = |kind: &str, what: &str| {
+        let Some(list) = rules.get(kind).or_else(|| if kind == "form-action" { None } else { rules.get("default-src") }) else { n += 1; return };
+        n += 1;
+        let ok = if what == "inline" { list.contains("'unsafe-inline'") } else { allows(list, what) };
+        if !ok { bad.push(if what == "inline" { "a script written into a page".to_string() } else { format!("`{}`", what.chars().take(80).collect::<String>()) }); }
+    };
+    let mut names: Vec<&String> = texts.keys().filter(|f| (dir.is_empty() || f.starts_with(&format!("{dir}/"))) && !crate::stack::aside(f) && !f.contains("helperbot-hardening/")).collect();
+    names.sort();
+    for f in names {
+        let (t, ext) = (&texts[f], extension(f));
+        if [".html", ".htm"].contains(&ext.as_str()) {
+            for c in rx(r#"(?is)<script\b([^>]*)>(.*?)</script>"#).captures_iter(t).flatten() {
+                match rx(r#"(?i)\bsrc\s*=\s*["']?([^"'\s>]+)"#).captures(&c[1]).ok().flatten() {
+                    Some(s) => look("script-src", &s[1]),
+                    None if !c[2].trim().is_empty() && !rx(r"(?i)json|text/(?:template|x-|plain)").is_match(&c[1]).unwrap_or(false) => look("script-src", "inline"),
+                    None => {}
+                }
+            }
+            for c in rx(r"(?is)<(link|iframe|img)\b[^>]*>").captures_iter(t).flatten() {
+                let (tag, kind) = (c[0].to_string(), c[1].to_lowercase());
+                if kind == "link" && !rx(r"(?i)stylesheet").is_match(&tag).unwrap_or(false) { continue; }
+                let Some(u) = rx(r#"(?i)\b(?:href|src)\s*=\s*["']([^"'{}<]+)["']"#).captures(&tag).ok().flatten() else { continue };
+                look(match kind.as_str() { "link" => "style-src", "iframe" => "frame-src", _ => "img-src" }, &u[1]);
+            }
+            for c in rx(r#"(?i)<form\b[^>]*\baction\s*=\s*["']([^"'{}<]+)["']"#).captures_iter(t).flatten() { look("form-action", &c[1]); }
+        }
+        if [".js", ".mjs", ".html", ".htm"].contains(&ext.as_str()) {
+            for c in rx(r#"(?:\bfetch|\bnew WebSocket|\bnew EventSource|\bsendBeacon)\s*\(\s*["'`]([^"'`$\s]+)["'`]"#).captures_iter(t).flatten() { look("connect-src", &c[1]); }
+        }
+        if [".css", ".html", ".htm"].contains(&ext.as_str()) {
+            for c in rx(r"(?is)@font-face\s*\{(.*?)\}").captures_iter(t).flatten() { for u in rx(r#"url\(\s*["']?([^"')\s]+)"#).captures_iter(&c[1]).flatten() { look("font-src", &u[1]); } }
+        }
+    }
+    (n, bad)
 }
 
 /// Where the pages of a project on Netlify are published from.

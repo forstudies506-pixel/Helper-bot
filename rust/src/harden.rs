@@ -628,7 +628,7 @@ fn wire_in(text: &str, place: &Place, code: &str) -> Option<String> {
 }
 
 /// An edited file that no longer reads as what it was is worse than no edit.
-fn still_reads(rel: &str, old: &str, new: &str) -> bool {
+pub fn still_reads(rel: &str, old: &str, new: &str) -> bool {
     match crate::util::extension(rel).as_str() {
         ".json" => serde_json::from_str::<serde_json::Value>(new).is_ok() || serde_json::from_str::<serde_json::Value>(old).is_err(),
         e => crate::trace::mistakes(new, e).unwrap_or(0) <= crate::trace::mistakes(old, e).unwrap_or(0),
@@ -675,7 +675,11 @@ pub struct HardenResult {
     /// What was left out on purpose, and why.
     pub notes: Vec<String>,
     /// Changed versions of existing files, for a copy with everything applied. Never written here.
-    pub applied: HashMap<String, String>,
+    pub applied: BTreeMap<String, String>,
+    /// What the self-check tested after the repairs, and what it took back.
+    pub check: crate::verify::SelfCheck,
+    /// Every line that was repaired in that copy.
+    pub lines: Vec<fixers::Line>,
     /// Settings that copy reads and must be given before it starts.
     pub settings: Vec<String>,
     /// Added files that are connected in that copy.
@@ -691,6 +695,162 @@ fn remove_all(root: &str, written: &[String], created_dirs: &[String]) {
     for d in dirs {
         let _ = fs::remove_dir(Path::new(root).join(d));
     }
+}
+
+/// Everything needed to put a repaired copy together, as often as it takes.
+struct Maker<'a> {
+    target: &'a str,
+    texts: &'a HashMap<String, String>,
+    findings: &'a [Finding],
+    deps: &'a HashSet<String>,
+    app: &'a App,
+    arch: crate::profile::Archetype,
+    stack: &'a crate::stack::Stack,
+    host: crate::stack::Host,
+}
+
+struct Made {
+    edits: BTreeMap<String, String>,
+    applied: BTreeMap<String, String>,
+    connected: Vec<String>,
+    plan: Vec<Addition>,
+    refused: Vec<(String, String)>,
+    lines: Vec<fixers::Line>,
+    /// The same, also when the guard refused them.
+    tried_lines: Vec<fixers::Line>,
+    patch: String,
+    patch_guard: guard::GuardResult,
+    notes: Vec<String>,
+}
+
+impl Maker<'_> {
+    /// Repair everything except what is in `off`: finding ids, and `+path` for added files.
+    fn make(&self, off: &BTreeSet<String>, plans: &mut HashMap<String, (Vec<Addition>, Vec<(String, String)>, Vec<String>)>) -> Made {
+        let texts = self.texts;
+        // These all lean on the security file, so without it they go too.
+        let leans = |f: &Finding| matches!(f.fixer.as_deref(), Some("security_middleware" | "escape_html" | "safe_path" | "admin_guard"));
+        let alone = off.iter().any(|o| o.starts_with('+') && o.contains(fixers::SECURITY_STEM));
+        let fixable: HashSet<String> = self.findings.iter().filter(|f| f.fixer.is_some() && f.counts() && !off.contains(&f.id) && !(alone && leans(f))).map(|f| f.id.clone()).collect();
+        let (proposed, ctx) = fixers::apply_fixes(texts, self.findings, &fixable, self.deps.clone());
+        let new_files: Vec<(String, String)> = ctx.new_files.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        let edits: BTreeMap<String, String> = proposed.into_iter().filter(|(rel, t)| texts.get(rel).is_some_and(|old| old != t) && !new_files.iter().any(|n| n.0 == *rel)).collect();
+        let before: HashMap<String, String> = edits.keys().map(|r| (r.clone(), texts[r].clone())).collect();
+        let patch = make_patch(&before, &edits.clone().into_iter().collect());
+        let approved: HashSet<(String, usize)> = self.findings.iter().filter(|f| fixable.contains(&f.id) && f.line > 0).map(|f| (f.file.clone(), f.line)).collect();
+        let patch_guard = if patch.is_empty() { guard::GuardResult { passed: true, ..Default::default() } } else { guard::check(&patch, &approved, &[], 2000, 0.7) };
+
+        // The added files only depend on which helpers the repairs need, so most rounds can reuse them.
+        let key = new_files.iter().map(|f| format!("{}\n{}\n", f.0, f.1)).collect::<String>();
+        let (plan, refused, notes) = plans.entry(key).or_insert_with(|| {
+            let mut notes = Vec::new();
+            let planned = plan_additions(self.target, self.findings, texts, self.app, &new_files, self.arch, self.stack, self.host, &mut notes);
+            let (plan, refused) = safe_only(planned, texts);
+            (plan, refused, notes)
+        }).clone();
+        let mut refused = refused;
+        let plan: Vec<Addition> = plan.into_iter().filter(|a| { let out = off.contains(&format!("+{}", a.path)) && a.wire.iter().all(|w| matches!(w.1, Place::Whole)); if out { refused.push((a.path.clone(), "taken back by the self-check".into())); } !out }).collect();
+        // The same edits, plus the lines that connect the added files, for whoever wants them applied to a copy.
+        let mut applied = if patch_guard.passed { edits.clone() } else { BTreeMap::new() };
+        let mut connected: Vec<String> = Vec::new();
+        for a in &plan {
+            // Somebody else's file by that name is left alone. One of ours from an earlier run may still have to be connected.
+            let theirs = Path::new(self.target).join(&a.path).exists() && !texts.get(&a.path).is_some_and(|t| t.lines().take(2).any(|l| l.contains("Added by Helper Bot")));
+            let stem = basename(&a.path).rsplit_once('.').map(|x| x.0).unwrap_or(&a.path);
+            let done = a.wire.iter().any(|w| !matches!(w.1, Place::Whole) && texts.get(&w.0).is_some_and(|t| t.contains(stem)));
+            if a.wire.is_empty() || off.contains(&format!("+{}", a.path)) || theirs || done { continue; }
+            let mut new: BTreeMap<String, String> = BTreeMap::new();
+            let ok = a.wire.iter().all(|(file, place, code)| {
+                let now = new.get(file).or_else(|| applied.get(file)).or_else(|| texts.get(file));
+                match now.and_then(|t| wire_in(t, place, code)) { Some(t) => { new.insert(file.clone(), t); true } None => false }
+            });
+            if ok { applied.extend(new); connected.push(a.path.clone()); }
+        }
+        let tried_lines = ctx.lines;
+        let lines = if patch_guard.passed { tried_lines.clone() } else { vec![] };
+        // The security file is connected by the edits themselves.
+        for a in plan.iter().filter(|a| a.wire.is_empty() && basename(&a.path).starts_with(fixers::SECURITY_STEM)) { if applied.values().any(|t| t.contains("helperbot(")) && !Path::new(self.target).join(&a.path).exists() { connected.push(a.path.clone()); } }
+        Made { edits, applied, connected, plan, refused, lines, tried_lines, patch, patch_guard, notes }
+    }
+
+    /// Repair, test everything, take back what broke something, and start again until all tests are clean.
+    fn until_clean(&self) -> (Made, crate::verify::SelfCheck) {
+        use crate::verify::{self, SelfCheck, Undone};
+        let mut off: BTreeSet<String> = BTreeSet::new();
+        let mut plans = HashMap::new();
+        let mut log = SelfCheck::default();
+        let exists = |p: &str| Path::new(self.target).join(p).exists();
+        loop {
+            let made = self.make(&off, &mut plans);
+            log.rounds += 1;
+            let (checks, bad) = verify::check(&verify::Repaired { old: self.texts, new: &made.applied, lines: &made.lines, plan: &made.plan, connected: &made.connected, findings: self.findings, exists: &exists });
+            let mut bad = bad;
+            // A patch the guard refuses: take out the lines it named, instead of dropping every repair.
+            if !made.patch_guard.passed {
+                let all = &made.tried_lines;
+                let named: Vec<String> = all.iter().filter(|l| made.patch_guard.at.iter().any(|a| a.0 == l.file && a.1 == l.line)).map(|l| l.id.clone()).collect();
+                let ids = if named.is_empty() { all.iter().map(|l| l.id.clone()).chain(made.plan.iter().filter(|a| a.path.contains(fixers::SECURITY_STEM)).map(|a| format!("+{}", a.path))).collect() } else { named };
+                bad.push(verify::Problem { file: String::new(), why: "it changed more of your line than it should".into(), ids });
+            }
+            let mut out: BTreeMap<String, String> = BTreeMap::new();
+            for p in &bad {
+                let mut ids = p.ids.clone();
+                if ids.is_empty() {
+                    // Nobody owned up, so try each change to that file alone and see which one does it.
+                    let here: Vec<String> = made.lines.iter().filter(|l| l.file == p.file).map(|l| l.id.clone()).chain(made.plan.iter().filter(|a| a.wire.iter().any(|w| w.0 == p.file) && made.connected.contains(&a.path)).map(|a| format!("+{}", a.path))).collect();
+                    let everything: BTreeSet<String> = made.lines.iter().map(|l| l.id.clone()).chain(made.plan.iter().map(|a| format!("+{}", a.path))).chain(off.iter().cloned()).collect();
+                    for one in here.iter().take(40) {
+                        let alone = self.make(&everything.iter().filter(|x| *x != one).cloned().collect(), &mut plans);
+                        let (_, still) = verify::check(&verify::Repaired { old: self.texts, new: &alone.applied, lines: &alone.lines, plan: &alone.plan, connected: &alone.connected, findings: self.findings, exists: &exists });
+                        if still.iter().any(|q| q.file == p.file && q.why == p.why) { ids.push(one.clone()); }
+                    }
+                    if ids.is_empty() { ids = here; }
+                }
+                for i in ids { out.entry(i).or_insert_with(|| p.why.clone()); }
+            }
+            out.retain(|k, _| !off.contains(k));
+            if out.is_empty() {
+                // Clean, or a fault that no repair of ours explains: then nothing is changed for them at all.
+                if bad.is_empty() {
+                    log.repaired = made.lines.len();
+                    log.connected = made.connected.len();
+                    log.files = made.applied.len();
+                    log.checks = checks;
+                    return (made, log);
+                }
+                for l in &made.lines { out.insert(l.id.clone(), bad[0].why.clone()); }
+                for a in &made.connected { out.insert(format!("+{a}"), bad[0].why.clone()); }
+                out.retain(|k, _| !off.contains(k));
+                if out.is_empty() { log.checks = vec![]; return (Made { applied: BTreeMap::new(), connected: vec![], ..made }, log); }
+            }
+            for (id, why) in out {
+                let line = made.tried_lines.iter().find(|l| l.id == id);
+                let what = match (self.findings.iter().find(|f| f.id == id), id.strip_prefix('+')) {
+                    (Some(f), _) => format!("the repair for \"{}\"", f.title),
+                    (_, Some(path)) => format!("connecting `{path}`"),
+                    _ => "a repair".into(),
+                };
+                let file = line.map(|l| l.file.clone()).or_else(|| made.plan.iter().find(|a| Some(a.path.as_str()) == id.strip_prefix('+')).map(|a| a.wire.first().map(|w| w.0.clone()).unwrap_or(a.path.clone()))).unwrap_or_default();
+                log.undone.push(Undone { what, file, line: line.map(|l| l.line).unwrap_or(0), why, id: id.clone() });
+                off.insert(id);
+            }
+        }
+    }
+}
+
+/// Every file is checked before anything is connected to it. A web address is fine if the project uses that site already.
+fn safe_only(planned: Vec<Addition>, texts: &HashMap<String, String>) -> (Vec<Addition>, Vec<(String, String)>) {
+    let web = rx(r"https?://[\w.-]+");
+    let known: HashSet<String> = if planned.iter().any(|a| a.path.ends_with("vercel.json") || a.path.ends_with("_headers")) { texts.values().flat_map(|t| web.find_iter(t).flatten().map(|m| m.as_str().to_string()).collect::<Vec<_>>()).collect() } else { HashSet::new() };
+    let (mut plan, mut refused) = (Vec::new(), Vec::new());
+    for a in planned {
+        let body = if a.path.ends_with("vercel.json") || a.path.ends_with("_headers") {
+            web.replace_all(&a.content, |c: &fancy_regex::Captures| if known.contains(&c[0]) || &c[0] == "https://fonts.gstatic.com" { String::new() } else { c[0].to_string() }).into_owned()
+        } else { a.content.clone() };
+        let one: HashMap<String, String> = [(a.path.clone(), body)].into_iter().collect();
+        let check = guard::check(&make_patch(&HashMap::new(), &one), &HashSet::new(), &[], 5000, 0.7);
+        if check.passed { plan.push(a); } else { refused.push((a.path.clone(), format!("failed the safety check: {}", check.reasons.join("; ")))); }
+    }
+    (plan, refused)
 }
 
 pub fn run(project: &str, out: Option<&str>, in_place: bool) -> Result<HardenResult, String> {
@@ -751,79 +911,12 @@ pub fn run_full(project: &str, out: Option<&str>, in_place: bool, profile_overri
     findings.extend(leaked);
     scope.sort(&mut findings);
 
-    // Deterministic fixers compute every change; split into additions vs suggested edits.
-    let fixable: HashSet<String> = findings.iter().filter(|f| f.fixer.is_some() && f.counts()).map(|f| f.id.clone()).collect();
-    let (proposed, ctx) = fixers::apply_fixes(&texts, &findings, &fixable, deps.clone());
-    let new_file_keys: HashSet<String> = ctx.new_files.iter().map(|(k, _)| k.clone()).collect();
-    let mut edits: HashMap<String, String> = HashMap::new();
-    for (rel, content) in &proposed {
-        if texts.contains_key(rel) && !new_file_keys.contains(rel) && *content != texts[rel] {
-            edits.insert(rel.clone(), content.clone());
-        }
-    }
-    let before_edits: HashMap<String, String> = edits.keys().map(|r| (r.clone(), texts[r].clone())).collect();
-    let patch = make_patch(&before_edits, &edits);
-    let approved_lines: HashSet<(String, usize)> = findings.iter().filter(|f| fixable.contains(&f.id) && f.line > 0).map(|f| (f.file.clone(), f.line)).collect();
-    let patch_guard = if patch.is_empty() {
-        guard::GuardResult { passed: true, reasons: vec![] }
-    } else {
-        guard::check(&patch, &approved_lines, &[], 400, 0.7)
-    };
-
-    // Per-line suggestions (what to change), computed but never applied.
-    let mut per_line: HashMap<String, String> = HashMap::new();
-    {
-        let some: HashMap<String, String> = findings.iter().filter(|f| f.fixer.is_some() && f.line > 0).filter_map(|f| Some((f.file.clone(), texts.get(&f.file)?.clone()))).collect();
-        let mut scratch = fixers::scratch_ctx(&some, deps.clone());
-        for f in &findings {
-            if let Some(fx) = f.fixer.as_deref().and_then(fixers::line_fixer) {
-                if f.line > 0 && texts.contains_key(&f.file) {
-                    let current = texts[&f.file].split('\n').nth(f.line - 1).unwrap_or("").to_string();
-                    if let Some(new) = fx(&current, f, &mut scratch) {
-                        if new != current {
-                            per_line.insert(f.id.clone(), new.trim().to_string());
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    let fixer_new_files: Vec<(String, String)> = ctx.new_files.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
     let mut notes: Vec<String> = Vec::new();
-    let planned = plan_additions(&target, &findings, &texts, &app, &fixer_new_files, arch, &stack, host, &mut notes);
-    // Every file is checked before anything is connected to it. A web address is fine if the project uses that site already.
-    let web = rx(r"https?://[\w.-]+");
-    let known: HashSet<String> = texts.values().flat_map(|t| web.find_iter(t).flatten().map(|m| m.as_str().to_string()).collect::<Vec<_>>()).collect();
-    let mut refused: Vec<(String, String)> = Vec::new();
-    let mut plan: Vec<Addition> = Vec::new();
-    for a in planned {
-        let body = if a.path.ends_with("vercel.json") || a.path.ends_with("_headers") {
-            web.replace_all(&a.content, |c: &fancy_regex::Captures| if known.contains(&c[0]) || &c[0] == "https://fonts.gstatic.com" { String::new() } else { c[0].to_string() }).into_owned()
-        } else { a.content.clone() };
-        let one: HashMap<String, String> = [(a.path.clone(), body)].into_iter().collect();
-        let check = guard::check(&make_patch(&HashMap::new(), &one), &HashSet::new(), &[], 5000, 0.7);
-        if check.passed { plan.push(a); } else { refused.push((a.path.clone(), format!("failed the safety check: {}", check.reasons.join("; ")))); }
-    }
-    // The same edits, plus the lines that connect the added files, for whoever wants them applied to a copy.
-    let mut applied: HashMap<String, String> = if patch_guard.passed { edits.clone() } else { HashMap::new() };
-    let mut connected: Vec<String> = Vec::new();
-    for a in &plan {
-        if a.wire.is_empty() || Path::new(&target).join(&a.path).exists() { continue; } // it will be skipped, so don't connect to it
-        let mut new: HashMap<String, String> = HashMap::new();
-        let ok = a.wire.iter().all(|(file, place, code)| {
-            let now = new.get(file).or_else(|| applied.get(file)).or_else(|| texts.get(file));
-            match now.and_then(|t| wire_in(t, place, code)) { Some(t) => { new.insert(file.clone(), t); true } None => false }
-        });
-        if ok { applied.extend(new); connected.push(a.path.clone()); }
-    }
-    // The security file is connected by the suggested edits themselves.
-    let spoiled: Vec<String> = applied.iter().filter(|(f, t)| !still_reads(f, texts.get(*f).map(String::as_str).unwrap_or(""), t)).map(|(f, _)| f.clone()).collect();
-    for f in spoiled {
-        notes.push(format!("The changes to `{f}` were left out of the ready-made copy, because the file no longer read correctly with them. Make those by hand."));
-        applied.remove(&f);
-        connected.retain(|c| !plan.iter().any(|a| a.path == *c && a.wire.iter().any(|w| w.0 == f)));
-    }
+    let maker = Maker { target: &target, texts: &texts, findings: &findings, deps: &deps, app: &app, arch, stack: &stack, host };
+    let (made, check) = maker.until_clean();
+    let Made { edits, applied, connected, plan, refused, lines, patch, patch_guard, notes: said, .. } = made;
+    notes.extend(said);
+    let per_line: HashMap<String, String> = lines.iter().map(|l| (l.id.clone(), l.after.trim().to_string())).collect();
     if applied.values().any(|t| t.contains("helperbot.requireAdmin,")) { notes.push("Admin pages in the ready-made copy now open only for a signed-in user whose `role` is `admin`. If your app stores that differently, change `requireAdmin` in the added security file first, or admins are locked out too.".into()); }
     let env = rx(r#"process\.env\.([A-Z][A-Z0-9_]*)|os\.environ(?:\.get\(|\[)["']([A-Z][A-Z0-9_]*)"#);
     let mut settings: Vec<String> = applied.iter().flat_map(|(f, t)| {
@@ -832,10 +925,12 @@ pub fn run_full(project: &str, out: Option<&str>, in_place: bool, profile_overri
     }).collect();
     settings.sort();
     settings.dedup();
-    // The in-memory copy of every file's text isn't needed past this point; free it now so
-    // peak memory tracks the plan and findings, not the whole repo, however large the repo is.
-    drop(texts);
-    drop(proposed);
+    let again = {
+        let mut now = texts;
+        let new: HashSet<String> = plan.iter().filter(|a| !Path::new(&target).join(&a.path).exists()).map(|a| a.path.clone()).collect();
+        for a in &plan { if new.contains(&a.path) && scan::worth_scanning(&a.path) { now.insert(a.path.clone(), a.content.clone()); } }
+        (now, new)
+    };
 
     let mut written: Vec<String> = Vec::new();
     let mut created_dirs: Vec<String> = Vec::new();
@@ -862,11 +957,12 @@ pub fn run_full(project: &str, out: Option<&str>, in_place: bool, profile_overri
 
     let finish = (|| -> Result<HardenResult, String> {
         // Re-scan with the new files present: proves what they resolve and that they add nothing.
-        let after_res = scan::quick(&target);
-        let after_keys: HashSet<(String, String)> = after_res.findings.iter().map(|f| (f.rule.clone(), f.file.clone())).collect();
+        let after_res = scan::again(&target, &again.0, &again.1);
+        // Rules that only look inside a file say the same as before about a file that is the same as before.
+        let same = findings.iter().filter(|f| !scan::looks_around(&f.rule));
+        let after_keys: HashSet<(String, String)> = after_res.iter().chain(same).map(|f| (f.rule.clone(), f.file.clone())).collect();
         let written_set: HashSet<&String> = written.iter().collect();
         let introduced: Vec<Finding> = after_res
-            .findings
             .iter()
             .filter(|f| written_set.contains(&f.file) || written.iter().any(|p| p.starts_with(OUT) && p.contains('/') && f.file.starts_with(&format!("{}/", p.rsplit_once('/').map(|(a, _)| a).unwrap_or(p)))))
             .cloned()
@@ -881,6 +977,7 @@ pub fn run_full(project: &str, out: Option<&str>, in_place: bool, profile_overri
         for f in findings.iter_mut() {
             f.mitigated_by = added.iter().filter(|a| a.mitigates.contains(&f.rule)).map(|a| a.path.clone()).collect();
             f.suggested = per_line.get(&f.id).cloned();
+            f.tried = check.undone.iter().find(|u| u.id == f.id).map(|u| u.why.clone());
             if f.aside || f.cleared.is_some() {
                 f.status = if f.cleared.is_some() { "cleared" } else { "aside" }.into();
                 f.suggested = None;
@@ -932,6 +1029,8 @@ pub fn run_full(project: &str, out: Option<&str>, in_place: bool, profile_overri
             findings: &findings,
             scores: &scores,
             introduced: &introduced,
+            check: &check,
+            measures: &fitting_measures(arch, stack.serves, &added),
             patch_rel: patch_rel.clone(),
             patch_guard_passed: patch_guard.passed,
             edits: &edit_rels,
@@ -984,6 +1083,8 @@ pub fn run_full(project: &str, out: Option<&str>, in_place: bool, profile_overri
             measures: fitting_measures(arch, stack.serves, &added),
             notes: notes.clone(),
             applied: applied.clone(),
+            check: check.clone(),
+            lines: lines.clone(),
             connected: connected.clone(),
             settings: settings.clone(),
         })
@@ -1106,6 +1207,8 @@ struct ReportCtx<'a> {
     findings: &'a [Finding],
     scores: &'a Scores,
     introduced: &'a [Finding],
+    check: &'a crate::verify::SelfCheck,
+    measures: &'a [crate::profile::Measure],
     patch_rel: Option<String>,
     patch_guard_passed: bool,
     edits: &'a [String],
@@ -1137,6 +1240,8 @@ pub fn blind_words(b: &crate::trace::Blind) -> Vec<String> {
     if b.open_total > 0 { v.push(format!("{} a value we couldn't trace. Look at {} by hand:", many(b.open_total, "risky call uses", "risky calls use"), if b.open_total == 1 { "it" } else if b.open_total > b.open.len() { "these first" } else { "them" })); }
     v
 }
+
+fn counted(n: usize, one: &str, more: &str) -> String { if n == 1 { format!("1 {one}") } else { format!("{n} {more}") } }
 
 fn render_report(c: &ReportCtx) -> String {
     let by = |s: &str| -> Vec<&Finding> { c.findings.iter().filter(|f| f.status == s).collect() };
@@ -1185,7 +1290,7 @@ fn render_report(c: &ReportCtx) -> String {
         l.push(String::new());
         l.push("| | Measure | What to do |".into());
         l.push("| --- | --- | --- |".into());
-        for me in crate::profile::measures(c.arch) {
+        for me in c.measures {
             l.push(format!("| `{}` | **{}** | {} |", me.kind, me.title, me.detail));
         }
         l.push(String::new());
@@ -1217,6 +1322,24 @@ fn render_report(c: &ReportCtx) -> String {
         l.push(format!("Warning: the added files raised {} new findings: {}", c.introduced.len(), c.introduced.iter().map(|f| format!("{} in {}", f.rule, f.file)).collect::<Vec<_>>().join(", ")));
     } else {
         l.push("The added files were re-scanned and raise no new findings.".into());
+    }
+
+    let k = c.check;
+    if !k.checks.is_empty() || !k.undone.is_empty() {
+        l.push(String::new());
+        l.push("## After the repair: does everything still work?".into());
+        l.push(String::new());
+        l.push(format!("The ready-made copy has {} and {}. These tests ran on it{}, and all of them passed:", counted(k.repaired, "repaired line", "repaired lines"), counted(k.connected, "connected file", "connected files"), if k.rounds > 1 { format!(" {} times, from the start each time, until they were clean", k.rounds) } else { String::new() }));
+        l.push(String::new());
+        for x in &k.checks { l.push(format!("- {}", x.what)); }
+        if !k.undone.is_empty() {
+            l.push(String::new());
+            l.push("Taken back, because something would have stopped working:".into());
+            l.push(String::new());
+            for u in &k.undone { l.push(format!("- `{}`{}: {}. Reason: {}.", u.file, if u.line > 0 { format!(" line {}", u.line) } else { String::new() }, u.what, u.why)); }
+        }
+        l.push(String::new());
+        l.push("These tests read the code; they don't run it. To run your own tests as well, before and after, use `helperbot harden <project folder> --apply --test` on your computer.".into());
     }
 
     let steps: Vec<(&Addition, &String)> = c.added.iter().flat_map(|a| a.switch_on.iter().map(move |s| (a, s))).collect();
@@ -1274,6 +1397,7 @@ fn render_report(c: &ReportCtx) -> String {
             if f.route.len() > 1 { l.push(format!("- **How it gets there:** {}", f.route.iter().map(|s| format!("`{}:{}` {}", s.file, s.line, s.what)).collect::<Vec<_>>().join(" → "))); }
             l.push(format!("- **Why it matters:** {}", f.explain));
             l.push(format!("- **How to fix:** {}", f.fix));
+            if let Some(why) = &f.tried { l.push(format!("- **Tried and taken back:** {}{}.", why[..1].to_uppercase(), &why[1..])); }
             if let Some(ref sug) = f.suggested {
                 l.push(format!("- **Suggested line:** `{}`", sug.chars().take(200).collect::<String>()));
             } else if let Some(ex) = example(f) {

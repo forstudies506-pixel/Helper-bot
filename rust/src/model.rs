@@ -96,6 +96,9 @@ pub struct Finding {
     /// Ruled out on the second look, and why. Never counted, but still shown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cleared: Option<String>,
+    /// The self-check took our repair of this back, and why (see verify.rs).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tried: Option<String>,
     /// Where on the line the rule matched.
     #[serde(skip)]
     pub span: (usize, usize),
@@ -169,5 +172,6 @@ pub fn finding(
         route: Vec::new(),
         cleared: None,
         span: (0, 0),
+        tried: None,
     }
 }

@@ -220,7 +220,9 @@ fn an_express_app_needs_no_packages_and_keeps_its_own_style() {
     let (_, r) = project("cjs", &[("package.json", pkg), ("server.js", "'use strict';\nconst express = require('express');\nconst app = express();\napp.post('/login', (req, res) => res.json({}));\napp.listen(3000);\n")]);
     assert!(!r.applied.contains_key("package.json"));
     let js = &r.applied["server.js"];
-    let (limits, headers) = (js.find("require('./helperbot-dos.js'); dosProtect(app);").unwrap(), js.find("require('./helperbot.security.js'); helperbot(app);").unwrap());
+    // Loaded at the top, where every function in the file can reach them, and used right after the app is made.
+    assert!(js.starts_with("'use strict';\nconst dosProtect = require('./helperbot-dos.js');") && js.contains("\nconst helperbot = require('./helperbot.security.js');"), "{js}");
+    let (limits, headers) = (js.find("\ndosProtect(app);").unwrap(), js.find("\nhelperbot(app);").unwrap());
     assert!(js.find("express();").unwrap() < limits && limits < headers);
     let esm = r#"{ "name": "s", "private": true, "type": "module", "dependencies": { "express": "^4.21.0" } }"#;
     let (_, r) = project("esm", &[("package.json", esm), ("server.js", "import express from 'express';\nexport function make() {\n  const app = express();\n  app.post('/login', (req, res) => res.json({}));\n  return app;\n}\n")]);
@@ -266,4 +268,112 @@ fn an_edit_that_no_longer_reads_is_dropped() {
     let f = r.findings.iter().find(|f| f.rule == "PY-BIND-ALL").unwrap();
     assert_eq!(harden::example(f).unwrap(), "app.run(host=\"127.0.0.1\", port=5000, debug=False)");
     assert!(added(&r, ".gitignore").contains(".env\n"));
+}
+
+/* ---- the self-check: repairs that would have broken something ---- */
+
+const PKG: &str = r#"{ "name": "s", "private": true, "main": "server.js", "dependencies": { "express": "^4.21.0", "mysql2": "3.11.0" } }"#;
+const START: &str = "const express = require('express');\nconst db = require('./db');\nconst app = express();\n";
+
+fn tried<'a>(r: &'a harden::HardenResult, file: &str) -> Vec<&'a str> { r.findings.iter().filter(|f| f.file == file).filter_map(|f| f.tried.as_deref()).collect() }
+
+#[test]
+fn a_clean_repair_passes_in_one_round() {
+    let (_, r) = project("clean", &[("package.json", PKG), ("db.js", "module.exports = require('mysql2').createPool({});\n"), ("server.js", &format!("{START}app.get('/u', (req, res) => db.query('SELECT * FROM users WHERE id = ' + req.query.id, (e, rows) => res.json(rows)));\napp.listen(3000);\n"))]);
+    assert!(r.applied["server.js"].contains("db.query('SELECT * FROM users WHERE id = ?', [req.query.id], (e, rows)"), "{}", r.applied["server.js"]);
+    assert_eq!((r.check.rounds, r.check.undone.len(), r.check.repaired), (1, 0, 1), "{:?}", r.check);
+    let said: String = r.check.checks.iter().map(|c| c.what.clone() + "; ").collect();
+    for w in ["changed file still reads", "page or endpoint in those files still answers", "2 connections", "1 problem is really gone"] { assert!(said.contains(w), "{said}"); }
+    assert!(r.report_md.contains("does everything still work?") && r.report_md.contains("all of them passed"));
+}
+
+/// Server settings don't exist in a browser: the page would have stopped at that line.
+#[test]
+fn a_key_in_a_browser_script_is_not_moved_to_a_server_setting() {
+    let key = "Zk8$mPq2!vLw9xRt";
+    let (_, r) = project("browser", &[("package.json", PKG), ("db.js", "module.exports = {};\n"), ("server.js", &format!("{START}app.use(express.static('public'));\napp.listen(3000);\n")),
+        ("public/index.html", "<script src=\"app.js\"></script>"), ("public/app.js", &format!("const user = {{ name: 'jo', password: '{key}' }};\nsend(user);\n")),
+        ("lib/mail.js", &format!("module.exports = {{ user: 'jo', password: '{key}' }};\n"))]);
+    assert!(!r.applied.contains_key("public/app.js"));
+    assert!(tried(&r, "public/app.js").iter().any(|w| w.contains("browser")), "{:?}", r.check);
+    // On the server the same line is repaired, and it is the password that moves, not the name in front of it.
+    assert_eq!(r.applied["lib/mail.js"], "module.exports = { user: 'jo', password: process.env.PASSWORD };\n");
+    assert!(r.check.rounds == 2 && r.report_md.contains("Taken back"));
+    assert!(!r.report_md.contains(key));
+}
+
+#[test]
+fn two_keys_never_share_a_setting() {
+    let (_, r) = project("two", &[("package.json", PKG), ("a.js", "module.exports = { password: 'Zk8$mPq2!vLw9xRt' };\n"), ("b.js", "module.exports = { password: 'Qw7#nBv4@sDf6yUi' };\n"), ("server.js", "const a = require('./a'), b = require('./b');\n")]);
+    let of = |f: &str| r.applied[f].split("process.env.").nth(1).unwrap().split(' ').next().unwrap().to_string();
+    assert_ne!(of("a.js"), of("b.js"));
+    let example = added(&r, ".env.example");
+    assert!(example.contains(&format!("{}=", of("a.js"))) && example.contains(&format!("{}=", of("b.js"))));
+    assert!(r.settings.contains(&of("a.js")) && r.settings.contains(&of("b.js")));
+}
+
+/// With nobody holding the role, the lock would have shut the owner out as well.
+#[test]
+fn an_admin_lock_needs_someone_with_the_key() {
+    let app = |extra: &str| format!("{START}{extra}app.get('/admin/users', (req, res) => db.query('SELECT * FROM users', (e, rows) => res.json(rows)));\napp.listen(3000);\n");
+    let (_, r) = project("noadmin", &[("package.json", PKG), ("db.js", "module.exports = {};\n"), ("server.js", &app(""))]);
+    assert!(!r.applied["server.js"].contains("requireAdmin"));
+    assert!(tried(&r, "server.js").iter().any(|w| w.contains("locked everyone out")), "{:?}", r.check);
+    // The rest of the repairs stay, and the problem stays on the list.
+    assert!(r.applied["server.js"].contains("helperbot(app);") && r.findings.iter().any(|f| f.tried.is_some() && f.status == "code" && f.suggested.is_none()));
+    let (_, r) = project("hasadmin", &[("package.json", PKG), ("db.js", "module.exports = {};\n"), ("server.js", &app("app.post('/login', (req, res) => { req.session.user = { id: 1, role: 'admin' }; res.end(); });\n"))]);
+    assert!(r.applied["server.js"].contains("app.get('/admin/users', helperbot.requireAdmin, "), "{:?}", r.check);
+}
+
+/// The file already has a `helperbot` or `dosProtect` of its own.
+#[test]
+fn a_name_that_is_taken_is_left_alone() {
+    let (_, r) = project("taken", &[("package.json", PKG), ("db.js", "module.exports = {};\n"), ("server.js", &format!("{START}const dosProtect = 5;\napp.post('/login', (req, res) => res.json(dosProtect));\napp.listen(3000);\n"))]);
+    assert!(!r.applied["server.js"].contains("dosProtect(app)") && r.applied["server.js"].contains("helperbot(app);"), "{}", r.applied["server.js"]);
+    assert!(r.check.undone.iter().any(|u| u.why.contains("already uses the name `dosProtect`")), "{:?}", r.check);
+    assert!(r.check.rounds >= 2);
+}
+
+/// Every kind of query, and what the repaired line must be. An empty string: leave it for a person.
+#[test]
+fn a_repaired_query_asks_the_same_question() {
+    let cases = [
+        ("db.query(`SELECT * FROM t WHERE name = '${req.query.n}'`, cb)", "db.query(`SELECT * FROM t WHERE name = ?`, [req.query.n], cb)"),
+        ("db.query(`SELECT * FROM t WHERE name LIKE '%${req.query.n}%'`, cb)", "db.query(`SELECT * FROM t WHERE name LIKE ?`, [`%${req.query.n}%`], cb)"),
+        ("db.query(\"SELECT * FROM t WHERE id = \" + req.query.id + \" AND on_sale = 1\", cb)", "db.query(\"SELECT * FROM t WHERE id = ? AND on_sale = 1\", [req.query.id], cb)"),
+        ("db.query(`SELECT * FROM ${req.query.t}`, cb)", ""),
+        ("db.query(`SELECT * FROM t ORDER BY ${req.query.sort}`, cb)", ""),
+        ("db.query(`SELECT * FROM t WHERE id IN (${req.query.ids})`, cb)", ""),
+        ("db.query(`SELECT * FROM t WHERE a = ? AND id = ${req.query.id}`, [1], cb)", ""),
+        ("db.prepare(`SELECT * FROM t WHERE id = ${req.query.id}`).get()", ""),
+        ("sequelize.query(`SELECT * FROM t WHERE id = ${req.query.id}`, { plain: true })", "sequelize.query(`SELECT * FROM t WHERE id = ?`, { replacements: [req.query.id], plain: true })"),
+    ];
+    for (i, (line, want)) in cases.iter().enumerate() {
+        let (_, r) = project(&format!("q{i}"), &[("package.json", PKG), ("db.js", "module.exports = {};\n"), ("server.js", &format!("{START}app.get('/u', (req, res) => {{\n  {line};\n}});\napp.listen(3000);\n"))]);
+        let text = r.applied.get("server.js").cloned().unwrap_or_default();
+        if want.is_empty() { assert!(text.contains(line), "{line}\n{text}"); } else { assert!(text.contains(want), "{line}\n{text}"); }
+        assert_eq!(r.check.undone.len(), 0, "{line}: {:?}", r.check);
+    }
+}
+
+/// Hardening something twice must not connect everything twice.
+#[test]
+fn a_repaired_project_is_left_as_it_is() {
+    let (_, r) = project("once", &[("package.json", PKG), ("db.js", "module.exports = {};\n"), ("server.js", &format!("{START}app.post('/login', (req, res) => res.json({{}}));\napp.listen(3000);\n"))]);
+    for (f, t) in &r.applied { fs::write(Path::new(&r.target).join(f), t).unwrap(); }
+    let again = harden::run(&r.target, Some(tmp("o-twice").to_str().unwrap()), false).unwrap();
+    assert!(again.applied.is_empty(), "{:?}", again.applied);
+    assert!(again.scores.before > r.scores.before);
+}
+
+/// The same project gives the same answer, to the byte.
+#[test]
+fn the_same_answer_every_time() {
+    let runs: Vec<_> = (0..4).map(|i| {
+        let out = tmp(&format!("same{i}"));
+        let r = harden::run(&demo("vulnerable-shop"), Some(out.to_str().unwrap()), false).unwrap();
+        let time = |t: &str| t.lines().filter(|l| !l.contains(" · added to")).collect::<Vec<_>>().join("\n");
+        (time(&r.report_md), r.applied.clone(), r.added.iter().map(|a| (a.path.clone(), a.content.clone())).collect::<Vec<_>>(), serde_json::to_string(&r.findings).unwrap(), serde_json::to_string(&r.check).unwrap())
+    }).collect();
+    for r in &runs[1..] { assert!(*r == runs[0]); }
 }

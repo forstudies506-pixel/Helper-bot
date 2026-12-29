@@ -231,6 +231,11 @@ fn cmd_harden(args: &[String]) -> i32 {
                 if let Some(p) = &r.patch {
                     println!("Suggested patch (not applied): {p}");
                 }
+                if !r.check.checks.is_empty() || !r.check.undone.is_empty() {
+                    println!("\nAfter the repair ({} round{} of tests, the last one clean):", r.check.rounds, if r.check.rounds == 1 { "" } else { "s" });
+                    for c in &r.check.checks { println!("  ok  {}", c.what); }
+                    for u in &r.check.undone { println!("  taken back: {}{}: {}. {}", u.file, if u.line > 0 { format!(":{}", u.line) } else { String::new() }, u.what, u.why); }
+                }
                 if apply {
                     for (rel, text) in &r.applied {
                         if let Err(e) = std::fs::write(std::path::Path::new(&r.target).join(rel), text) { eprintln!("could not write {rel}: {e}"); return 1; }
