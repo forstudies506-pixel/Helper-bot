@@ -100,7 +100,7 @@ function drawCompare(root, data, opts = {}) {
     work.append(el('ul', 'ba-ticks', ...ticks.map((x) => el('li', null, x))));
     if (c.undone.length) work.append(el('h4', null, 'Taken back'), el('ul', 'ba-back', ...c.undone.slice(0, 12).map((u) => el('li', null, el('b', null, u.what.replace(/`/g, '')), ` in ${u.file}${u.line ? ` line ${u.line}` : ''}: ${u.why.replace(/`/g, '')}.`))));
     if (!t) work.append(el('p', 'ba-note', opts.site ? 'This reads the repaired code but doesn’t run it. We never run your code on our server. To run your own tests before and after as well, use the command line version on your computer: ' : 'This reads the repaired code but doesn’t run it. '));
-    if (!t && opts.site) work.lastChild.append(el('code', null, 'helperbot harden . --apply --test'));
+    if (!t && opts.site) { const how = el('a', null, 'How to do that'); how.href = 'https://github.com/forstudies506-pixel/Helper-bot#the-command-line'; how.target = '_blank'; how.rel = 'noopener noreferrer'; work.lastChild.append(el('code', null, 'helperbot harden . --apply --test'), '. ', how); }
   }
   if (t && t.notes.length) work.append(el('ul', 'ba-notes', ...t.notes.map((n) => el('li', null, n.replace(/`/g, '')))));
 

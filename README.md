@@ -31,6 +31,17 @@ is included; the binary serves the whole site, so there is nothing else to host)
 
 ## The command line
 
+It runs on your own computer, and your code never leaves it. You need [Rust](https://rustup.rs) once, to build it:
+
+```
+git clone https://github.com/forstudies506-pixel/Helper-bot
+cargo install --path Helper-bot/rust
+helperbot harden path/to/your/project --apply --test
+```
+
+Your project stays as it is. The repaired copy, the report and the before-and-after graphs are in `helperbot-harden-out`.
+Without installing, the same commands work from the `rust` folder like this:
+
 ```
 cargo run --release -- scan    <project> [--json]     # list findings
 cargo run --release -- leaks   <project> [--json]     # exposed keys, in files and git history
