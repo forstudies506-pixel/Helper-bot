@@ -45,7 +45,7 @@ with sync_playwright() as p:
                 seen.append("test: " + page.locator(".ba-work .ba-say").inner_text()[:40])
                 page.click("#put")
                 page.click("#get-note button", timeout=10000)
-                page.wait_for_function("document.querySelector('#get-note').textContent.includes('back as it was')", timeout=10000)
+                page.locator("#get-note", has_text="back as it was").wait_for(timeout=10000)
                 seen.append("put in and taken out")
                 for view in ("projects", "settings"):
                     page.click(f".tabs [data-view={view}]")

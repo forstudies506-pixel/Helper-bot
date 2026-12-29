@@ -390,7 +390,7 @@ function renderScore(d) {
   const [was, left] = d.compare ? d.compare.safety.problems : [d.total, d.total];
   $('verdict').textContent = !was ? 'No open problems found' : after > sc.before ? `${sc.before} today, ${after} after the repairs` : `${sc.before} out of 100`;
   $('verdict-sub').textContent = `${plural(d.files_checked, 'file')} checked. ` + (!was ? 'No scan finds everything, so scan again after big changes.'
-    : left < was ? `${was - left} of ${plural(was, 'problem')} ${was - left === 1 ? 'is' : 'are'} repaired in the copy.${left ? ` The ${left === 1 ? 'one' : left} left ${left === 1 ? 'needs' : 'need'} you.` : ''}`
+    : left < was ? `${was - left} of ${plural(was, 'problem')} ${was - left === 1 ? 'is' : 'are'} repaired in the copy.${left ? ` The ${left === 1 ? 'one' : left} left ${left === 1 ? 'needs' : 'need'} you.${after === sc.before ? ` The score stays at ${after} until the most serious one is fixed.` : ''}` : ''}`
       : `${plural(was, 'problem')} found. ${was === 1 ? 'It needs' : 'They need'} a decision from you, so nothing was changed by itself.`);
 }
 
