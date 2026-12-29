@@ -157,13 +157,13 @@ fn cloud_checks(rel: &str, text: &str, is_cfn: bool) -> Vec<Finding> {
                 "Turning any of these off re-opens the door to a public bucket, even if the ACL looks private.",
                 "Set all four block-public-access settings to true unless you have a specific, reviewed reason not to.", rel, line, l));
         }
-        if rx(r#"['"]?(Action|Resource)['"]?\s*[:=]\s*['"]\*['"]"#).is_match(l).unwrap_or(false) {
+        if rx(r#"['"]?(Action|Resource)['"]?\s*[:=]\s*['"]\*['"]"#).is_match(l).unwrap_or(false) && !denied(text, i) {
             out.push(f("INFRA-IAM-WILDCARD", "high", "CWE-269", "A02 Security Misconfiguration",
                 "IAM policy grants every action or every resource (*)",
                 "A wildcard policy gives far more power than any one service needs, so a single stolen key can do anything. Attackers rely on this to move through cloud accounts.",
                 "List only the specific actions and resources the role needs (least privilege).", rel, line, l));
         }
-        if rx(r#"['"]?Principal['"]?\s*[:=]\s*['"]\*['"]|principals\s*=\s*\[\s*['"]\*['"]"#).is_match(l).unwrap_or(false) {
+        if rx(r#"['"]?Principal['"]?\s*[:=]\s*['"]\*['"]|principals\s*=\s*\[\s*['"]\*['"]"#).is_match(l).unwrap_or(false) && !denied(text, i) {
             out.push(f("INFRA-IAM-PUBLIC", "high", "CWE-284", "A02 Security Misconfiguration",
                 "Resource policy is open to everyone (Principal *)",
                 "A wildcard principal means any AWS account, not just yours, can use this resource.",
@@ -177,6 +177,64 @@ fn cloud_checks(rel: &str, text: &str, is_cfn: bool) -> Vec<Finding> {
         }
     }
     out
+}
+
+/// Is this line part of a policy statement that says Deny? There a "*" blocks everyone, which is good.
+fn denied(text: &str, at: usize) -> bool {
+    let lines: Vec<&str> = text.lines().collect();
+    let deny = |l: &str| rx(r#"['"]?Effect['"]?\s*[:=]\s*['"]?Deny\b"#).is_match(l).unwrap_or(false);
+    // Where the key starts, looking past a YAML list dash; and whether there was one.
+    let key = |l: &str| {
+        let t = l.trim_start();
+        let lead = l.len() - t.len();
+        let rest = t.strip_prefix('-').map(str::trim_start);
+        (lead, rest.map_or(lead, |r| l.len() - r.len()), rest.is_some())
+    };
+    let (_, col, first) = key(lines[at]);
+    // A whole policy on one line: only trust it if nothing there says Allow.
+    if deny(lines[at]) {
+        return !lines[at].contains("Allow");
+    }
+    if !first {
+        for l in lines[..at].iter().rev().filter(|l| !l.trim().is_empty()) {
+            let (_, k, dash) = key(l);
+            if k < col {
+                break;
+            }
+            if k == col && deny(l) {
+                return true;
+            }
+            if k == col && dash {
+                break;
+            }
+        }
+    }
+    for l in lines[at + 1..].iter().filter(|l| !l.trim().is_empty()) {
+        let (lead, k, _) = key(l);
+        if lead < col {
+            break;
+        }
+        if k == col && deny(l) {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(test)]
+mod deny_tests {
+    use super::denied;
+
+    #[test]
+    fn a_star_in_a_deny_statement_is_not_an_opening() {
+        let y = "Statement:\n  - Sid: TlsOnly\n    Effect: Deny\n    Principal: \"*\"\n    Action: s3:*\n  - Effect: Allow\n    Principal: \"*\"\n  - Principal: \"*\"\n    Effect: Deny\n";
+        let got: Vec<bool> = [3, 6, 7].iter().map(|i| denied(y, *i)).collect();
+        assert_eq!(got, [true, false, true]);
+        let j = "[\n  {\n    \"Principal\": \"*\",\n    \"Effect\": \"Allow\"\n  },\n  {\n    \"Effect\": \"Deny\",\n    \"Principal\": \"*\"\n  }\n]\n";
+        assert_eq!([denied(j, 2), denied(j, 7)], [false, true]);
+        assert!(denied(r#"{"Effect":"Deny","Principal":"*"}"#, 0));
+        assert!(!denied(r#"[{"Effect":"Deny"},{"Effect":"Allow","Principal":"*"}]"#, 0));
+    }
 }
 
 fn trunc(s: &str, n: usize) -> String {
