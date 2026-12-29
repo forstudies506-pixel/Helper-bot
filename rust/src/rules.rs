@@ -197,7 +197,7 @@ pub fn code_rules() -> Vec<CodeRule> {
             r#"\.execute\(\s*(f["']|["'][^"']*["']\s*(%|\+|\.format))"#,
             "Values are formatted into the SQL text, so input can change the query.",
             "Use placeholders: cursor.execute('... WHERE id = %s', (id,)).",
-            None, None, "report", None),
+            None, Some("py_sql"), "edit", None),
         code_rule!("PY-CMDI", PY, "high", "CWE-78", "A03 Injection",
             "Shell command run through the shell",
             r#"os\.system\(|os\.popen\(|subprocess\.\w+\(.*shell\s*=\s*True"#,

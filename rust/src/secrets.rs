@@ -6,7 +6,7 @@
 //!   2. A key is never tried against its provider. Whether it still works is for the owner to check.
 //!   3. Patterns use the linear-time `regex` engine, because the input is somebody else's repository.
 use crate::model::{finding, Finding};
-use crate::util::{basename, extension};
+use crate::util::{basename, extension, program};
 use aho_corasick::AhoCorasick;
 use regex::Regex;
 use serde::Serialize;
@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -489,6 +489,9 @@ pub struct History {
     pub commits: usize,
     /// Everything available was read: no time limit, no shortened clone.
     pub complete: bool,
+    /// Why there was no history to read, when that needs saying.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub why: Option<&'static str>,
 }
 
 /// Read every line ever added, oldest commit first, so a leak is dated from when it began.
@@ -497,9 +500,9 @@ pub fn scan_history(root: &str, budget: Duration, leaks: &mut Leaks) -> History 
     let mut h = History::default();
     if !Path::new(root).join(".git").exists() { return h; }
     let git = |args: &[&str]| {
-        let mut c = Command::new("git");
-        c.args(["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "diff.external=", "-C", root]).args(args)
-            .env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_NO_LAZY_FETCH", "1").env("GIT_TERMINAL_PROMPT", "0").stderr(Stdio::null());
+        let mut c = program("git");
+        c.args(["-c", if cfg!(windows) { "core.hooksPath=NUL" } else { "core.hooksPath=/dev/null" }, "-c", "core.fsmonitor=false", "-c", "diff.external=", "-C", root]).args(args)
+            .env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_CONFIG_GLOBAL", if cfg!(windows) { "NUL" } else { "/dev/null" }).env("GIT_NO_LAZY_FETCH", "1").env("GIT_TERMINAL_PROMPT", "0").stderr(Stdio::null());
         c
     };
     let shallow = git(&["rev-parse", "--is-shallow-repository"]).output().map(|o| o.stdout.starts_with(b"true")).unwrap_or(false);
@@ -564,6 +567,7 @@ pub fn to_findings(leaks: &[Leak], known: &[Finding]) -> Vec<Finding> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Command;
     // Keys are assembled at run time so this file never contains one.
     fn fake(prefix: &str, n: usize) -> String {
         let abc = b"aB3dE5fG7hJ9kL2mN4pQ6rS8tU1vW0xYzC";

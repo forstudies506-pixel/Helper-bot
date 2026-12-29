@@ -447,7 +447,7 @@ fn a_repair_that_fails_the_owners_test_is_found_and_taken_back() {
     let quiet = |_: &str| {};
     for (name, files, broken) in [("fine", vec![("server.py", app)], false), ("clash", vec![("server.py", app), ("test_server.py", test)], true)] {
         let (root, r) = project(&format!("trial-{name}"), &files);
-        let lab = helperbot::trial::Lab::new(root.to_str().unwrap()).unwrap();
+        let lab = helperbot::trial::Lab::new(root.to_str().unwrap(), None).unwrap();
         let (t, bad) = lab.compare(&r, &quiet);
         assert_eq!(t.pages.iter().map(|p| (p.path.as_str(), p.status)).collect::<Vec<_>>(), [("/", (200, 200))], "{:?}", t.notes);
         assert!(t.pages[0].bytes.1 * 3 < t.pages[0].bytes.0 && t.headers.unwrap().1 >= 5, "{t:?}");

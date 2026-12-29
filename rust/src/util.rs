@@ -17,6 +17,21 @@ pub fn rx(pattern: &str) -> Arc<Regex> {
     compiled
 }
 
+/// Start another program. On Windows each one would flash a black window when the app itself has none.
+pub fn program(name: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
+    #[allow(unused_mut)]
+    let mut c = std::process::Command::new(name);
+    #[cfg(windows)]
+    { use std::os::windows::process::CommandExt; c.creation_flags(0x0800_0000); }
+    c
+}
+
+/// The full path of something that exists. Windows writes those as `\\?\C:\...`, which most programs can't use.
+pub fn real(path: impl AsRef<std::path::Path>) -> std::io::Result<std::path::PathBuf> {
+    let p = std::fs::canonicalize(path)?;
+    Ok(match p.to_str().and_then(|s| s.strip_prefix(r"\\?\")) { Some(s) if !s.starts_with("UNC") => s.into(), _ => p })
+}
+
 /// True if `pattern` matches `text` somewhere (no anchoring added).
 pub fn is_match(pattern: &str, text: &str) -> bool {
     rx(pattern).is_match(text).unwrap_or(false)

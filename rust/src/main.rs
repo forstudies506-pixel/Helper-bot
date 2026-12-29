@@ -4,7 +4,8 @@
 //!   helperbot threats <project> [--out FILE]
 //!   helperbot harden  <project> [--out DIR] [--in-place] [--apply] [--test]
 //!                     (--apply: a copy with the repairs made; --test: also run your own tests and your app in it,
-//!                      before and after, and take back any repair that broke something. This runs your code.)
+//!                      before and after, and take back any repair that broke something. This runs your code.
+//!                      --install: first install the packages it needs, in the temporary copy.)
 //!   helperbot harden  --undo <project>
 //!   helperbot leaks   <project> [--json]      (exposed keys: files, .env and git history)
 //!   helperbot accuracy <folder> <answers.csv> [--show]   (how many known holes it finds, misses and gets wrong)
@@ -24,10 +25,9 @@ fn positional(args: &[String]) -> Option<String> {
 
 fn main() {
     let argv: Vec<String> = std::env::args().collect();
-    if argv.len() < 2 {
-        eprintln!("usage: helperbot <scan|leaks|threats|harden|accuracy|serve> ...");
-        exit(2);
-    }
+    // Double-clicked, or started without saying what to do: open the app.
+    if argv.len() < 2 { exit(helperbot::app::launch()); }
+    if argv[1] == helperbot::app::SERVER { exit(helperbot::app::serve()); }
     let cmd = argv[1].as_str();
     let rest: Vec<String> = argv[2..].to_vec();
     let code = match cmd {
@@ -38,7 +38,7 @@ fn main() {
         "accuracy" => cmd_accuracy(&rest),
         "serve" => cmd_serve(&rest),
         _ => {
-            eprintln!("unknown command: {cmd}");
+            eprintln!("usage: helperbot                                          open the app\n       helperbot <scan|leaks|threats|harden|accuracy|serve> ...   use it from here");
             2
         }
     };
@@ -215,7 +215,7 @@ fn cmd_harden(args: &[String]) -> i32 {
         let mut result = run(&Default::default());
         if let (true, Ok(r)) = (test, &mut result) {
             if !r.applied.is_empty() { println!("Your own code runs in this test, in two copies in a temporary folder. The project itself is not touched."); }
-            match until_it_works(&project, r, &run) { Ok(t) => tried = Some(t), Err(e) => { eprintln!("{e}"); return 1; } }
+            match helperbot::trial::until_it_works(&project, r, &run, flag(args, "--install"), None, &|s| println!("  {s} ...")) { Ok(t) => tried = Some(t), Err(e) => { eprintln!("{e}"); return 1; } }
         }
         match result {
             Ok(r) => {
@@ -270,34 +270,6 @@ fn cmd_harden(args: &[String]) -> i32 {
             }
         }
     }
-}
-
-type Run<'a> = &'a dyn Fn(&std::collections::BTreeMap<String, String>) -> Result<harden::HardenResult, String>;
-
-/// Test the repaired copy for real. While something is broken: find the repair that did it, take it back, start over.
-fn until_it_works(project: &str, r: &mut harden::HardenResult, run: Run) -> Result<helperbot::trial::Trial, String> {
-    if r.applied.is_empty() {
-        println!("Nothing in your code was changed, so there is nothing that could have broken and nothing to test.");
-        return Ok(helperbot::trial::Trial { notes: vec!["Nothing in your code was changed, so your tests were not needed.".into()], ..Default::default() });
-    }
-    let lab = helperbot::trial::Lab::new(project).map_err(|e| format!("could not make a copy to test in: {e}"))?;
-    let say = |s: &str| println!("  {s} ...");
-    let mut broke = std::collections::BTreeMap::new();
-    for round in 1.. {
-        println!("Test round {round}:");
-        let (mut t, bad) = lab.compare(r, &say);
-        t.rounds = round;
-        if bad.is_empty() { return Ok(t); }
-        let mut guilty = lab.blame(r, &bad, &say);
-        guilty.retain(|id, _| !broke.contains_key(id));
-        // Nothing left to take back: say what is wrong rather than going round in circles.
-        if guilty.is_empty() || round > 12 { t.notes.extend(bad.iter().map(|b| format!("Still different, and no repair explains it: {}", b.why))); return Ok(t); }
-        for (id, why) in &guilty { println!("  Taken back: {} ({why})", id.trim_start_matches('+')); }
-        broke.extend(guilty);
-        std::fs::remove_dir_all(&r.target).map_err(|e| e.to_string())?;
-        *r = run(&broke)?;
-    }
-    unreachable!()
 }
 
 fn show_trial(t: &helperbot::trial::Trial) {

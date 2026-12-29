@@ -907,7 +907,7 @@ pub fn run_full(project: &str, out: Option<&str>, in_place: bool, profile_overri
 /// `off` are repairs that broke something when the project's own tests ran: which, and what happened.
 #[allow(clippy::too_many_arguments)]
 pub fn run_without(project: &str, out: Option<&str>, in_place: bool, profile_override: Option<crate::profile::Archetype>, host_override: Option<crate::stack::Host>, leaks: &[crate::secrets::Leak], scanned: Option<&scan::ScanResult>, broke: &BTreeMap<String, String>) -> Result<HardenResult, String> {
-    let project = fs::canonicalize(project).map_err(|_| format!("{project} is not a folder"))?.to_string_lossy().into_owned();
+    let project = crate::util::real(project).map_err(|_| format!("{project} is not a folder"))?.to_string_lossy().into_owned();
     if !Path::new(&project).is_dir() {
         return Err(format!("{project} is not a folder"));
     }
@@ -924,7 +924,7 @@ pub fn run_without(project: &str, out: Option<&str>, in_place: bool, profile_ove
         }
         fs::create_dir_all(out).map_err(|e| e.to_string())?;
         copy_tree(&project, &t).map_err(|e| e.to_string())?;
-        fs::canonicalize(&t).map(|p| p.to_string_lossy().into_owned()).unwrap_or(t)
+        crate::util::real(&t).map(|p| p.to_string_lossy().into_owned()).unwrap_or(t)
     };
 
     let before = snapshot(&target);
@@ -1176,7 +1176,7 @@ pub struct UndoResult {
 }
 
 pub fn undo(project: &str) -> Result<UndoResult, String> {
-    let project = fs::canonicalize(project).map_err(|_| "no such folder".to_string())?.to_string_lossy().into_owned();
+    let project = crate::util::real(project).map_err(|_| "no such folder".to_string())?.to_string_lossy().into_owned();
     let folder = Path::new(&project).join(OUT);
     if !folder.is_dir() {
         return Err(format!("No {OUT}/manifest.json in {project}: nothing to undo."));

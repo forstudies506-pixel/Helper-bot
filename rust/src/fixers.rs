@@ -52,8 +52,8 @@ helperbot.requireAdmin = function requireAdmin(req, res, next) {
 
 helperbot.escapeHtml = function escapeHtml(value) {
   const map = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
-  // Nothing stays nothing, so "escapeHtml(x) || 'default'" still gives the default.
-  return String(value == null ? '' : value).replace(/[&<>"']/g, (c) => map[c]);
+  // Nothing stays nothing, so the page says what it said before, and "escapeHtml(x) || 'default'" still works.
+  return value == null ? value : String(value).replace(/[&<>"']/g, (c) => map[c]);
 };
 
 // Keeps the path inside the intended folder: no way up, no hidden files. "docs/a.pdf" stays as it is.
@@ -127,6 +127,8 @@ pub struct Ctx {
     pub skipped: Vec<Skipped>,
     pub new_files: OrderedMap,
     pub gitignore: bool,
+    /// All of the project's Python, to see which database library it uses.
+    python: String,
 }
 
 impl Ctx {
@@ -144,6 +146,7 @@ impl Ctx {
             skipped: Vec::new(),
             new_files: OrderedMap::default(),
             gitignore: false,
+            python: files.iter().filter(|(k, _)| k.ends_with(".py")).map(|(_, v)| v.as_str()).collect::<Vec<_>>().join("\n"),
         }
     }
 }
@@ -360,6 +363,7 @@ type LineFixer = fn(&str, &Finding, &mut Ctx) -> Option<String>;
 pub fn line_fixer(name: &str) -> Option<LineFixer> {
     Some(match name {
         "sql_param" => fx_sql_param,
+        "py_sql" => |line, f, ctx| crate::pysql::repair(line, crate::pysql::mark(&ctx.files.get(&f.file).map(|l| l.join("\n")).unwrap_or_default(), || ctx.python.clone())?),
         "innerhtml" => fx_innerhtml,
         "escape_html" => fx_escape_html,
         "safe_path" => fx_safe_path,
@@ -461,6 +465,7 @@ pub fn apply_fixes(files: &HashMap<String, String>, findings: &[Finding], approv
     let touched: HashSet<&str> = findings.iter().filter(|f| f.fixer.is_some() && approved.contains(&f.id)).map(|f| f.file.as_str()).chain(app.as_ref().map(|a| a.0.as_str())).collect();
     let some: HashMap<String, String> = files.iter().filter(|(k, _)| touched.contains(k.as_str()) || matches!(basename(k), ".env" | ".gitignore" | ".env.example")).map(|(k, v)| (k.clone(), v.clone())).collect();
     let mut ctx = Ctx::new(&some, deps);
+    ctx.python = files.iter().filter(|(k, _)| k.ends_with(".py")).map(|(_, v)| v.as_str()).collect::<Vec<_>>().join("\n");
     let mut by_line: HashMap<(String, usize), Vec<Finding>> = HashMap::new();
     for f in findings {
         if !approved.contains(&f.id) || f.fixer.is_none() {

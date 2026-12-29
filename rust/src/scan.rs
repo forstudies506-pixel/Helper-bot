@@ -607,7 +607,7 @@ pub fn again(root: &str, texts: &HashMap<String, String>, new: &std::collections
 pub fn looks_around(rule: &str) -> bool { ["PRJ-", "TH-", "EXPOSED-FILE", "SEC-ENV-COMMITTED"].iter().any(|p| rule.starts_with(p)) }
 
 pub fn scan(root: &str) -> ScanResult {
-    let root = std::fs::canonicalize(root)
+    let root = crate::util::real(root)
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_else(|_| root.to_string());
     let files = iter_files(&root);

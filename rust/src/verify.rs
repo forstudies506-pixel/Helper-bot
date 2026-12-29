@@ -176,6 +176,7 @@ pub fn check(r: &Repaired) -> (Vec<Check>, Vec<Problem>) {
             }
         }
         if l.fixer == "sql_param" { if let Some(why) = query_trouble(&l.before, &l.after, r.old.get(&l.file).map(String::as_str).unwrap_or("")) { no(why); } }
+        if l.fixer == "py_sql" { if let Some(why) = crate::pysql::trouble(&l.after) { no(why); } }
         if l.fixer == "admin_guard" && !knows_admins(r.old) { no("nothing in the project gives a user the role `admin`, so it would have locked everyone out. Add your own check there"); }
     }
     if !r.lines.is_empty() { done.push(Check { what: format!("{} still {} what {} did", many(r.lines.len(), "repaired line", "repaired lines"), if r.lines.len() == 1 { "does" } else { "do" }, if r.lines.len() == 1 { "it" } else { "they" }), count: r.lines.len() }); }

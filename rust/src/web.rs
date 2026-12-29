@@ -3,16 +3,16 @@
 //! One job = clone (shallow, https only, limits) -> map entry points -> harden (adds files only,
 //! proves nothing existing changed) -> zip. Jobs live in memory; their files are reaped after a TTL.
 use crate::model::Finding;
-use crate::util::rx;
-use crate::{assistant, harden, live, secrets, store, threats};
+use crate::util::{program, rx};
+use crate::{app, assistant, harden, live, secrets, store, threats};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tiny_http::{Header, Method, Response, Server};
@@ -88,6 +88,11 @@ fn device_models() -> Value {
     ])
 }
 
+/// Where the app can be had, once it has been published. The page picks the one for the visitor's computer.
+fn downloads() -> Value { json!({"page": format!("{RELEASES}/latest"), "files": RELEASED.map(|(os, file)| json!({"os": os, "url": format!("{RELEASES}/latest/download/{file}")}))}) }
+const RELEASES: &str = "https://github.com/forstudies506-pixel/Helper-bot/releases";
+const RELEASED: [(&str, &str); 3] = [("windows", "Helper-Bot-Windows.zip"), ("macos", "Helper-Bot-Mac.zip"), ("linux", "Helper-Bot-Linux.tar.gz")];
+
 fn env_usize(key: &str, default: usize) -> usize {
     std::env::var(key).ok().and_then(|v| v.parse().ok()).unwrap_or(default)
 }
@@ -101,6 +106,8 @@ struct Limits {
     max_queue: usize,
 }
 fn limits() -> Limits {
+    // On someone's own computer the only limits are those that catch a wrong folder.
+    if app::here().is_some() { return Limits { max_repo_mb: 2000, max_files: 100_000, clone_timeout: 3600, job_ttl: u64::MAX, per_ip_per_hour: usize::MAX, max_queue: 4 }; }
     Limits {
         max_repo_mb: env_usize("HELPERBOT_MAX_REPO_MB", 200) as u64,
         max_files: env_usize("HELPERBOT_MAX_FILES", 20000),
@@ -144,7 +151,12 @@ struct Job {
     /// What the visitor watches, one entry per finished step.
     live: serde_json::Map<String, Value>,
     page: Option<PathBuf>,
+    /// Only in the app: the folder this project came from, and what is needed to test the repairs and use them.
+    folder: Option<PathBuf>,
+    kept: Option<Kept>,
+    trial: Option<Value>,
 }
+struct Kept { hr: harden::HardenResult, th: threats::ThreatResult, arch: crate::profile::Archetype, host: Option<crate::stack::Host> }
 type Jobs = Arc<Mutex<HashMap<String, Job>>>;
 type Recent = Arc<Mutex<HashMap<String, Vec<Instant>>>>;
 
@@ -155,6 +167,14 @@ struct Spec {
     reff: Option<String>,
     url: String,
     display: String,
+    folder: Option<PathBuf>,
+}
+
+/// A folder on this computer. It is named after itself and the folder it is in, like owner/repo.
+fn own_folder(path: PathBuf) -> Spec {
+    let word = |p: Option<&std::ffi::OsStr>, or: &str| { let t: String = p.map(|n| n.to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() || "._-".contains(c) { c } else { '-' }).take(80).collect()).unwrap_or_default(); if t.trim_matches(['.', '-']).is_empty() { or.into() } else { t } };
+    let (repo, owner) = (word(path.file_name(), "project"), word(path.parent().and_then(|p| p.file_name()), "computer"));
+    Spec { display: format!("{owner}/{repo}"), url: format!("folder:{}", path.display()), owner, repo, reff: None, folder: Some(path) }
 }
 
 fn parse_url(raw: &str) -> Option<Spec> {
@@ -184,6 +204,7 @@ fn parse_url(raw: &str) -> Option<Spec> {
         owner,
         repo,
         reff,
+        folder: None,
     })
 }
 
@@ -224,8 +245,8 @@ fn clone_at(spec: &Spec, dest: &Path, lim: &Limits, depth: usize) -> Result<(Str
     let depth_arg = depth.to_string();
     // The limit is on the project's own files; its history may take as much again.
     let on_disk = lim.max_repo_mb * 1024 * 1024 * if depth > 1 { 2 } else { 1 };
-    let mut cmd = Command::new("git");
-    cmd.args(["-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "-c", "core.hooksPath=/dev/null", "-c", "credential.helper=", "clone", "--depth", &depth_arg, "--single-branch", "--no-tags", "--quiet"]);
+    let mut cmd = program("git");
+    cmd.args(["-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "-c", if cfg!(windows) { "core.hooksPath=NUL" } else { "core.hooksPath=/dev/null" }, "-c", "core.autocrlf=false", "-c", "credential.helper=", "clone", "--depth", &depth_arg, "--single-branch", "--no-tags", "--quiet"]);
     if let Some(ref r) = spec.reff {
         cmd.args(["--branch", r]);
     }
@@ -244,7 +265,7 @@ fn clone_at(spec: &Spec, dest: &Path, lim: &Limits, depth: usize) -> Result<(Str
                 if !status.success() {
                     let low = err.to_lowercase();
                     if low.contains("not found") || low.contains("could not read username") || low.contains("authentication") {
-                        return Err("That repository couldn't be found. It may be private, or the link may be wrong. Only public repositories are supported.".into());
+                        return Err(if app::here().is_some() { "That project couldn't be found. The link may be wrong, or it may be private. If it is yours, choose its folder on this computer instead." } else { "That project couldn't be found. Check the link. If it is private, this website can't read it: use the app, which reads the folder on your own computer." }.into());
                     }
                     if low.contains("remote branch") && low.contains("not found") {
                         return Err(format!("The branch '{}' doesn't exist in that repository.", spec.reff.clone().unwrap_or_default()).into());
@@ -258,12 +279,12 @@ fn clone_at(spec: &Spec, dest: &Path, lim: &Limits, depth: usize) -> Result<(Str
                 if start.elapsed().as_secs() > lim.clone_timeout {
                     let _ = child.kill();
                     let _ = child.wait();
-                    return Err(TooBig(format!("The repository took longer than {} seconds to download.", lim.clone_timeout)));
+                    return Err(TooBig(format!("This project took longer than {} seconds to download.", lim.clone_timeout)));
                 }
                 if dest.is_dir() && du(dest).0 > on_disk {
                     let _ = child.kill();
                     let _ = child.wait();
-                    return Err(TooBig(format!("The repository is larger than {} MB, the limit for this site.", lim.max_repo_mb)));
+                    return Err(TooBig(format!("This project is larger than {} MB, which is as much as Helper Bot takes here.", lim.max_repo_mb)));
                 }
             }
             Err(e) => return Err(format!("git failed: {e}").into()),
@@ -273,10 +294,10 @@ fn clone_at(spec: &Spec, dest: &Path, lim: &Limits, depth: usize) -> Result<(Str
     let (git, git_count) = du(&dest.join(".git"));
     let (size, count) = (all - git, all_count - git_count);
     if size > lim.max_repo_mb * 1024 * 1024 {
-        return Err(format!("The repository is larger than {} MB, the limit for this site.", lim.max_repo_mb).into());
+        return Err(format!("This project is larger than {} MB, which is as much as Helper Bot takes here.", lim.max_repo_mb).into());
     }
     if count > lim.max_files {
-        return Err(format!("The repository has more than {} files, the limit for this site.", lim.max_files).into());
+        return Err(format!("This project has more than {} files, which is as many as Helper Bot takes here.", lim.max_files).into());
     }
     let sha = git_out(dest, &["rev-parse", "HEAD"]);
     let branch = git_out(dest, &["rev-parse", "--abbrev-ref", "HEAD"]);
@@ -284,7 +305,7 @@ fn clone_at(spec: &Spec, dest: &Path, lim: &Limits, depth: usize) -> Result<(Str
 }
 
 fn git_out(dir: &Path, args: &[&str]) -> String {
-    Command::new("git")
+    program("git")
         .arg("-C")
         .arg(dir)
         .args(args)
@@ -295,7 +316,8 @@ fn git_out(dir: &Path, args: &[&str]) -> String {
 }
 
 /// `changed` replaces the contents of some files on their way into the zip; nothing on disk is edited.
-fn make_zip(src: &str, zpath: &Path, top: &str, changed: &std::collections::BTreeMap<String, String>) -> std::io::Result<()> {
+/// `leave_out` names what stays behind.
+fn make_zip(src: &str, zpath: &Path, top: &str, changed: &std::collections::BTreeMap<String, String>, leave_out: &dyn Fn(&str) -> bool) -> std::io::Result<()> {
     let file = std::fs::File::create(zpath)?;
     let mut zipw = zip::ZipWriter::new(file);
     let opts: zip::write::FileOptions<()> = zip::write::FileOptions::default().compression_method(zip::CompressionMethod::Deflated);
@@ -310,6 +332,7 @@ fn make_zip(src: &str, zpath: &Path, top: &str, changed: &std::collections::BTre
             Ok(r) => r.to_string_lossy().replace('\\', "/"),
             Err(_) => continue,
         };
+        if leave_out(&rel) { continue; }
         let arc = format!("{top}/{rel}");
         zipw.start_file(arc, opts)?;
         match changed.get(&rel) {
@@ -333,7 +356,7 @@ fn brief(f: &Finding) -> Value {
     })
 }
 
-fn summarise(spec: &Spec, sha: &str, branch: &str, th: &threats::ThreatResult, hr: &harden::HardenResult, zip_bytes: u64) -> Value {
+fn summarise(spec: &Spec, sha: &str, branch: &str, th: &threats::ThreatResult, hr: &harden::HardenResult, zip_bytes: u64, trial: Option<&crate::trial::Trial>) -> Value {
     let order = |s: &str| match s { "critical" => 0, "high" => 1, "medium" => 2, "low" => 3, _ => 9 };
     let mut fs = hr.findings.clone();
     // What needs a look by hand comes after what we are sure or fairly sure of.
@@ -392,7 +415,7 @@ fn summarise(spec: &Spec, sha: &str, branch: &str, th: &threats::ThreatResult, h
         "weight": weight,
         "aside": aside,
         "scores": hr.scores,
-        "compare": crate::graph::compare(hr, None),
+        "compare": crate::graph::compare(hr, trial),
         "added": hr.added.iter().map(|a| json!({"path": a.path, "title": a.title, "switch_on": a.switch_on, "fill_in": a.fill_in})).collect::<Vec<_>>(),
         "skipped": hr.skipped.iter().map(|(p, r)| json!({"path": p, "reason": r})).collect::<Vec<_>>(),
         "introduced": hr.introduced.len(),
@@ -442,7 +465,13 @@ fn run_detect(jobs: Jobs, id: String, spec: Spec) {
     if let Err(e) = std::fs::create_dir_all(src.parent().unwrap()) {
         return fail_job(&jobs, &id, &base, format!("workspace error: {e}"));
     }
-    let (sha, branch) = match clone(&spec, &src, &lim) {
+    let git = app::here().is_none() || crate::trial::installed("git");
+    let got = match &spec.folder {
+        Some(f) => app::copy(f, &src, lim.max_files, lim.max_repo_mb).map(|_| if git && f.join(".git").exists() { (git_out(f, &["rev-parse", "HEAD"]), git_out(f, &["rev-parse", "--abbrev-ref", "HEAD"])) } else { Default::default() }),
+        None if !git => app::fetch_zip(&spec.owner, &spec.repo, spec.reff.as_deref(), &src, lim.max_files, lim.max_repo_mb).map(|sha| (sha, spec.reff.clone().unwrap_or_default())),
+        None => clone(&spec, &src, &lim),
+    };
+    let (sha, branch) = match got {
         Ok(v) => v,
         Err(e) => return fail_job(&jobs, &id, &base, e),
     };
@@ -455,9 +484,13 @@ fn run_detect(jobs: Jobs, id: String, spec: Spec) {
 
     set_stage("leaks");
     let mut found = secrets::Leaks::default();
-    // This is a fresh clone, so any .env in it was committed, whatever .gitignore says.
-    secrets::scan_files(&src_str, false, &mut found);
-    let history = secrets::scan_history(&src_str, Duration::from_secs(env_usize("HELPERBOT_HISTORY_SECONDS", 1200) as u64), &mut found);
+    // In a fresh clone any .env was committed, whatever .gitignore says. In someone's own folder it may be private.
+    secrets::scan_files(&src_str, spec.folder.is_some() && crate::scan::gitignored_env(&src_str), &mut found);
+    let old = spec.folder.as_ref().map(|f| f.to_string_lossy().into_owned()).unwrap_or(src_str.clone());
+    let mut history = secrets::scan_history(&old, Duration::from_secs(env_usize("HELPERBOT_HISTORY_SECONDS", 1200) as u64), &mut found);
+    if history.commits == 0 {
+        history.why = if !git { Some("Git isn’t installed on this computer, so older versions of the files were not read. A key that was deleted later can still be in there.") } else if spec.folder.is_some() { Some("This folder has no git history to read.") } else { None };
+    }
     let leaks = found.finish();
     let _ = std::fs::remove_dir_all(src.join(".git"));
     show("leaks", live::leaks(&src, &leaks, history.commits));
@@ -488,20 +521,19 @@ fn run_detect(jobs: Jobs, id: String, spec: Spec) {
 
 /// Phase 2: harden with the chosen archetype, verify nothing changed, and package the zip.
 fn run_harden(jobs: Jobs, id: String, arch: crate::profile::Archetype, host: Option<crate::stack::Host>) {
-    let (base, src, repo_name, url, sha, branch, leaks, history) = {
+    let (base, src, leaks) = {
         let map = lock(&jobs);
         let j = match map.get(&id) {
             Some(j) => j,
             None => return,
         };
-        (j.dir.clone(), j.src.clone(), j.repo_name.clone(), j.url.clone(), j.sha.clone(), j.branch.clone(), j.leaks.clone(), j.history.clone())
+        (j.dir.clone(), j.src.clone(), j.leaks.clone())
     };
     let src = match src {
         Some(s) => s,
         None => return fail_job(&jobs, &id, &base, "internal error: the fetched project was lost; please try again.".into()),
     };
     let src_str = src.to_string_lossy().into_owned();
-    let spec = Spec { owner: String::new(), repo: repo_name.clone(), reff: None, url: url.clone(), display: lock(&jobs).get(&id).map(|j| j.repo.clone()).unwrap_or_default() };
     let set_stage = |s: &str| {
         if let Some(j) = lock(&jobs).get_mut(&id) {
             j.status = "running".into();
@@ -540,36 +572,121 @@ fn run_harden(jobs: Jobs, id: String, arch: crate::profile::Archetype, host: Opt
     show("verify", live::verified(&original, &hr.check));
 
     set_stage("package");
-    let zname = format!("{repo_name}-helperbot.zip");
-    let zpath = base.join(&zname);
-    if let Err(e) = make_zip(&hr.target, &zpath, &format!("{repo_name}-helperbot"), &Default::default()) {
-        return fail_job(&jobs, &id, &base, format!("could not package the zip: {e}"));
-    }
-    let applied = base.join("applied.zip");
-    let applied = (!hr.applied.is_empty() && make_zip(&hr.target, &applied, &format!("{repo_name}-helperbot-applied"), &hr.applied).is_ok()).then_some(applied);
-    let _ = std::fs::remove_dir_all(base.join("src"));
-    let _ = std::fs::remove_dir_all(&out);
-    let bytes = std::fs::metadata(&zpath).map(|m| m.len()).unwrap_or(0);
-    let mut summary = summarise(&spec, &sha, &branch, &th, &hr, bytes);
-    summary["leaks"] = json!(leaks);
-    summary["history"] = json!(history);
+    let kept = Kept { hr, th, arch, host };
+    if let Err(e) = finish(&jobs, &id, &kept, None) { return fail_job(&jobs, &id, &base, e); }
+    // The app keeps both copies, to test them and to put the repairs where they belong.
+    let own = app::here().is_some();
+    if !own { for d in [base.join("src"), out] { let _ = std::fs::remove_dir_all(d); } }
     if let Some(j) = lock(&jobs).get_mut(&id) {
-        j.zip = Some(zpath);
-        j.zip_name = zname;
-        j.applied = applied;
-        j.result = Some(summary);
-        j.src = None;
+        if own { j.kept = Some(kept); } else { j.src = None; }
         j.status = "done".into();
         j.updated = Instant::now();
     }
 }
 
-fn token() -> String {
-    let mut buf = [0u8; 16];
-    if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
-        let _ = f.read_exact(&mut buf);
+/// Pack the downloads and write down the results, after the repairs and again after a test.
+fn finish(jobs: &Jobs, id: &str, k: &Kept, trial: Option<&crate::trial::Trial>) -> Result<(), String> {
+    let (base, spec, sha, branch, leaks, history) = {
+        let map = lock(jobs);
+        let j = map.get(id).ok_or("this scan is gone")?;
+        (j.dir.clone(), Spec { owner: String::new(), repo: j.repo_name.clone(), reff: None, url: j.url.clone(), display: j.repo.clone(), folder: j.folder.clone() }, j.sha.clone(), j.branch.clone(), j.leaks.clone(), j.history.clone())
+    };
+    let (hr, repo) = (&k.hr, &spec.repo);
+    let zname = format!("{repo}-helperbot.zip");
+    let zpath = base.join(&zname);
+    // Private settings that git ignores in someone's own folder don't belong in a file that gets passed on.
+    let private = spec.folder.is_some() && crate::scan::gitignored_env(&hr.target);
+    let leave_out = |f: &str| private && secrets::is_real_env(f);
+    make_zip(&hr.target, &zpath, &format!("{repo}-helperbot"), &Default::default(), &leave_out).map_err(|e| format!("could not package the zip: {e}"))?;
+    let applied = base.join("applied.zip");
+    let applied = (!hr.applied.is_empty() && make_zip(&hr.target, &applied, &format!("{repo}-helperbot-applied"), &hr.applied, &leave_out).is_ok()).then_some(applied);
+    let bytes = std::fs::metadata(&zpath).map(|m| m.len()).unwrap_or(0);
+    let mut summary = summarise(&spec, &sha, &branch, &k.th, hr, bytes, trial);
+    summary["leaks"] = json!(leaks);
+    summary["history"] = json!(history);
+    if let Some(f) = &spec.folder { summary["folder"] = json!(f.to_string_lossy()); }
+    if let Some(j) = lock(jobs).get_mut(id) {
+        j.zip = Some(zpath);
+        j.zip_name = zname;
+        j.applied = applied;
+        j.result = Some(summary);
+        j.updated = Instant::now();
     }
-    buf.iter().map(|b| format!("{b:02x}")).collect()
+    Ok(())
+}
+
+/* ---- only in the app ---- */
+
+static TESTING: AtomicBool = AtomicBool::new(false);
+/// True while a project's own code is running.
+pub fn testing() -> bool { TESTING.load(Ordering::SeqCst) }
+
+/// Run the project and its tests, as it was and repaired. A repair that broke something is taken back.
+fn try_it(jobs: Jobs, id: String) {
+    let took = { let mut map = lock(&jobs); map.get_mut(&id).and_then(|j| Some((j.kept.take()?, j.src.clone()?, j.dir.join("out"), j.folder.clone(), j.leaks.clone()))) };
+    let Some((mut k, src, out, folder, leaks)) = took else { return };
+    let say = |s: &str| { if let Some(j) = lock(&jobs).get_mut(&id) { if let Some(t) = j.trial.as_mut().and_then(|t| t["steps"].as_array_mut()) { t.push(json!(s)); } j.updated = Instant::now(); } };
+    let (src_str, out_str) = (src.to_string_lossy().into_owned(), out.to_string_lossy().into_owned());
+    let (arch, host, before) = (k.arch, k.host, k.hr.applied.clone());
+    let run = |broke: &std::collections::BTreeMap<String, String>| harden::run_without(&src_str, Some(&out_str), false, Some(arch), host, &leaks, None, broke);
+    let work = || crate::trial::until_it_works(&src_str, &mut k.hr, &run, true, folder.as_deref(), &say);
+    let said = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).unwrap_or_else(|_| Err("Something went wrong in Helper Bot during the test. Nothing of yours was changed.".into()));
+    let mut end = json!({"state": "done"});
+    let told = match said {
+        Ok(t) => {
+            say("Writing down the results");
+            let md = crate::trial::to_markdown(&t);
+            let cut = k.hr.report_md.find("\n## Your own tests and your app, before and after").unwrap_or(k.hr.report_md.len());
+            k.hr.report_md.truncate(cut);
+            if t.rounds > 0 {
+                k.hr.report_md += &md;
+                let _ = std::fs::write(&k.hr.report, &k.hr.report_md);
+                let at = Path::new(&k.hr.target).join(harden::OUT).join("before-and-after.html");
+                let _ = std::fs::write(at, crate::graph::page(src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default().as_str(), &crate::graph::compare(&k.hr, Some(&t))));
+                harden::settle_manifest(&k.hr.target, &["before-and-after.html", "REPORT.md"]);
+            }
+            finish(&jobs, &id, &k, Some(&t))
+        }
+        // A test that was stopped may already have taken a repair back; then the downloads have to follow.
+        Err(e) => { if k.hr.applied != before && Path::new(&k.hr.target).exists() { let _ = finish(&jobs, &id, &k, None); } Err(e) }
+    };
+    if let Err(e) = told { end = json!({"state": "error", "error": e}); }
+    if let Some(j) = lock(&jobs).get_mut(&id) {
+        end["steps"] = j.trial.as_ref().map(|t| t["steps"].clone()).unwrap_or_default();
+        j.trial = Some(end);
+        j.kept = Some(k);
+        j.updated = Instant::now();
+    }
+}
+
+fn start_test(req: tiny_http::Request, jobs: &Jobs, id: &str) {
+    {
+        let mut map = lock(jobs);
+        let Some(j) = map.get_mut(id).filter(|j| j.kept.is_some()) else { return respond(req, json_resp(404, json!({"error": "Scan the project again first."}))) };
+        if TESTING.swap(true, Ordering::SeqCst) { return respond(req, json_resp(409, json!({"error": "Another project is being tested. Wait for that to finish, or stop it."}))); }
+        crate::trial::STOP.store(false, Ordering::Relaxed);
+        j.trial = Some(json!({"state": "running", "steps": []}));
+    }
+    let (jobs2, id2) = (jobs.clone(), id.to_string());
+    std::thread::spawn(move || { try_it(jobs2, id2); TESTING.store(false, Ordering::SeqCst); });
+    respond(req, json_resp(202, json!({"ok": true})));
+}
+
+fn put_back(req: tiny_http::Request, jobs: &Jobs, id: &str, home: &Path) {
+    let map = lock(jobs);
+    let Some((k, folder, src)) = map.get(id).and_then(|j| Some((j.kept.as_ref()?, j.folder.clone()?, j.src.clone()?))) else { return respond(req, json_resp(404, json!({"error": "Scan the folder again first."}))) };
+    let r = app::put(home, &folder, &src, Path::new(&k.hr.target), &k.hr.applied).map(|mut v| { v["settings"] = json!(k.hr.settings); v });
+    match r { Ok(v) => respond(req, json_resp(200, v)), Err(e) => respond(req, json_resp(409, json!({"error": e}))) }
+}
+
+/* ---- answers the app gives itself ---- */
+pub fn json(req: tiny_http::Request, code: u16, body: Value) { respond(req, json_resp(code, body)) }
+pub fn plain(req: tiny_http::Request, code: u16, text: &str) { let _ = req.respond(security_headers(Response::from_string(text).with_status_code(code))); }
+/// Come in: the cookie, and on to the page itself, so the secret doesn't stay in the address.
+pub fn enter(req: tiny_http::Request, cookie: &str) {
+    let mut r = Response::from_string("").with_status_code(303);
+    for (k, v) in [("Set-Cookie", cookie), ("Location", "/"), ("Cache-Control", "no-store")] { r.add_header(Header::from_bytes(k.as_bytes(), v.as_bytes()).unwrap()); }
+    let _ = req.respond(security_headers(r));
 }
 
 fn client_ip(req: &tiny_http::Request) -> String {
@@ -611,6 +728,10 @@ fn security_headers<R: Read>(mut resp: Response<R>) -> Response<R> {
 }
 
 fn handle(req: tiny_http::Request, jobs: &Jobs, recent: &Recent, work: &Path, store: &Option<Arc<store::Store>>) {
+    let req = match app::here() {
+        None => req,
+        Some(a) => match a.gate(req).and_then(|r| a.route(r)) { Some(r) => r, None => return },
+    };
     let method = req.method().clone();
     let url = req.url().to_string();
     let path = url.split('?').next().unwrap_or("/").to_string();
@@ -632,7 +753,7 @@ fn handle(req: tiny_http::Request, jobs: &Jobs, recent: &Recent, work: &Path, st
         }
         if path == "/api/config" {
             let ai = assistant::Model::from_env().map(|m| m.describe());
-            return respond(req, json_resp(200, json!({"ai": ai, "device": device_models(), "storage": if store.is_some() { "server" } else { "browser" }, "google": google_client(), "version": version()})));
+            return respond(req, json_resp(200, json!({"ai": ai, "device": device_models(), "storage": if store.is_some() { "server" } else { "browser" }, "google": google_client().filter(|_| app::here().is_none()), "version": version(), "app": app::here().map(|_| json!({"version": env!("CARGO_PKG_VERSION"), "os": std::env::consts::OS})), "download": downloads()})));
         }
         if path == "/healthz" {
             let _ = req.respond(Response::from_string("ok"));
@@ -661,13 +782,18 @@ fn handle(req: tiny_http::Request, jobs: &Jobs, recent: &Recent, work: &Path, st
         if let Some(id) = path.strip_prefix("/api/jobs/").and_then(|s| s.strip_suffix("/ask")) {
             return ask(req, jobs, recent, id);
         }
+        if let (Some(a), Some(rest)) = (app::here(), path.strip_prefix("/api/jobs/")) {
+            if let Some(id) = rest.strip_suffix("/try") { return start_test(req, jobs, id); }
+            if let Some(id) = rest.strip_suffix("/put") { return put_back(req, jobs, id, &a.home); }
+            if rest.ends_with("/stop") { crate::trial::STOP.store(true, Ordering::Relaxed); return respond(req, json_resp(200, json!({"ok": true}))); }
+        }
     }
     // Whoever holds the scan's unguessable address may have our copy deleted at once.
     if method == Method::Delete {
         if let Some(id) = path.strip_prefix("/api/jobs/") {
             let gone = {
                 let mut all = lock(&jobs);
-                if all.get(id).is_some_and(|j| j.status != "running") { all.remove(id) } else { None }
+                if all.get(id).is_some_and(|j| j.status != "running" && j.trial.as_ref().is_none_or(|t| t["state"] != "running")) { all.remove(id) } else { None }
             };
             if let Some(j) = &gone { let _ = std::fs::remove_dir_all(&j.dir); }
             return respond(req, json_resp(if gone.is_some() { 200 } else { 404 }, json!({"deleted": gone.is_some()})));
@@ -679,14 +805,24 @@ fn handle(req: tiny_http::Request, jobs: &Jobs, recent: &Recent, work: &Path, st
     let _ = req.respond(security_headers(Response::from_string("not found").with_status_code(404)));
 }
 
+/// What to say about an address that isn't a project on GitHub.
+fn wrong_link(raw: &str, own: bool) -> &'static str {
+    let t = raw.trim().to_lowercase();
+    if ["gitlab.", "bitbucket.", "codeberg.", "sourcehut."].iter().any(|h| t.contains(h)) { return if own { "Only GitHub links work here. Download the project from there and choose its folder instead." } else { "Only GitHub links work here. With the app you can use any project that is in a folder on your computer." }; }
+    if t.contains("gist.github.com") { return "That is a gist, a single file. Paste the link of a whole project, like https://github.com/owner/project"; }
+    if t.contains("github.com") { return "That link isn't the front page of a project. It should look like https://github.com/owner/project"; }
+    if own { "Paste a GitHub link, like https://github.com/owner/project, or choose a folder." } else { "That isn't a GitHub link. Open your project on GitHub and copy its address. It looks like https://github.com/owner/project" }
+}
+
 fn create(mut req: tiny_http::Request, jobs: &Jobs, recent: &Recent, work: &Path) {
     let lim = limits();
     let mut body = String::new();
     let _ = req.as_reader().take(16 * 1024).read_to_string(&mut body);
     let url = serde_json::from_str::<Value>(&body).ok().and_then(|v| v.get("url").and_then(|u| u.as_str()).map(|s| s.to_string())).unwrap_or_default();
-    let spec = match parse_url(&url) {
-        Some(s) => s,
-        None => return respond(req, json_resp(400, json!({"error": "Paste a GitHub repository link, like https://github.com/owner/repo"}))),
+    let spec = match (parse_url(&url), app::here()) {
+        (Some(s), _) => s,
+        (None, Some(_)) if !url.trim().is_empty() && !url.contains("://") => match app::folder(url.trim().trim_start_matches("folder:")) { Ok(p) => own_folder(p), Err(e) => return respond(req, json_resp(400, json!({"error": e}))) },
+        (None, a) => return respond(req, json_resp(400, json!({"error": wrong_link(&url, a.is_some())}))),
     };
     let ip = client_ip(&req);
     {
@@ -703,7 +839,7 @@ fn create(mut req: tiny_http::Request, jobs: &Jobs, recent: &Recent, work: &Path
         }
         q.push(now);
     }
-    let id = token();
+    let id = app::secret();
     let dir = work.join(format!("job-{id}"));
     if std::fs::create_dir_all(&dir).is_err() {
         return respond(req, json_resp(500, json!({"error": "workspace error"})));
@@ -730,6 +866,9 @@ fn create(mut req: tiny_http::Request, jobs: &Jobs, recent: &Recent, work: &Path
         history: Default::default(),
         live: Default::default(),
         page: None,
+        folder: spec.folder.clone(),
+        kept: None,
+        trial: None,
     });
     let jobs2 = jobs.clone();
     let id2 = id.clone();
@@ -876,6 +1015,7 @@ fn status(req: tiny_http::Request, jobs: &Jobs, id: &str, have: &str) {
         "error": job.error,
         "live": job.live.iter().filter(|(k, _)| !have.split(',').any(|h| h == k.as_str())).collect::<HashMap<_, _>>(),
     });
+    if let Some(t) = &job.trial { body["trial"] = t.clone(); }
     if job.status == "awaiting_profile" {
         body["detection"] = job.detection.clone().unwrap_or(Value::Null);
     }
@@ -918,6 +1058,14 @@ pub fn serve(addr: &str) -> std::io::Result<()> {
         Some(dir) => Some(Arc::new(store::Store::open(&dir).map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, format!("data folder: {e}")))?)),
         None => None,
     };
+    let server = Server::http(addr).map_err(|e| std::io::Error::other(e.to_string()))?;
+    println!("Helper Bot website on http://{addr}  (workdir: {})", work.display());
+    run(server, work, store);
+    Ok(())
+}
+
+/// Answer whatever comes in, for good.
+pub fn run(server: Server, work: PathBuf, store: Option<Arc<store::Store>>) {
     let jobs: Jobs = Arc::new(Mutex::new(HashMap::new()));
     let recent: Recent = Arc::new(Mutex::new(HashMap::new()));
 
@@ -937,8 +1085,7 @@ pub fn serve(addr: &str) -> std::io::Result<()> {
         });
     }
 
-    let server = Arc::new(Server::http(addr).map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?);
-    println!("Helper Bot website on http://{addr}  (workdir: {})", work.display());
+    let server = Arc::new(server);
     let mut handles = Vec::new();
     let threads = env_usize("HELPERBOT_HTTP_THREADS", 4).max(1);
     for _ in 0..threads {
@@ -956,7 +1103,6 @@ pub fn serve(addr: &str) -> std::io::Result<()> {
     for h in handles {
         let _ = h.join();
     }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -967,7 +1113,7 @@ mod tests {
     fn a_crash_is_told_and_the_next_job_still_works() {
         let jobs: Jobs = Default::default();
         let dir = std::env::temp_dir().join(format!("hb-crash-{}", std::process::id()));
-        let job = |dir: &Path| Job { repo: "a/b".into(), status: "running".into(), stage: "map".into(), error: None, dir: dir.into(), zip: None, zip_name: String::new(), applied: None, result: None, updated: Instant::now(), repo_name: "b".into(), url: String::new(), sha: String::new(), branch: String::new(), src: None, detection: None, leaks: vec![], history: Default::default(), live: Default::default(), page: None };
+        let job = |dir: &Path| Job { repo: "a/b".into(), status: "running".into(), stage: "map".into(), error: None, dir: dir.into(), zip: None, zip_name: String::new(), applied: None, result: None, updated: Instant::now(), repo_name: "b".into(), url: String::new(), sha: String::new(), branch: String::new(), src: None, detection: None, leaks: vec![], history: Default::default(), live: Default::default(), page: None, folder: None, kept: None, trial: None };
         for id in ["one", "two"] { lock(&jobs).insert(id.into(), job(&dir)); }
         let inside = jobs.clone();
         // The worst case: it crashes while holding the list of jobs.

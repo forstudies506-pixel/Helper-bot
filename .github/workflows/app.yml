@@ -4,13 +4,38 @@ on:
     branches: [app-build]
 permissions:
   contents: read
+env:
+  CARGO_TERM_COLOR: never
 jobs:
   probe:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, windows-latest, ubuntu-22.04]
+    strategy: { fail-fast: false, matrix: { os: [macos-14, macos-15, macos-26, macos-15-intel, macos-26-intel] } }
     runs-on: ${{ matrix.os }}
+    steps: [ { run: "echo ::notice::here on ${{ matrix.os }} $(uname -m)" } ]
+  windows:
+    runs-on: windows-latest
+    defaults: { run: { shell: bash } }
     steps:
-      - run: rustc --version && node --version && python3 --version && git --version
-        shell: bash
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with: { path: "rust/target\n~/.cargo/registry", key: "win-${{ hashFiles('rust/Cargo.lock') }}" }
+      - name: Build
+        run: |
+          cd rust && cargo build --release --features window 2>&1 | tee build.log || { grep -E "^error" -A6 build.log | head -30 | sed 's/^/::error::/'; exit 1; }
+        env: { RUSTFLAGS: -C target-feature=+crt-static }
+      - name: Tests
+        run: cd rust && { cargo test --release --features window 2>&1 | tee test.log; grep -E "^test result|panicked at|FAILED$|^error" test.log | head -40 | sed 's/^/::notice::/'; ! grep -qE "^test result: FAILED|^error" test.log; }
+        env: { RUSTFLAGS: -C target-feature=+crt-static }
+        continue-on-error: true
+      - name: Use the app
+        run: python rust/tests/app_smoke.py "$PWD/rust/target/release/helper-bot-app.exe"
+      - name: Use the app from the command line
+        if: always()
+        run: python rust/tests/app_smoke.py "$PWD/rust/target/release/helperbot.exe"
+  linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with: { path: "rust/target\n~/.cargo/registry", key: "linux-${{ hashFiles('rust/Cargo.lock') }}" }
+      - run: cd rust && cargo build --release
+      - run: python3 rust/tests/app_smoke.py "$PWD/rust/target/release/helperbot"
