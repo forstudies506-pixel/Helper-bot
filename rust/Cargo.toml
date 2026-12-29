@@ -34,7 +34,7 @@ tiny_http = "0.12"
 similar = "2"
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 regex = "1"
-ureq = { version = "2", features = ["json"] }
+ureq = { version = "2", features = ["json", "native-certs"] } # the certificates this computer trusts
 aho-corasick = "1"
 flate2 = "1"
 getrandom = "0.3"

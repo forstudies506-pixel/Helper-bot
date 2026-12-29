@@ -128,7 +128,8 @@ struct Plan { name: String, dir: String, line: Vec<String> }
 
 fn python(root: &Path) -> String {
     for v in [".venv", "venv", "env"] { for b in ["bin/python", "Scripts/python.exe"] { let p = root.join(v).join(b); if p.exists() { return p.to_string_lossy().into_owned(); } } }
-    if installed("python3") && have(root, &["python3", "--version"]) { "python3".into() } else { "python".into() }
+    // Python for Windows often comes with only the launcher, `py`, within reach.
+    ["python3", "python", "py"].into_iter().find(|p| (!cfg!(windows) || *p != "python3") && installed(p) && have(root, &[p, "--version"])).unwrap_or("python").into()
 }
 
 fn suites(root: &Path, files: &[String], notes: &mut Vec<String>) -> Vec<Plan> {
@@ -311,6 +312,7 @@ fn count(n: usize, one: &str, more: &str) -> String { format!("{n} {}", if n == 
 /// The same story for the report.
 pub fn to_markdown(t: &Trial) -> String {
     let odd = t.notes.iter().any(|n| n.starts_with("Still different"));
+    if t.suites.is_empty() && t.pages.is_empty() { return format!("\n## Your own tests and your app, before and after\n\nYour project couldn't be run on this computer, so only its code was checked:\n\n{}", t.notes.iter().map(|n| format!("- {n}\n")).collect::<String>()); }
     let mut m = format!("\n## Your own tests and your app, before and after\n\nThis ran your code, in two copies in a temporary folder: one as it was, one repaired. It took {}{}.\n", count(t.rounds, "round", "rounds"), if odd { ", and something is still different (see below)" } else { "; in the last one nothing was broken" });
     if !t.suites.is_empty() { m += "\n| Tests | Before | After |\n| --- | --- | --- |\n"; for s in &t.suites { m += &format!("| `{}` | {} passed, {} failed | {} passed, {} failed |\n", s.name, s.before.passed, s.before.failed, s.after.passed, s.after.failed); } }
     if !t.pages.is_empty() { m += "\n| Address | Before | After |\n| --- | --- | --- |\n"; for p in &t.pages { m += &format!("| `{}` | {}, {} bytes, {} ms | {}, {} bytes, {} ms{} |\n", p.path, p.status.0, p.bytes.0, p.ms.0, p.status.1, p.bytes.1, p.ms.1, if p.locked { " (locked now, on purpose)" } else { "" }); } }

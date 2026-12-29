@@ -492,6 +492,18 @@ mod tests {
         let _ = std::fs::remove_dir_all(base);
     }
 
+    /// Needs the internet, so only when asked for: cargo test -- --ignored
+    #[test]
+    #[ignore]
+    fn github_without_git() {
+        let to = place("net");
+        let sha = fetch_zip("forstudies506-pixel", "machine-guard", None, &to, 1000, 50).unwrap();
+        assert!(sha.len() == 40 && to.join("MachineGuard-main/api.py").exists() && fetch_zip("forstudies506-pixel", "machine-guard", Some("main"), &to, 1000, 50).is_ok());
+        assert!(fetch_zip("forstudies506-pixel", "no-such-project", None, &to, 1000, 50).unwrap_err().contains("couldn't be found"));
+        assert!(fetch_zip("forstudies506-pixel", "machine-guard", None, &to, 3, 50).unwrap_err().contains("more than 3 files"));
+        let _ = std::fs::remove_dir_all(to);
+    }
+
     #[test]
     fn only_a_projects_own_folder_is_taken() {
         assert!(folder("some/where").is_err() && folder("/").is_err() && folder("/no/such/place").is_err());

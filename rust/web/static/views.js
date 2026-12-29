@@ -309,7 +309,7 @@ async function settingsList() {
         location.reload();
       })],
     ]],
-    ['About', [['Open source', 'Read the code, check these promises, or run your own copy.', (() => { const a = el('a', null, 'View on GitHub'); a.href = 'https://github.com/forstudies506-pixel/Helper-bot'; a.target = '_blank'; a.rel = 'noopener noreferrer'; return a; })()]]],
+    ['About', [...(cfg.app ? [[`Version ${cfg.app.version}`, 'The app doesn’t look for updates by itself.', (() => { const a = el('a', null, 'Look for a newer one'); a.href = cfg.download.page; a.target = '_blank'; a.rel = 'noopener noreferrer'; return a; })()]] : []), ['Open source', 'Read the code, check these promises, or run your own copy.', (() => { const a = el('a', null, 'View on GitHub'); a.href = 'https://github.com/forstudies506-pixel/Helper-bot'; a.target = '_blank'; a.rel = 'noopener noreferrer'; return a; })()]]],
   ];
 }
 

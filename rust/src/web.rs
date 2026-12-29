@@ -876,7 +876,7 @@ fn create(mut req: tiny_http::Request, jobs: &Jobs, recent: &Recent, work: &Path
         let q = rec.entry(ip).or_default();
         q.retain(|t| now.duration_since(*t) < Duration::from_secs(3600));
         if q.len() >= lim.per_ip_per_hour {
-            return respond(req, json_resp(429, json!({"error": "You've reached the limit of repositories per hour. Try again later."})));
+            return respond(req, json_resp(429, json!({"error": "You have scanned as many projects as this website allows in an hour. Wait a little, or use the app: it has no limit."})));
         }
         let running = lock(&jobs).values().filter(|j| j.status == "running").count();
         if running >= lim.max_queue {

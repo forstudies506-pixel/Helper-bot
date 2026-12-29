@@ -60,10 +60,10 @@ class Stay(urllib.request.HTTPRedirectHandler):
 WEB = urllib.request.build_opener(Stay, urllib.request.ProxyHandler({}))
 
 
-def go(method, url, body=None, **head):
+def go(method, url, body=None, wait=60, **head):
     q = urllib.request.Request(url, method=method, data=None if body is None else json.dumps(body).encode(), headers={k.replace("_", "-"): v for k, v in head.items()})
     try:
-        r = WEB.open(q, timeout=60)
+        r = WEB.open(q, timeout=wait)
     except urllib.error.HTTPError as e:
         r = e
     return r.status, dict(r.headers), r.read()
@@ -148,6 +148,13 @@ for name, files in (("My shop", SHOP), ("notes", NOTES)):
     check(f"{name}: the repairs go into the folder", s == 200 and prints(root) != before, b.decode()[:200])
     s, _, b = go("POST", BASE + "/api/app/undo", {"id": put.get("id")}, **OURS)
     check(f"{name}: and come out again", s == 200 and prints(root) == before, b.decode()[:200])
+
+# The window for choosing a folder can't be clicked from here, but it has to open and wait.
+try:
+    s, _, b = go("POST", BASE + "/api/app/folder", {}, wait=8, **OURS)
+    print(f"::notice::{platform.system()}: the window for choosing a folder answered at once: {s} {b.decode()[:200]}")
+except OSError:
+    print(f"::notice::{platform.system()}: the window for choosing a folder opens")
 
 again, port2 = start()
 check("a second start finds the first", port2 == port and again != url)

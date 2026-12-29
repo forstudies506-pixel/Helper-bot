@@ -124,7 +124,7 @@ fn repaired(r: &Value, q: &str) -> Option<String> {
     let mut real: Vec<String> = list(ran, "suites").iter().map(|x| format!("- Your tests `{}`: {} passed before, {} after", s(x, "name"), x["before"]["passed"], x["after"]["passed"])).collect();
     if !list(ran, "pages").is_empty() { real.push(format!("- Your app started both times, and {} compared", many(list(ran, "pages").len() as u64, "address was", "addresses were"))); }
     real.extend(list(ran, "notes").iter().filter_map(|x| x.as_str()).map(|x| format!("- {}", x.replace('`', ""))));
-    Some(if real.is_empty() { t } else { format!("{t}\n\nThen your project really ran, as it was and repaired:\n{}", real.join("\n")) })
+    Some(if real.is_empty() { t } else { format!("{t}\n\n{}\n{}", if list(ran, "suites").is_empty() && list(ran, "pages").is_empty() { "Your project couldn't be run on this computer:" } else { "Then your project really ran, as it was and repaired:" }, real.join("\n")) })
 }
 
 /// The built-in guide: a direct lookup in the findings, with no model involved.

@@ -23,8 +23,8 @@ jobs:
       # Everything it needs is inside, so it runs on a fresh Windows.
       RUSTFLAGS: -C target-feature=+crt-static
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/cache@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             rust/target
@@ -42,14 +42,14 @@ jobs:
         timeout-minutes: 25
         run: |
           cd rust
-          ok=0; cargo test --release > test.log 2>&1 || ok=1
+          ok=0; cargo test --release -- --include-ignored > test.log 2>&1 || ok=1
           grep -E "panicked at|FAILED$|^error" -A2 test.log | head -40 | sed 's/^/::error::/' || true
           exit $ok
       - name: Pack
         run: |
           mkdir out && cp rust/target/release/helper-bot-app.exe "out/Helper Bot.exe"
           cd out && 7z a -tzip Helper-Bot-Windows.zip "Helper Bot.exe" > /dev/null
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows
           path: out/Helper-Bot-Windows.zip
@@ -61,8 +61,8 @@ jobs:
     env:
       MACOSX_DEPLOYMENT_TARGET: "11.0"
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/cache@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             rust/target
@@ -92,10 +92,10 @@ jobs:
         timeout-minutes: 25
         run: |
           cd rust
-          ok=0; cargo test --release --target x86_64-apple-darwin > test.log 2>&1 || ok=1
+          ok=0; cargo test --release --target x86_64-apple-darwin -- --include-ignored > test.log 2>&1 || ok=1
           grep -E "panicked at|FAILED$|^error" -A2 test.log | head -40 | sed 's/^/::error::/' || true
           exit $ok
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: mac
           path: out/Helper-Bot-Mac.zip
@@ -107,8 +107,8 @@ jobs:
     timeout-minutes: 20
     continue-on-error: true
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v8
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: mac
       - run: |
@@ -119,8 +119,8 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/cache@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             rust/target
@@ -129,24 +129,24 @@ jobs:
           restore-keys: linux-${{ hashFiles('rust/Cargo.lock') }}-
       - run: cd rust && cargo build --release
       - run: python3 rust/tests/app_smoke.py "$PWD/rust/target/release/helperbot"
-      - run: cd rust && cargo test --release
+      - run: cd rust && cargo test --release -- --include-ignored
       - run: |
           mkdir -p "out/Helper Bot" && install -m755 rust/target/release/helperbot "out/Helper Bot/helper-bot"
           tar -C out -czf out/Helper-Bot-Linux.tar.gz "Helper Bot"
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux
           path: out/Helper-Bot-Linux.tar.gz
           if-no-files-found: error
   publish:
     needs: [windows, mac, linux]
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/app-build'
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v8
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: files
           merge-multiple: true
