@@ -5,6 +5,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 pub const SECURITY_STEM: &str = "helperbot.security.";
 pub const LIMITS_STEM: &str = "helperbot-dos.";
+pub const SPEED_STEM: &str = "helperbot-speed.";
 pub const SECURITY_JS: &str = r#"// Added by Helper Bot: security headers and a login limit for an Express app. Needs no packages.
 // Undo: delete this file and the "helperbot" line in your app.
 'use strict';

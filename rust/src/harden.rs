@@ -105,7 +105,7 @@ pub fn make_patch(before: &HashMap<String, String>, after: &HashMap<String, Stri
     out
 }
 
-fn copy_tree(src: &str, dst: &str) -> std::io::Result<()> {
+pub fn copy_tree(src: &str, dst: &str) -> std::io::Result<()> {
     let ignore: HashSet<&str> = [".git", "node_modules", "venv", ".venv", "__pycache__", "helperbot-out", "helperbot-harden-out"].into_iter().collect();
     let sp = Path::new(src);
     fs::create_dir_all(dst)?;
@@ -314,6 +314,10 @@ fn plan_additions(target: &str, findings: &[Finding], texts: &HashMap<String, St
     let rules: HashSet<&str> = findings.iter().map(|f| f.rule.as_str()).collect();
     let mut adds: Vec<Addition> = Vec::new();
     let perms = crate::headers::permissions(texts);
+    // Compressing twice helps nobody.
+    let compress = crate::speed::compressed_by(texts, stack).is_none();
+    let py = |t: &str| t.replace("__PERMISSIONS__", &perms).replace("__COMPRESS__", if compress { "True" } else { "False" });
+    let says = |t: &str| if compress { format!("{t}. Sends text compressed, so pages arrive sooner") } else { t.to_string() };
 
     for (rel, content) in fixer_new_files {
         if basename(rel).starts_with(fixers::SECURITY_STEM) {
@@ -348,7 +352,7 @@ fn plan_additions(target: &str, findings: &[Finding], texts: &HashMap<String, St
     if let Some((app_file, line, var)) = app.flask.as_ref().filter(|_| runs) {
         let rel = if dirname(app_file).is_empty() { "helperbot_security.py".to_string() } else { format!("{}/helperbot_security.py", dirname(app_file)) };
         let code = format!("from {} import harden\nharden({var})", py_import(target, app_file, "helperbot_security"));
-        adds.push(addition(&rel, FLASK_HELPER.replace("__PERMISSIONS__", &perms), "Security headers and request limits for the Flask app", &["TH-PUBLIC-NO-LIMIT", "TH-LOGIN-NO-LIMIT"], &[],
+        adds.push(addition(&rel, py(FLASK_HELPER), &says("Security headers and request limits for the Flask app"), &["TH-PUBLIC-NO-LIMIT", "TH-LOGIN-NO-LIMIT"], &[],
             vec![format!("In `{app_file}`, right after line {line} (`{var} = Flask(...)`), add:\n\n  ```python\n  {}\n  ```", code.replace('\n', "\n  "))], vec![], false));
         if let Some(a) = adds.last_mut() { a.wire.push((app_file.clone(), Place::After(format!("{var} = Flask(")), code)); }
     }
@@ -356,7 +360,7 @@ fn plan_additions(target: &str, findings: &[Finding], texts: &HashMap<String, St
         let rel = if dirname(app_file).is_empty() { "helperbot_security.py".to_string() } else { format!("{}/helperbot_security.py", dirname(app_file)) };
         if !adds.iter().any(|a| a.path == rel) {
             let code = format!("from {} import harden\nharden({var})", py_import(target, app_file, "helperbot_security"));
-            adds.push(addition(&rel, FASTAPI_HELPER.replace("__PERMISSIONS__", &perms), "Security headers and request limits for the FastAPI app", &["TH-PUBLIC-NO-LIMIT", "TH-LOGIN-NO-LIMIT"], &[],
+            adds.push(addition(&rel, py(FASTAPI_HELPER), &says("Security headers and request limits for the FastAPI app"), &["TH-PUBLIC-NO-LIMIT", "TH-LOGIN-NO-LIMIT"], &[],
                 vec![format!("In `{app_file}`, after the `{var} = FastAPI(...)` that starts on line {line}, add:\n\n  ```python\n  {}\n  ```", code.replace('\n', "\n  "))], vec![], false));
             if let Some(a) = adds.last_mut() { a.wire.push((app_file.clone(), Place::After("FastAPI(".into()), code)); }
         }
@@ -367,7 +371,7 @@ fn plan_additions(target: &str, findings: &[Finding], texts: &HashMap<String, St
         if let Some(f) = files.first() {
             let rel = if dirname(f).is_empty() { "helperbot_security_settings.py".to_string() } else { format!("{}/helperbot_security_settings.py", dirname(f)) };
             let code = format!("from {} import harden\nharden(globals())", py_import(target, f, "helperbot_security_settings"));
-            adds.push(addition(&rel, DJANGO_HELPER.replace("from .helperbot_security_settings", &format!("from {}", py_import(target, f, "helperbot_security_settings"))), "Django's own security settings: safe cookies, headers and HTTPS-only rules when live", &[], &[],
+            adds.push(addition(&rel, py(DJANGO_HELPER).replace("from .helperbot_security_settings", &format!("from {}", py_import(target, f, "helperbot_security_settings"))), &says("Django's own security settings: safe cookies, headers and HTTPS-only rules when live"), &[], &[],
                 vec![format!("At the very end of `{f}`, add:\n\n  ```python\n  {}\n  ```", code.replace('\n', "\n  "))], vec![], false));
             if let Some(a) = adds.last_mut() { a.wire.push(((*f).clone(), Place::End, code)); }
         }
@@ -402,11 +406,19 @@ fn plan_additions(target: &str, findings: &[Finding], texts: &HashMap<String, St
         }
     }
 
+    if let Some((app_file, line, var)) = app.express.as_ref().filter(|_| runs && compress) {
+        let rel = fixers::beside(app_file, fixers::SPEED_STEM, fixers::is_module(app_file, texts));
+        let (first, then) = fixers::connect(app_file, texts, "speed", &rel, &format!("speed({var});"));
+        adds.push(addition(&rel, EXPRESS_SPEED.to_string(), "Sends text compressed, so pages arrive sooner", &[], &[],
+            vec![format!("In `{app_file}` with the other imports, and right after line {line} (`{var} = express()`), add:\n\n  ```js\n  {first}\n  {then}\n  ```")], vec![], false));
+        if fixers::can_connect(app_file) { if let Some(a) = adds.last_mut() { a.wire = vec![(app_file.clone(), Place::Top, first), (app_file.clone(), Place::After(format!("{var} = express(")), then)]; } }
+    }
+
     // A server written straight on Python's http.server has nothing in front of it at all.
     if let Some((file, line, class)) = app.pyserver.as_ref().filter(|_| runs && app.flask.is_none() && app.fastapi.is_none()) {
         let rel = if dirname(file).is_empty() { "helperbot_security.py".to_string() } else { format!("{}/helperbot_security.py", dirname(file)) };
         let code = format!("from {} import harden\n\n@harden", py_import(target, file, "helperbot_security"));
-        adds.push(addition(&rel, PYSERVER_HELPER.replace("__PERMISSIONS__", &perms), "Security headers, request limits and time limits for the Python web server", &["TH-PUBLIC-NO-LIMIT", "TH-LOGIN-NO-LIMIT", "TH-VERSION"], &[],
+        adds.push(addition(&rel, py(PYSERVER_HELPER), &says("Security headers, request limits and time limits for the Python web server"), &["TH-PUBLIC-NO-LIMIT", "TH-LOGIN-NO-LIMIT", "TH-VERSION"], &[],
             vec![format!("In `{file}`, right above line {line} (`class {class}(...)`), add:\n\n  ```python\n  {}\n  ```", code.replace('\n', "\n  "))], vec![], false));
         if let Some(a) = adds.last_mut() { a.wire.push((file.clone(), Place::Before(format!("class {class}(")), code)); }
     }
@@ -647,6 +659,17 @@ pub struct Scores {
     pub now: i64,
     pub switched_on: i64,
     pub with_patch: i64,
+    /// The ready-made copy, with every repair and connection that passed the self-check.
+    pub ready: i64,
+}
+
+impl HardenResult {
+    /// Is this problem gone in the ready-made copy?
+    pub fn solved(&self, f: &Finding) -> bool { solved(f, &self.lines, &self.connected) }
+}
+
+fn solved(f: &Finding, lines: &[fixers::Line], connected: &[String]) -> bool {
+    f.status == "fixed" || lines.iter().any(|l| l.id == f.id) || (f.status == "switch_on" && f.fixed_by.as_ref().is_some_and(|p| connected.contains(p)))
 }
 
 pub struct HardenResult {
@@ -678,6 +701,8 @@ pub struct HardenResult {
     pub applied: BTreeMap<String, String>,
     /// What the self-check tested after the repairs, and what it took back.
     pub check: crate::verify::SelfCheck,
+    /// What the front page weighs, before and after.
+    pub weight: Option<crate::speed::Weight>,
     /// Every line that was repaired in that copy.
     pub lines: Vec<fixers::Line>,
     /// Settings that copy reads and must be given before it starts.
@@ -773,11 +798,15 @@ impl Maker<'_> {
     }
 
     /// Repair, test everything, take back what broke something, and start again until all tests are clean.
-    fn until_clean(&self) -> (Made, crate::verify::SelfCheck) {
-        use crate::verify::{self, SelfCheck, Undone};
+    fn until_clean(&self, broke: &BTreeMap<String, String>) -> (Made, crate::verify::SelfCheck) {
+        use crate::verify::{self, SelfCheck};
         let mut off: BTreeSet<String> = BTreeSet::new();
         let mut plans = HashMap::new();
         let mut log = SelfCheck::default();
+        if !broke.is_empty() {
+            let made = self.make(&off, &mut plans);
+            for (id, why) in broke { log.undone.push(self.taken_back(&made, id, why)); off.insert(id.clone()); }
+        }
         let exists = |p: &str| Path::new(self.target).join(p).exists();
         loop {
             let made = self.make(&off, &mut plans);
@@ -823,17 +852,21 @@ impl Maker<'_> {
                 if out.is_empty() { log.checks = vec![]; return (Made { applied: BTreeMap::new(), connected: vec![], ..made }, log); }
             }
             for (id, why) in out {
-                let line = made.tried_lines.iter().find(|l| l.id == id);
-                let what = match (self.findings.iter().find(|f| f.id == id), id.strip_prefix('+')) {
-                    (Some(f), _) => format!("the repair for \"{}\"", f.title),
-                    (_, Some(path)) => format!("connecting `{path}`"),
-                    _ => "a repair".into(),
-                };
-                let file = line.map(|l| l.file.clone()).or_else(|| made.plan.iter().find(|a| Some(a.path.as_str()) == id.strip_prefix('+')).map(|a| a.wire.first().map(|w| w.0.clone()).unwrap_or(a.path.clone()))).unwrap_or_default();
-                log.undone.push(Undone { what, file, line: line.map(|l| l.line).unwrap_or(0), why, id: id.clone() });
+                log.undone.push(self.taken_back(&made, &id, &why));
                 off.insert(id);
             }
         }
+    }
+
+    fn taken_back(&self, made: &Made, id: &str, why: &str) -> crate::verify::Undone {
+        let line = made.tried_lines.iter().find(|l| l.id == id);
+        let what = match (self.findings.iter().find(|f| f.id == id), id.strip_prefix('+')) {
+            (Some(f), _) => format!("the repair for \"{}\"", f.title),
+            (_, Some(path)) => format!("connecting `{path}`"),
+            _ => "a repair".into(),
+        };
+        let file = line.map(|l| l.file.clone()).or_else(|| made.plan.iter().find(|a| Some(a.path.as_str()) == id.strip_prefix('+')).map(|a| a.wire.first().map(|w| w.0.clone()).or_else(|| self.app.express.as_ref().map(|e| e.0.clone())).unwrap_or(a.path.clone()))).unwrap_or_default();
+        crate::verify::Undone { what, file, line: line.map(|l| l.line).unwrap_or(0), why: why.into(), id: id.into() }
     }
 }
 
@@ -866,6 +899,12 @@ pub fn run_profiled(project: &str, out: Option<&str>, in_place: bool, profile_ov
 /// `leaks` are credentials found outside this folder's files, i.e. in its git history.
 /// `scanned` is a scan of the same files, if there is one already.
 pub fn run_full(project: &str, out: Option<&str>, in_place: bool, profile_override: Option<crate::profile::Archetype>, host_override: Option<crate::stack::Host>, leaks: &[crate::secrets::Leak], scanned: Option<&scan::ScanResult>) -> Result<HardenResult, String> {
+    run_without(project, out, in_place, profile_override, host_override, leaks, scanned, &BTreeMap::new())
+}
+
+/// `off` are repairs that broke something when the project's own tests ran: which, and what happened.
+#[allow(clippy::too_many_arguments)]
+pub fn run_without(project: &str, out: Option<&str>, in_place: bool, profile_override: Option<crate::profile::Archetype>, host_override: Option<crate::stack::Host>, leaks: &[crate::secrets::Leak], scanned: Option<&scan::ScanResult>, broke: &BTreeMap<String, String>) -> Result<HardenResult, String> {
     let project = fs::canonicalize(project).map_err(|_| format!("{project} is not a folder"))?.to_string_lossy().into_owned();
     if !Path::new(&project).is_dir() {
         return Err(format!("{project} is not a folder"));
@@ -913,11 +952,14 @@ pub fn run_full(project: &str, out: Option<&str>, in_place: bool, profile_overri
 
     let mut notes: Vec<String> = Vec::new();
     let maker = Maker { target: &target, texts: &texts, findings: &findings, deps: &deps, app: &app, arch, stack: &stack, host };
-    let (made, check) = maker.until_clean();
+    let (made, check) = maker.until_clean(broke);
     let Made { edits, applied, connected, plan, refused, lines, patch, patch_guard, notes: said, .. } = made;
     notes.extend(said);
     let per_line: HashMap<String, String> = lines.iter().map(|l| (l.id.clone(), l.after.trim().to_string())).collect();
     if applied.values().any(|t| t.contains("helperbot.requireAdmin,")) { notes.push("Admin pages in the ready-made copy now open only for a signed-in user whose `role` is `admin`. If your app stores that differently, change `requireAdmin` in the added security file first, or admins are locked out too.".into()); }
+    // Only what is connected in the ready-made copy makes anything faster.
+    let helped = connected.iter().any(|c| plan.iter().any(|a| a.path == *c && (a.content.contains("compress=True") || basename(c).starts_with(fixers::SPEED_STEM))));
+    let weight = crate::speed::weigh(&texts, crate::speed::compressed_by(&texts, &stack), helped);
     let env = rx(r#"process\.env\.([A-Z][A-Z0-9_]*)|os\.environ(?:\.get\(|\[)["']([A-Z][A-Z0-9_]*)"#);
     let mut settings: Vec<String> = applied.iter().flat_map(|(f, t)| {
         let old = texts.get(f).cloned().unwrap_or_default();
@@ -1013,6 +1055,7 @@ pub fn run_full(project: &str, out: Option<&str>, in_place: bool, profile_overri
             now: sc(&|f| f.status != "fixed"),
             switched_on: sc(&|f| f.status != "fixed" && f.status != "switch_on"),
             with_patch: sc(&|f| f.status != "fixed" && f.status != "switch_on" && f.suggested.is_none()),
+            ready: sc(&|f| !solved(f, &lines, &connected)),
         };
 
         let report_rel = free_name(&target, &format!("{OUT}/REPORT.md"));
@@ -1084,6 +1127,7 @@ pub fn run_full(project: &str, out: Option<&str>, in_place: bool, profile_overri
             notes: notes.clone(),
             applied: applied.clone(),
             check: check.clone(),
+            weight: weight.clone(),
             lines: lines.clone(),
             connected: connected.clone(),
             settings: settings.clone(),
@@ -1108,6 +1152,19 @@ pub fn run_full(project: &str, out: Option<&str>, in_place: bool, profile_overri
     result.changed = changed;
     result.original_untouched = in_place || snapshot(&project) == original_before;
     Ok(result)
+}
+
+/// Note files of the report folder that were written after the run, so that undo knows them.
+pub fn settle_manifest(target: &str, names: &[&str]) {
+    let at = Path::new(target).join(OUT).join("manifest.json");
+    let Some(mut m) = fs::read_to_string(&at).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()) else { return };
+    for n in names {
+        let rel = format!("{OUT}/{n}");
+        let sha = sha_of(target, &rel);
+        let Some(list) = m["added"].as_array_mut() else { return };
+        match list.iter_mut().find(|x| x["path"] == rel.as_str()) { Some(x) => x["sha256"] = sha.into(), None => list.push(serde_json::json!({"path": rel, "sha256": sha})) }
+    }
+    let _ = fs::write(&at, serde_json::to_string_pretty(&m).unwrap_or_default() + "\n");
 }
 
 pub struct UndoResult {

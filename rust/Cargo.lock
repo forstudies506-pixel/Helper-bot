@@ -269,6 +269,7 @@ dependencies = [
  "aho-corasick",
  "base64",
  "fancy-regex",
+ "flate2",
  "regex",
  "rusqlite",
  "serde",

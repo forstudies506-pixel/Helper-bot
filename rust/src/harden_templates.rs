@@ -9,9 +9,11 @@ Switch it on with two lines right after you create your app:
     harden(app)
 
 What it does: sends the headers browsers need to protect your visitors, makes someone who keeps
-failing to log in wait, and turns away an address that sends far more requests than a person would.
+failing to log in wait, turns away an address that sends far more requests than a person would, and
+sends text compressed so it arrives sooner (switch that off with compress=False).
 Limits are counted inside each process. Undo: delete this file and the lines that use it.
 """
+import gzip
 import ipaddress
 import threading
 import time
@@ -83,6 +85,23 @@ def _add(key, window):
         _count(key, window).append(time.monotonic())
 
 
+# Text is three to five times smaller compressed, so it arrives sooner. Pictures and videos are compressed already.
+PUBLIC_TEXT = ("text/css", "text/javascript", "application/javascript", "text/plain", "image/svg+xml", "application/xml", "text/xml", "application/wasm", "application/manifest+json", "font/ttf", "font/otf")
+PAGES_AND_DATA = ("text/html", "application/json", "application/problem+json", "application/geo+json", "text/csv")
+
+
+def squeezable(kind, size, get_header, sent_header):
+    """May this answer be compressed? Pages and data for someone who is signed in are left alone: compressing a
+    secret together with text a visitor chose can give the secret away (the BREACH attack)."""
+    if "gzip" not in (get_header("Accept-Encoding") or "").lower() or not 1024 <= size <= 40_000_000:
+        return False
+    if sent_header("Content-Encoding") or sent_header("Content-Range") or "no-transform" in (sent_header("Cache-Control") or ""):
+        return False
+    kind = (kind or "").split(";")[0].strip().lower()
+    signed_in = get_header("Cookie") or get_header("Authorization") or sent_header("Set-Cookie")
+    return kind in PUBLIC_TEXT or (kind in PAGES_AND_DATA and not signed_in)
+
+
 def _too_many(who, hop, path, method, per_minute, login_limit, login_window):
     """True when this request should wait."""
     if path.lower().endswith(FILES):
@@ -106,7 +125,23 @@ def _failed_login(who, hop, path, method, status, went_to, is_page, login_window
         _add(("logins", hop), login_window)
 
 
-def harden(app, per_minute=600, login_limit=10, login_window=900):
+def _squeeze(response):
+    size = response.content_length
+    if size is None and not response.is_streamed:
+        size = len(response.get_data())
+    if request.method == "HEAD" or response.status_code != 200 or not squeezable(response.mimetype, size or 0, request.headers.get, response.headers.get):
+        return
+    response.direct_passthrough = False
+    etag, weak = response.get_etag()
+    response.set_data(gzip.compress(response.get_data(), 5))
+    response.headers["Content-Encoding"] = "gzip"
+    response.headers.pop("Accept-Ranges", None)
+    response.vary.add("Accept-Encoding")
+    if etag and not weak:
+        response.set_etag(etag, weak=True)
+
+
+def harden(app, per_minute=600, login_limit=10, login_window=900, compress=__COMPRESS__):
     @app.before_request
     def _helperbot_limit():
         if request.endpoint == "static":
@@ -123,9 +158,91 @@ def harden(app, per_minute=600, login_limit=10, login_window=900):
             _failed_login(who, hop, request.path, request.method, response.status_code, response.headers.get("Location"), response.mimetype == "text/html", login_window)
         for name, value in HEADERS.items():
             response.headers.setdefault(name, value)
+        if compress:
+            _squeeze(response)
         return response
 
     return app
+"##;
+
+pub const EXPRESS_SPEED: &str = r##"// Added by Helper Bot: sends text compressed, so your pages arrive sooner. Needs no packages.
+//
+// What it does: scripts, styles, pages and data are three to five times smaller compressed. Pictures and
+// videos are compressed already, so they are left alone. So are pages and data for someone who is signed in:
+// compressing a secret together with text a visitor chose can give the secret away (the BREACH attack).
+//
+// Undo: delete this file and the lines that use it.
+'use strict';
+const zlib = require('zlib');
+
+const PUBLIC_TEXT = /^(text\/(css|javascript|plain|xml)|application\/(javascript|x-javascript|xml|wasm|manifest\+json)|image\/svg\+xml|font\/(ttf|otf))\b/i;
+const PAGES_AND_DATA = /^(text\/(html|csv)|application\/([\w.-]+\+)?json)\b/i;
+const SMALL = 1024; // below this it isn't worth it
+
+function speed(app) {
+  app.use((req, res, next) => {
+    if (req.method === 'HEAD' || !/\bgzip\b/i.test(String(req.headers['accept-encoding'] || ''))) return next();
+    const { writeHead, write, end } = res;
+    let zip = null;
+    let decided = false;
+
+    // Called once, right before the headers go out.
+    const decide = (whole) => {
+      if (decided) return;
+      decided = true;
+      const kind = String(res.getHeader('content-type') || '');
+      const signedIn = req.headers.cookie || req.headers.authorization || res.getHeader('set-cookie');
+      if (!PUBLIC_TEXT.test(kind) && !(PAGES_AND_DATA.test(kind) && !signedIn)) return;
+      if (res.statusCode < 200 || [204, 206, 304].includes(res.statusCode)) return;
+      if (res.getHeader('content-encoding') || res.getHeader('content-range') || /no-transform/.test(String(res.getHeader('cache-control') || ''))) return;
+      const size = res.getHeader('content-length') === undefined ? whole : Number(res.getHeader('content-length'));
+      if (size !== undefined && size < SMALL) return;
+      const vary = String(res.getHeader('vary') || '');
+      if (!/accept-encoding|\*/i.test(vary)) res.setHeader('Vary', vary ? `${vary}, Accept-Encoding` : 'Accept-Encoding');
+      const etag = res.getHeader('etag');
+      if (typeof etag === 'string' && !etag.startsWith('W/')) res.setHeader('ETag', `W/${etag}`);
+      res.setHeader('Content-Encoding', 'gzip');
+      res.removeHeader('Content-Length');
+      res.removeHeader('Accept-Ranges');
+      zip = zlib.createGzip({ level: 6 });
+      zip.on('data', (piece) => { if (write.call(res, piece) === false) { zip.pause(); res.once('drain', () => zip.resume()); } });
+      zip.on('drain', () => res.emit('drain'));
+      zip.on('end', () => end.call(res));
+      zip.on('error', () => res.destroy());
+      res.on('close', () => zip.destroy());
+    };
+
+    res.writeHead = function (status, ...rest) {
+      const extra = rest.find((x) => x && typeof x === 'object');
+      if (typeof status === 'number') res.statusCode = status;
+      if (extra && !Array.isArray(extra)) {
+        for (const name of Object.keys(extra)) if (extra[name] !== undefined) res.setHeader(name, extra[name]);
+        rest = rest.filter((x) => x !== extra);
+      } else if (extra) decided = true; // an unusual form: leave this answer as it is
+      decide();
+      return writeHead.call(res, status, ...rest);
+    };
+    res.write = function (piece, encoding, done) {
+      if (!res.headersSent) decide();
+      return zip ? zip.write(piece, encoding, done) : write.apply(res, arguments);
+    };
+    res.end = function (piece, encoding, done) {
+      const last = typeof piece === 'function' ? undefined : piece;
+      if (!res.headersSent) decide(last ? Buffer.byteLength(last, typeof encoding === 'string' ? encoding : undefined) : 0);
+      if (!zip) return end.apply(res, arguments);
+      const after = [piece, encoding, done].find((x) => typeof x === 'function');
+      if (after) res.once('finish', after);
+      if (last) zip.end(last, typeof encoding === 'string' ? encoding : undefined); else zip.end();
+      return res;
+    };
+    // For code that sends a page in parts.
+    if (typeof res.flush !== 'function') res.flush = () => { if (zip) zip.flush(); };
+    return next();
+  });
+  return app;
+}
+
+module.exports = speed;
 "##;
 
 pub const EXPRESS_DOS: &str = r##"// Added by Helper Bot: request limits for an Express app. Needs no packages.
@@ -506,14 +623,17 @@ Switch it on right after you create your app:
     harden(app)
 
 What it does: sends the headers browsers need to protect your visitors, makes someone who keeps
-failing to log in wait, and turns away an address that sends far more requests than a person would.
+failing to log in wait, turns away an address that sends far more requests than a person would, and
+sends text compressed so it arrives sooner (switch that off with compress=False).
 Limits are counted inside each process. Undo: delete this file and the lines that use it.
 """
+import gzip
 import ipaddress
 import threading
 import time
 from collections import deque
 
+from starlette.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse
 
 HEADERS = {
@@ -580,6 +700,23 @@ def _add(key, window):
         _count(key, window).append(time.monotonic())
 
 
+# Text is three to five times smaller compressed, so it arrives sooner. Pictures and videos are compressed already.
+PUBLIC_TEXT = ("text/css", "text/javascript", "application/javascript", "text/plain", "image/svg+xml", "application/xml", "text/xml", "application/wasm", "application/manifest+json", "font/ttf", "font/otf")
+PAGES_AND_DATA = ("text/html", "application/json", "application/problem+json", "application/geo+json", "text/csv")
+
+
+def squeezable(kind, size, get_header, sent_header):
+    """May this answer be compressed? Pages and data for someone who is signed in are left alone: compressing a
+    secret together with text a visitor chose can give the secret away (the BREACH attack)."""
+    if "gzip" not in (get_header("Accept-Encoding") or "").lower() or not 1024 <= size <= 40_000_000:
+        return False
+    if sent_header("Content-Encoding") or sent_header("Content-Range") or "no-transform" in (sent_header("Cache-Control") or ""):
+        return False
+    kind = (kind or "").split(";")[0].strip().lower()
+    signed_in = get_header("Cookie") or get_header("Authorization") or sent_header("Set-Cookie")
+    return kind in PUBLIC_TEXT or (kind in PAGES_AND_DATA and not signed_in)
+
+
 def _too_many(who, hop, path, method, per_minute, login_limit, login_window):
     """True when this request should wait."""
     if path.lower().endswith(FILES):
@@ -603,7 +740,28 @@ def _failed_login(who, hop, path, method, status, went_to, is_page, login_window
         _add(("logins", hop), login_window)
 
 
-def harden(app, per_minute=600, login_limit=10, login_window=900):
+async def _squeeze(request, response):
+    size = int(response.headers.get("content-length") or 0)
+    if request.method == "HEAD" or response.status_code != 200 or not squeezable(response.headers.get("content-type"), size, request.headers.get, response.headers.get):
+        return
+    parts = [part async for part in response.body_iterator]
+    small = await run_in_threadpool(gzip.compress, b"".join(p.encode() if isinstance(p, str) else p for p in parts), 5)
+
+    async def send():
+        yield small
+
+    response.body_iterator = send()
+    response.headers["content-length"] = str(len(small))
+    response.headers["content-encoding"] = "gzip"
+    response.headers.add_vary_header("Accept-Encoding")
+    etag = response.headers.get("etag", "")
+    if etag and not etag.startswith("W/"):
+        response.headers["etag"] = "W/" + etag
+    if "accept-ranges" in response.headers:
+        del response.headers["accept-ranges"]
+
+
+def harden(app, per_minute=600, login_limit=10, login_window=900, compress=__COMPRESS__):
     @app.middleware("http")
     async def _helperbot(request, call_next):
         path, method = request.url.path, request.method
@@ -614,6 +772,8 @@ def harden(app, per_minute=600, login_limit=10, login_window=900):
             response = await call_next(request)
             kind = response.headers.get("content-type", "")
             _failed_login(who, hop, path, method, response.status_code, response.headers.get("location"), kind.startswith("text/html"), login_window)
+            if compress:
+                await _squeeze(request, response)
         for name, value in HEADERS.items():
             response.headers.setdefault(name, value)
         return response
@@ -630,6 +790,7 @@ At the very end of your settings file, add:
 
 A setting you have already chosen is kept. Undo: delete this file and those two lines.
 """
+import django
 
 ALWAYS = {
     "SECURE_CONTENT_TYPE_NOSNIFF": True,
@@ -647,7 +808,12 @@ LIVE_ONLY = {
 }
 
 
-def harden(settings):
+def harden(settings, compress=__COMPRESS__):
+    # Text is three to five times smaller compressed. Django does it itself, and since 4.2 without the risk
+    # of giving away a secret on the page (the BREACH attack).
+    chain, squeeze = settings.get("MIDDLEWARE"), "django.middleware.gzip.GZipMiddleware"
+    if compress and chain is not None and squeeze not in chain and django.VERSION >= (4, 2):
+        settings["MIDDLEWARE"] = [squeeze, *chain]
     for name, value in ALWAYS.items():
         settings.setdefault(name, value)
     if not settings.get("DEBUG", False):
@@ -686,9 +852,11 @@ Switch it on by putting two lines above your handler class:
     class YourHandler(BaseHTTPRequestHandler):
 
 What it does: sends the headers browsers need to protect your visitors, makes someone who keeps
-failing to log in wait, and turns away an address that sends far more requests than a person would.
+failing to log in wait, turns away an address that sends far more requests than a person would, and
+sends text compressed so it arrives sooner (switch that off with compress=False).
 Limits are counted inside each process. Undo: delete this file and the lines that use it.
 """
+import gzip
 import ipaddress
 import threading
 import time
@@ -758,6 +926,23 @@ def _add(key, window):
         _count(key, window).append(time.monotonic())
 
 
+# Text is three to five times smaller compressed, so it arrives sooner. Pictures and videos are compressed already.
+PUBLIC_TEXT = ("text/css", "text/javascript", "application/javascript", "text/plain", "image/svg+xml", "application/xml", "text/xml", "application/wasm", "application/manifest+json", "font/ttf", "font/otf")
+PAGES_AND_DATA = ("text/html", "application/json", "application/problem+json", "application/geo+json", "text/csv")
+
+
+def squeezable(kind, size, get_header, sent_header):
+    """May this answer be compressed? Pages and data for someone who is signed in are left alone: compressing a
+    secret together with text a visitor chose can give the secret away (the BREACH attack)."""
+    if "gzip" not in (get_header("Accept-Encoding") or "").lower() or not 1024 <= size <= 40_000_000:
+        return False
+    if sent_header("Content-Encoding") or sent_header("Content-Range") or "no-transform" in (sent_header("Cache-Control") or ""):
+        return False
+    kind = (kind or "").split(";")[0].strip().lower()
+    signed_in = get_header("Cookie") or get_header("Authorization") or sent_header("Set-Cookie")
+    return kind in PUBLIC_TEXT or (kind in PAGES_AND_DATA and not signed_in)
+
+
 def _too_many(who, hop, path, method, per_minute, login_limit, login_window):
     """True when this request should wait."""
     if path.lower().endswith(FILES):
@@ -781,7 +966,44 @@ def _failed_login(who, hop, path, method, status, went_to, is_page, login_window
         _add(("logins", hop), login_window)
 
 
-def harden(handler, per_minute=600, writes_per_minute=60, busy_limit=6, busy_each=2, login_limit=10, login_window=900, timeout=20):
+class _Out:
+    """Stands in for the connection. Holds one answer back until it is complete, then sends it compressed."""
+
+    def __init__(self, handler, wire):
+        self.handler, self.wire, self.want, self.parts, self.have = handler, wire, None, [], 0
+
+    def write(self, data):
+        if self.want is None:
+            return self.wire.write(data)
+        self.parts.append(bytes(data))
+        self.have += len(data)
+        if self.have >= self.want:
+            self.release()
+        return len(data)
+
+    def release(self):
+        """Send what was held back: compressed if it is all there, otherwise exactly as it came."""
+        if self.want is None:
+            return
+        body, whole, self.parts = b"".join(self.parts), self.have == self.want, []
+        want, self.want, self.have = self.want, None, 0
+        if whole:
+            body = gzip.compress(body, 5)
+            self.handler._helperbot_put("Content-Encoding", "gzip")
+            self.handler._helperbot_put("Vary", "Accept-Encoding")
+        self.handler._helperbot_put("Content-Length", str(len(body) if whole else want))
+        self.handler._helperbot_go()
+        self.wire.write(body)
+
+    def flush(self):
+        if self.want is None:
+            self.wire.flush()
+
+    def __getattr__(self, name):
+        return getattr(self.wire, name)
+
+
+def harden(handler, per_minute=600, writes_per_minute=60, busy_limit=6, busy_each=2, login_limit=10, login_window=900, timeout=20, compress=__COMPRESS__):
     """busy_limit: how many POST requests may be worked on at once; busy_each: how many of those for one visitor."""
     room, working = threading.BoundedSemaphore(busy_limit), {}
     handler.timeout = timeout  # hang up on a request that starts and then goes quiet
@@ -789,18 +1011,25 @@ def harden(handler, per_minute=600, writes_per_minute=60, busy_limit=6, busy_eac
     end_headers, send_header, send_response = handler.end_headers, handler.send_header, handler.send_response
 
     def note_status(self, code, message=None):
-        self._helperbot_sent, self._helperbot_status = set(), int(code)
+        self._helperbot_sent, self._helperbot_status = {}, int(code)
         send_response(self, code, message)
 
     def note_header(self, name, value):
-        self.__dict__.setdefault("_helperbot_sent", set()).add(name.lower())
+        self.__dict__.setdefault("_helperbot_sent", {})[name.lower()] = str(value)
         send_header(self, name, value)
 
     def add_headers(self):
-        sent = self.__dict__.setdefault("_helperbot_sent", set())
+        sent = self.__dict__.setdefault("_helperbot_sent", {})
         for name, value in HEADERS.items():
             if name.lower() not in sent:
                 send_header(self, name, value)
+        size, held = sent.get("content-length", ""), getattr(self, "_headers_buffer", [])
+        line = f"Content-Length: {size}\r\n".encode("latin-1", "replace")
+        if compress and isinstance(self.wfile, _Out) and self.command == "GET" and getattr(self, "_helperbot_status", 0) == 200 and size.isdigit() \
+                and squeezable(sent.get("content-type"), int(size), self.headers.get, lambda name: sent.get(name.lower())) and held.count(line) == 1:
+            held.remove(line)
+            self.wfile.want = int(size)  # the headers go out with the body, once its new size is known
+            return
         end_headers(self)
 
     def refuse(self, code):
@@ -821,7 +1050,12 @@ def harden(handler, per_minute=600, writes_per_minute=60, busy_limit=6, busy_eac
             if _too_many(who, hop, path, method, per_minute, login_limit, login_window):
                 return refuse(self, 429)
             if method == "GET" or method == "HEAD":
-                return work(self)
+                wire, self.wfile = self.wfile, _Out(self, self.wfile)
+                try:
+                    return work(self)
+                finally:
+                    self.wfile.release()
+                    self.wfile = wire
             if _full(("write", who), writes_per_minute, 60):
                 return refuse(self, 429)
             _add(("write", who), 60)
@@ -848,6 +1082,7 @@ def harden(handler, per_minute=600, writes_per_minute=60, busy_limit=6, busy_eac
         return run
 
     handler.send_response, handler.send_header, handler.end_headers = note_status, note_header, add_headers
+    handler._helperbot_put, handler._helperbot_go = send_header, end_headers
     for name in [n for n in dir(handler) if n.startswith("do_") and n != "do_OPTIONS"]:
         setattr(handler, name, guard(getattr(handler, name), name[3:]))
     return handler

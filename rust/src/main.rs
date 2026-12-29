@@ -2,7 +2,9 @@
 //!
 //!   helperbot scan    <project> [--json]
 //!   helperbot threats <project> [--out FILE]
-//!   helperbot harden  <project> [--out DIR] [--in-place]
+//!   helperbot harden  <project> [--out DIR] [--in-place] [--apply] [--test]
+//!                     (--apply: a copy with the repairs made; --test: also run your own tests and your app in it,
+//!                      before and after, and take back any repair that broke something. This runs your code.)
 //!   helperbot harden  --undo <project>
 //!   helperbot leaks   <project> [--json]      (exposed keys: files, .env and git history)
 //!   helperbot accuracy <folder> <answers.csv> [--show]   (how many known holes it finds, misses and gets wrong)
@@ -201,13 +203,21 @@ fn cmd_harden(args: &[String]) -> i32 {
             },
             None => None,
         };
-        let apply = flag(args, "--apply");
+        let test = flag(args, "--test");
+        let apply = flag(args, "--apply") || test;
         if apply && in_place {
-            eprintln!("--apply works on a copy only. Leave out --in-place.");
+            eprintln!("--apply and --test work on a copy only. Leave out --in-place.");
             return 2;
         }
         let (leaks, _) = find_leaks(&project);
-        match harden::run_full(&project, Some(&out), in_place, profile, host, &leaks, None) {
+        let mut tried: Option<helperbot::trial::Trial> = None;
+        let run = |broke: &std::collections::BTreeMap<String, String>| harden::run_without(&project, Some(&out), in_place, profile, host, &leaks, None, broke);
+        let mut result = run(&Default::default());
+        if let (true, Ok(r)) = (test, &mut result) {
+            println!("Your own code runs in this test, in two copies in a temporary folder. The project itself is not touched.");
+            match until_it_works(&project, r, &run) { Ok(t) => tried = Some(t), Err(e) => { eprintln!("{e}"); return 1; } }
+        }
+        match result {
             Ok(r) => {
                 let count = |s: &str| r.findings.iter().filter(|f| f.status == s).count();
                 println!("\nProject type: {}{}", r.arch_label, if r.detection.confident || profile.is_some() { "" } else { " (best guess — pass --profile to override)" });
@@ -243,6 +253,14 @@ fn cmd_harden(args: &[String]) -> i32 {
                     println!("Applied to the copy (your project is untouched): {} file(s) edited, {} added file(s) connected. Run your tests before using it.", r.applied.len(), r.connected.len());
                     if !r.settings.is_empty() { println!("Before it starts, set: {}", r.settings.join(", ")); }
                 }
+                if let Some(t) = &tried {
+                    show_trial(t);
+                    if let Ok(old) = std::fs::read_to_string(&r.report) { let _ = std::fs::write(&r.report, old + &helperbot::trial::to_markdown(t)); }
+                    let page = helperbot::graph::page(std::path::Path::new(&r.target).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default().as_str(), &helperbot::graph::compare(&r, Some(t)));
+                    let at = std::path::Path::new(&r.target).join(harden::OUT).join("before-and-after.html");
+                    if std::fs::write(&at, page).is_ok() { println!("Graphs: {}", at.display()); }
+                    harden::settle_manifest(&r.target, &["before-and-after.html", "REPORT.md"]);
+                }
                 println!("Report: {}", r.report);
                 0
             }
@@ -252,6 +270,38 @@ fn cmd_harden(args: &[String]) -> i32 {
             }
         }
     }
+}
+
+type Run<'a> = &'a dyn Fn(&std::collections::BTreeMap<String, String>) -> Result<harden::HardenResult, String>;
+
+/// Test the repaired copy for real. While something is broken: find the repair that did it, take it back, start over.
+fn until_it_works(project: &str, r: &mut harden::HardenResult, run: Run) -> Result<helperbot::trial::Trial, String> {
+    let lab = helperbot::trial::Lab::new(project).map_err(|e| format!("could not make a copy to test in: {e}"))?;
+    let say = |s: &str| println!("  {s} ...");
+    let mut broke = std::collections::BTreeMap::new();
+    for round in 1.. {
+        println!("Test round {round}:");
+        let (mut t, bad) = lab.compare(r, &say);
+        t.rounds = round;
+        if bad.is_empty() { return Ok(t); }
+        let mut guilty = lab.blame(r, &bad, &say);
+        guilty.retain(|id, _| !broke.contains_key(id));
+        // Nothing left to take back: say what is wrong rather than going round in circles.
+        if guilty.is_empty() || round > 12 { t.notes.extend(bad.iter().map(|b| format!("Still different, and no repair explains it: {}", b.why))); return Ok(t); }
+        for (id, why) in &guilty { println!("  Taken back: {} ({why})", id.trim_start_matches('+')); }
+        broke.extend(guilty);
+        std::fs::remove_dir_all(&r.target).map_err(|e| e.to_string())?;
+        *r = run(&broke)?;
+    }
+    unreachable!()
+}
+
+fn show_trial(t: &helperbot::trial::Trial) {
+    println!("\nYour own tests and your app, before and after ({} round{}):", t.rounds, if t.rounds == 1 { "" } else { "s" });
+    for s in &t.suites { println!("  {:34} {} passed, {} failed  ->  {} passed, {} failed", s.name, s.before.passed, s.before.failed, s.after.passed, s.after.failed); }
+    for p in t.pages.iter().take(24) { println!("  {:34} {} {:>9} bytes {:>7.1} ms  ->  {} {:>9} bytes {:>7.1} ms{}", p.path.chars().take(34).collect::<String>(), p.status.0, p.bytes.0, p.ms.0, p.status.1, p.bytes.1, p.ms.1, if p.locked { "  (locked now, on purpose)" } else { "" }); }
+    if let Some((a, b)) = t.headers { println!("  Protection headers sent: {a} of 6  ->  {b} of 6"); }
+    for n in &t.notes { println!("  note: {n}"); }
 }
 
 fn cmd_serve(args: &[String]) -> i32 {

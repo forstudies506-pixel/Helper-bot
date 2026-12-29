@@ -131,7 +131,7 @@ pub fn check(r: &Repaired) -> (Vec<Check>, Vec<Problem>) {
         names += a.len();
         if let Some(x) = a.iter().find(|x| !b.contains(*x)) { fail(&mut bad, f, format!("`{x}` was no longer there with it"), vec![]); }
     }
-    if routes > 0 { done.push(Check { what: format!("{} in those files still {}", many(routes, "page or endpoint", "pages and endpoints"), if routes == 1 { "answers" } else { "answer" }), count: routes }); }
+    if routes > 0 { done.push(Check { what: format!("{} {} still there", many(routes, "page or endpoint", "pages and endpoints"), if routes == 1 { "is" } else { "are" }), count: routes }); }
     if names > 0 { done.push(Check { what: format!("{} still there", many(names, "function is", "functions are")), count: names }); }
 
     // 3. Whatever was connected can be found, gives what is asked of it, and clashes with nothing.

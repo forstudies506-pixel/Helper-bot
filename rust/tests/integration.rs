@@ -283,7 +283,7 @@ fn a_clean_repair_passes_in_one_round() {
     assert!(r.applied["server.js"].contains("db.query('SELECT * FROM users WHERE id = ?', [req.query.id], (e, rows)"), "{}", r.applied["server.js"]);
     assert_eq!((r.check.rounds, r.check.undone.len(), r.check.repaired), (1, 0, 1), "{:?}", r.check);
     let said: String = r.check.checks.iter().map(|c| c.what.clone() + "; ").collect();
-    for w in ["changed file still reads", "page or endpoint in those files still answers", "2 connections", "1 problem is really gone"] { assert!(said.contains(w), "{said}"); }
+    for w in ["changed file still reads", "1 page or endpoint is still there", "2 connections", "1 problem is really gone"] { assert!(said.contains(w), "{said}"); }
     assert!(r.report_md.contains("does everything still work?") && r.report_md.contains("all of them passed"));
 }
 
