@@ -5,8 +5,9 @@
 //!   helperbot harden  <project> [--out DIR] [--in-place]
 //!   helperbot harden  --undo <project>
 //!   helperbot leaks   <project> [--json]      (exposed keys: files, .env and git history)
+//!   helperbot accuracy <folder> <answers.csv> [--show]   (how many known holes it finds, misses and gets wrong)
 //!   helperbot serve   [--addr 0.0.0.0:8080] [--data DIR]
-use helperbot::{harden, scan, secrets, threats, web};
+use helperbot::{accuracy, harden, scan, secrets, threats, web};
 use std::process::exit;
 
 fn flag(args: &[String], name: &str) -> bool {
@@ -22,7 +23,7 @@ fn positional(args: &[String]) -> Option<String> {
 fn main() {
     let argv: Vec<String> = std::env::args().collect();
     if argv.len() < 2 {
-        eprintln!("usage: helperbot <scan|leaks|threats|harden|serve> ...");
+        eprintln!("usage: helperbot <scan|leaks|threats|harden|accuracy|serve> ...");
         exit(2);
     }
     let cmd = argv[1].as_str();
@@ -32,6 +33,7 @@ fn main() {
         "leaks" => cmd_leaks(&rest),
         "threats" => cmd_threats(&rest),
         "harden" => cmd_harden(&rest),
+        "accuracy" => cmd_accuracy(&rest),
         "serve" => cmd_serve(&rest),
         _ => {
             eprintln!("unknown command: {cmd}");
@@ -61,6 +63,30 @@ fn cmd_scan(args: &[String]) -> i32 {
     }
     let c = &res.counts;
     println!("\nScore: {}/100   critical: {}  high: {}  medium: {}  low: {}", res.score, c.critical, c.high, c.medium, c.low);
+    0
+}
+
+fn cmd_accuracy(args: &[String]) -> i32 {
+    let given: Vec<&String> = args.iter().filter(|a| !a.starts_with("--")).collect();
+    let [folder, answers] = given[..] else {
+        eprintln!("usage: helperbot accuracy <folder> <answers.csv> [--show]");
+        return 2;
+    };
+    let Ok(key) = std::fs::read_to_string(answers) else {
+        eprintln!("cannot read {answers}");
+        return 2;
+    };
+    let m = accuracy::mark(folder, &key);
+    println!("{:18} {:>7} {:>7} {:>13} {:>7}", "kind", "found", "missed", "wrong alarms", "score");
+    let mut all = accuracy::Tally::default();
+    for (k, t) in &m.kinds {
+        println!("{k:18} {:>7} {:>7} {:>13} {:>7}", t.found, t.missed, t.wrong, t.score());
+        all.found += t.found; all.missed += t.missed; all.wrong += t.wrong; all.quiet += t.quiet;
+    }
+    println!("{:18} {:>7} {:>7} {:>13} {:>7}", "all", all.found, all.missed, all.wrong, all.score());
+    if flag(args, "--show") {
+        for (what, list) in [("Missed", &m.missed), ("Wrong alarms", &m.wrong)] { println!("\n{what} ({}):", list.len()); for x in list { println!("  {x}"); } }
+    }
     0
 }
 
@@ -178,7 +204,7 @@ fn cmd_harden(args: &[String]) -> i32 {
             return 2;
         }
         let (leaks, _) = find_leaks(&project);
-        match harden::run_full(&project, Some(&out), in_place, profile, host, &leaks) {
+        match harden::run_full(&project, Some(&out), in_place, profile, host, &leaks, None) {
             Ok(r) => {
                 let count = |s: &str| r.findings.iter().filter(|f| f.status == s).count();
                 println!("\nProject type: {}{}", r.arch_label, if r.detection.confident || profile.is_some() { "" } else { " (best guess — pass --profile to override)" });

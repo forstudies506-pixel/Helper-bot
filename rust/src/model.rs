@@ -32,15 +32,23 @@ pub fn py_round(x: f64) -> i64 {
     }
 }
 
+/// What the open findings weigh: (small ones, everything else). The page uses it to leave out what someone marked as harmless.
+pub fn weight(f: &Finding) -> (u32, u32) { if f.severity == "low" || f.sure == "check" { (1, 0) } else { (0, severity_weight(&f.severity)) } }
+
 pub fn score(findings: &[Finding]) -> i64 {
-    let counted = || findings.iter().filter(|f| !f.aside);
+    let counted = || findings.iter().filter(|f| f.counts());
     // Fifty small remarks don't add up to a serious hole, so the low ones together count for little.
-    let low = counted().filter(|f| f.severity == "low").count().min(10) as u32;
-    let penalty: u32 = low + counted().filter(|f| f.severity != "low").map(|f| severity_weight(&f.severity)).sum::<u32>();
+    // The same goes for what only needs a look by hand.
+    let (low, rest) = counted().map(weight).fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
+    let penalty = low.min(10) + rest;
     let score = py_round(100.0 * 40.0 / (40.0 + penalty as f64));
     // One open door is enough: tidy code elsewhere doesn't make a critical hole any safer.
-    if counted().any(|f| f.severity == "critical") { score.min(39) } else { score }
+    if counted().any(|f| f.severity == "critical" && f.sure != "check") { score.min(39) } else { score }
 }
+
+/// One stop on the way a visitor's value takes through the code.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Step { pub file: String, pub line: usize, pub what: String }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Finding {
@@ -76,9 +84,26 @@ pub struct Finding {
     /// In tests, docs, examples or a copied library: listed apart and not scored (see scope.rs).
     #[serde(default)]
     pub aside: bool,
+    /// How sure we are, after a second look (see trace/): "confirmed", "likely", "check" or "cleared".
+    #[serde(default)]
+    pub sure: String,
+    /// Why it isn't certain.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub why: String,
+    /// The way a visitor's value takes to get here.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub route: Vec<Step>,
+    /// Ruled out on the second look, and why. Never counted, but still shown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cleared: Option<String>,
+    /// Where on the line the rule matched.
+    #[serde(skip)]
+    pub span: (usize, usize),
 }
 
 impl Finding {
+    /// Part of the main list: not set apart, and not ruled out.
+    pub fn counts(&self) -> bool { !self.aside && self.cleared.is_none() }
     pub fn loc(&self) -> String {
         if self.line > 0 {
             format!("{}:{}", self.file, self.line)
@@ -139,5 +164,10 @@ pub fn finding(
         mitigated_by: Vec::new(),
         fixed_by: None,
         aside: false,
+        sure: "likely".into(),
+        why: String::new(),
+        route: Vec::new(),
+        cleared: None,
+        span: (0, 0),
     }
 }

@@ -26,6 +26,14 @@ rusqlite = { version = "0.44.0", features = ["bundled"] }
 regex = "1"
 ureq = { version = "2", features = ["json"] }
 aho-corasick = "1"
+tree-sitter = "0.27.3"
+tree-sitter-typescript = "0.23.2"
+tree-sitter-python = "0.25.0"
+tree-sitter-php = "0.26.0"
+tree-sitter-java = "0.23.5"
+tree-sitter-ruby = "0.23.1"
+tree-sitter-go = "0.25.0"
+tree-sitter-c-sharp = "0.25.1"
 
 [profile.release]
 opt-level = 2

@@ -383,6 +383,8 @@ pub struct ThreatResult {
     pub vulnerabilities: Vec<Finding>,
     pub counts: scan::Counts,
     pub score: i64,
+    /// The scan it is based on, so nobody has to run it again.
+    pub scan: ScanResult,
 }
 
 pub fn analyse(root: &str) -> ThreatResult {
@@ -392,10 +394,10 @@ pub fn analyse(root: &str) -> ThreatResult {
     let eps = find_entry_points(&files, &texts);
     let scope = crate::scope::Scope::of(&files);
     let eps: Vec<EntryPoint> = eps.into_iter().filter(|e| !scope.aside(&e.file)).collect();
-    let mut findings = scan::dedupe([base.findings, extra_checks(&files, &texts, &eps)].concat());
+    let mut findings = scan::dedupe([base.findings.clone(), extra_checks(&files, &texts, &eps)].concat());
     scope.sort(&mut findings);
     // Reported apart by the caller; this map is about the running app.
-    findings.retain(|f| !f.aside);
+    findings.retain(|f| f.counts());
     scan::sort_findings(&mut findings);
     let mut groups: HashMap<String, Vec<Finding>> = HashMap::new();
     groups.insert(WAY_IN.into(), vec![]);
@@ -418,16 +420,17 @@ pub fn analyse(root: &str) -> ThreatResult {
     let counts = scan::Counts::of(&vulns);
     let score = score(&vulns);
     ThreatResult {
-        root: base.root,
+        root: base.root.clone(),
         files_scanned: base.files_scanned,
-        tools_used: base.tools_used,
-        tools_skipped: base.tools_skipped,
+        tools_used: base.tools_used.clone(),
+        tools_skipped: base.tools_skipped.clone(),
         entry_points: eps,
         groups,
         hygiene,
         vulnerabilities: vulns,
         counts,
         score,
+        scan: base,
     }
 }
 

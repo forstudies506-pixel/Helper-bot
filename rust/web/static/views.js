@@ -178,7 +178,7 @@ function renderProjects(recs) {
     return list.replaceChildren(li);
   }
   list.replaceChildren(...recs.map((r) => {
-    const li = el('li'), done = r.issues.filter((i) => i.done).length, left = r.issues.length - done;
+    const li = el('li'), done = r.issues.filter((i) => i.done && !i.off).length, left = r.issues.filter((i) => !i.off).length - done;
     const main = el('div', 'pj-main'), facts = el('p', 'pj-facts');
     facts.append(`Scanned ${ago(r.at)}. `, left ? `${plural(left, 'thing')} to do` : 'Nothing left to do', done ? `, ${done} ticked off.` : '.');
     const kind = r.kind || (r.result && r.result.profile);
@@ -312,15 +312,14 @@ async function settingsList() {
 }
 
 // Any change to the look can be taken back in one click.
+const undoable = (name, key, was) => undoBar(`${name} changed.`, (e) => { if (key === 'theme') changeColours(was, e); else { Prefs.set(key, was); renderSettings(); } });
+
 let undoTimer = 0;
-function undoable(name, key, was, id) {
+function undoBar(text, back) {
   const bar = $('undo'), b = bar.querySelector('button');
-  bar.querySelector('span').textContent = `${name} changed.`;
+  bar.querySelector('span').textContent = text;
   bar.classList.remove('hidden');
-  b.onclick = (e) => {
-    bar.classList.add('hidden');
-    if (key === 'theme') changeColours(was, e); else { Prefs.set(key, was); renderSettings(); }
-  };
+  b.onclick = (e) => { bar.classList.add('hidden'); back(e); };
   clearTimeout(undoTimer);
   undoTimer = setTimeout(() => bar.classList.add('hidden'), 9000);
 }

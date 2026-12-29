@@ -215,6 +215,7 @@ function renderResult(j, saved) {
   }
   renderScore(d);
   renderLeaks(d);
+  renderSecond(d);
   openDesk(j, d, saved);
 
   // added files
@@ -246,6 +247,9 @@ function renderResult(j, saved) {
     const cap = el('div', 'cap');
     cap.append(el('span', 'sev', f.severity), el('span', 'ttl', f.title));
     li.append(cap, el('div', 'where', (f.file || '') + (f.line ? ':' + f.line : '') + (f.cwe ? ' · ' + f.cwe : '')));
+    const sure = sureTag(f);
+    if (sure) { const p = el('p', 'surely'); p.append(sure); if (f.why) p.append(' ' + f.why); li.append(p); }
+    if (f.route && f.route.length > 1) li.append(routeList(f.route));
     li.append(el('div', 'how', f.fix));
     const sug = f.suggested || f.example;
     if (sug) li.append(el('div', 'sug', sug));
@@ -281,6 +285,45 @@ function renderResult(j, saved) {
   resultSec.scrollIntoView({ behavior: Prefs.calm() ? 'auto' : 'smooth', block: 'start' });
 }
 
+
+// Said only when it adds something: most findings are simply likely.
+function sureTag(f) {
+  const t = { confirmed: 'Confirmed', check: 'Check by hand' }[f.sure] || (f.why ? 'Likely' : '');
+  return t ? el('span', 'tag sure-' + (f.sure || 'likely'), t) : null;
+}
+
+// The way a visitor's value takes to the dangerous line.
+function routeList(route) {
+  const ol = el('ol', 'route');
+  route.forEach((s) => { const li = el('li'); li.append(el('code', null, where(s)), ' ' + s.what); ol.append(li); });
+  return ol;
+}
+
+function renderSecond(d) {
+  const s = d.second_look;
+  const any = s && s.confirmed + s.likely + s.check + s.cleared;
+  $('second').classList.toggle('hidden', !any);
+  if (!any) return;
+  const kinds = [['confirmed', 'confirmed'], ['likely', 'likely'], ['check', 'to check by hand'], ['cleared', 'ruled out']];
+  $('second-bar').replaceChildren(...kinds.filter(([k]) => s[k]).map(([k]) => { const i = el('i', 'sure-' + k); i.style.flexGrow = s[k]; return i; }));
+  $('second-key').replaceChildren(...kinds.filter(([k]) => s[k]).map(([k, t]) => { const li = el('li', 'sure-' + k); li.append(el('b', null, s[k]), ' ' + t); return li; }));
+  const more = [];
+  if (s.cleared) {
+    const box = el('details', 'aside'), ul = el('ul');
+    box.append(el('summary', null, `Why ${plural(s.cleared, 'alarm was', 'alarms were')} ruled out`), ul);
+    s.ruled_out.forEach((f) => { const li = el('li'); li.append(f.title + ' ', el('code', null, where(f)), ' ' + f.why); ul.append(li); });
+    if (s.cleared > s.ruled_out.length) ul.append(el('li', null, `and ${s.cleared - s.ruled_out.length} more in the full report`));
+    more.push(box);
+  }
+  if (s.blind && s.blind.length) {
+    const box = el('details', 'aside'), ul = el('ul');
+    box.append(el('summary', null, 'Where something could still hide'), ul);
+    s.blind.forEach((t) => ul.append(el('li', null, t)));
+    s.by_hand.forEach((f) => { const li = el('li'); li.append(el('code', null, where(f)), ' ' + f.what); ul.append(li); });
+    more.push(box);
+  }
+  $('second-more').replaceChildren(...more);
+}
 
 function band(s) {
   return s < 40 ? ['var(--crit)', 'At risk'] : s < 70 ? ['var(--high)', 'Needs work'] : ['var(--sage-deep)', 'Solid'];
@@ -501,7 +544,7 @@ async function renderSaved() {
   try { recs = await Saved.all(); } catch (e) { /* storage is blocked: the page still works, nothing is remembered */ }
   $('saved').classList.toggle('hidden', !recs.length);
   $('saved-list').replaceChildren(...recs.slice(0, 3).map((r) => {
-    const li = el('li'), left = r.issues.filter((i) => !i.done).length;
+    const li = el('li'), left = r.issues.filter((i) => !i.done && !i.off).length;
     const open = el('button', 'linkish ttl', r.repo);
     open.type = 'button';
     open.onclick = () => openSaved(r);
@@ -552,7 +595,8 @@ async function openDesk(job, d, saved) {
     rec: saved || {
       repo: d.repo, url: d.url, at: Date.now(), score: d.scores.before,
       // Ticks are cleared on a new scan: if a finding is still here, it isn't fixed yet.
-      issues: d.issues.map((i) => ({ id: i.id, n: i.n, title: i.title, severity: i.severity, file: i.file, line: i.line, done: false })),
+      // What someone marked as harmless stays marked: that doesn't change until the line does.
+      issues: d.issues.map((i) => ({ id: i.id, n: i.n, title: i.title, severity: i.severity, file: i.file, line: i.line, sure: i.sure, done: false, off: !!(old.get(i.id) || {}).off })),
       chat: before ? before.chat || [] : [],
       scores: [...(before ? before.scores || [{ at: before.at, score: before.score }] : []), { at: Date.now(), score: d.scores.before }].slice(-30),
       log: [...(before ? before.log || [] : []), { at: Date.now(), what: `Scanned: ${d.scores.before} out of 100, ${plural(d.issues.length, 'thing')} to do${gone ? `, ${gone} fixed since last time` : ''}` }].slice(-100),
@@ -580,25 +624,60 @@ async function saveDesk() {
   try { await Saved.put(desk.rec); } catch (e) { desk.unsaved = true; renderTodo(); }
 }
 
+// The score if what someone marked as harmless is left out. The same sum as score() in model.rs.
+function scoreWithout(off) {
+  const all = (desk.rec.result || {}).weight, issues = desk.result.issues || [];
+  if (!all || !off.length || !issues.every((i) => i.weight)) return null;
+  const ids = new Set(off.map((i) => i.id)), gone = issues.filter((i) => ids.has(i.id));
+  const low = all[0] - gone.reduce((t, i) => t + i.weight[0], 0), rest = all[1] - gone.reduce((t, i) => t + i.weight[1], 0);
+  const score = Math.round(4000 / (40 + Math.min(low, 10) + rest));
+  return issues.some((i) => i.severity === 'critical' && i.sure !== 'check' && !ids.has(i.id)) ? Math.min(39, score) : score;
+}
+
+function setOff(i, off) {
+  i.off = off;
+  logWork(`${off ? 'Marked as not a problem' : 'Put back'} #${i.n}: ${i.title}`);
+  renderTodo();
+}
+
 function renderTodo() {
-  const items = desk.rec.issues.filter((i) => !(Prefs.get('hideLow') && i.severity === 'low')), left = items.filter((i) => !i.done).length;
+  const mine = desk.rec.issues.filter((i) => !(Prefs.get('hideLow') && i.severity === 'low')), items = mine.filter((i) => !i.off), off = mine.filter((i) => i.off), left = items.filter((i) => !i.done).length;
+  const without = scoreWithout(off);
   $('todo-n').textContent = left;
-  $('todo-sub').textContent = [desk.since, desk.unsaved ? 'This browser is blocking storage, so ticks won’t be remembered.' : 'Tick things off as you fix them. Scan again to confirm.'].filter(Boolean).join(' ');
+  $('todo-sub').textContent = [desk.since, desk.unsaved ? 'This browser is blocking storage, so ticks won’t be remembered.' : 'Tick things off as you fix them. Scan again to confirm.', without == null ? '' : `Leaving out what you marked, your score is ${without}.`].filter(Boolean).join(' ');
+  const wide = $('todo-list').children.length > 8;
   shortList($('todo-list'), $('todo-more'), items, 8, (i) => {
     const li = el('li', i.severity + (i.done ? ' did' : ''));
     const label = el('label'), box = el('input');
     box.type = 'checkbox'; box.checked = i.done;
     box.onchange = () => { i.done = box.checked; li.classList.toggle('did', i.done); $('todo-n').textContent = items.filter((x) => !x.done).length; logWork(`${i.done ? 'Fixed' : 'Reopened'} #${i.n}: ${i.title}`); };
-    const text = el('span');
-    text.append(el('span', 'num', '#' + i.n), document.createTextNode(' ' + i.title), el('span', 'where', where(i)));
+    const text = el('span'), sure = i.sure === 'confirmed' || i.sure === 'check' ? sureTag(i) : null;
+    text.append(el('span', 'num', '#' + i.n), document.createTextNode(' ' + i.title + ' '));
+    if (sure) text.append(sure);
+    text.append(el('span', 'where', where(i)));
     label.append(box, text);
-    const ask = el('button', 'linkish', 'Explain');
-    ask.type = 'button';
+    const act = el('div', 'acts'), ask = el('button', 'linkish', 'Explain'), no = el('button', 'linkish quiet', 'Not a problem');
+    ask.type = no.type = 'button';
     ask.setAttribute('aria-label', 'Explain #' + i.n);
     ask.onclick = () => askDesk('Explain #' + i.n);
-    li.append(label, ask);
+    no.setAttribute('aria-label', `#${i.n} is not a problem`);
+    no.onclick = () => { setOff(i, true); undoBar(`#${i.n} marked as not a problem.`, () => setOff(i, false)); };
+    act.append(ask, no);
+    li.append(label, act);
     return li;
   });
+  if (wide && !$('todo-more').classList.contains('hidden')) $('todo-more').click();
+  const bin = $('todo-off');
+  bin.classList.toggle('hidden', !off.length);
+  bin.querySelector('summary').textContent = `${off.length} marked as not a problem`;
+  bin.querySelector('ul').replaceChildren(...off.map((i) => {
+    const li = el('li'), back = el('button', 'linkish', 'Put back');
+    back.type = 'button';
+    back.setAttribute('aria-label', 'Put back #' + i.n);
+    back.onclick = () => setOff(i, false);
+    li.append(`#${i.n} ${i.title} `, el('code', null, where(i)), ' ', back);
+    return li;
+  }));
 }
 
 function bubble(m) {

@@ -36,6 +36,7 @@ cargo run --release -- leaks   <project> [--json]     # exposed keys, in files a
 cargo run --release -- threats <project> [--out FILE]  # entry points + way-in / way-out / run-code
 cargo run --release -- harden  <project> [--out DIR] [--in-place]
 cargo run --release -- harden  --undo <project>        # remove what a run added (if unchanged)
+cargo run --release -- accuracy <folder> <answers.csv> [--show]   # found, missed and wrong, on code with known holes
 ```
 
 ## Exposed keys
@@ -115,9 +116,46 @@ opening animation, how scans run, the assistant, what is saved, and deleting eve
 - Findings in tests, docs, examples and copied libraries are listed apart and don't change the score
   (`rust/src/scope.rs`). Keys in a provider's own format stay in the main list, because they may be live.
 - A project with a critical finding never scores above 39.
-- JavaScript, Python, PHP, Java, Ruby, Go, C# and config files have rules. PHP input is followed from line to
-  line within a file (`rust/src/flow.rs`), but not from one file to another.
+- A finding marked "check by hand" weighs like a low one. A finding that was ruled out doesn't count.
 - It reads code and never runs it, so it can miss holes and can flag things that turn out to be fine.
+
+### The second look
+
+After the first pass, every finding is checked again and the code is searched for holes the first pass
+can't see (`rust/src/trace/`). JavaScript, TypeScript, Python, PHP, Java, Ruby, Go and C# are read with real
+parsers, and what a visitor types is followed through functions, classes and files until it reaches
+something dangerous: SQL and NoSQL injection, commands, code, templates, XSS, file paths, redirects, server
+requests (SSRF), LDAP, XPath, unsafe deserialization, XML entities, prototype pollution and slow patterns.
+
+| Label | Meaning |
+| --- | --- |
+| Confirmed | The whole way from the visitor to the danger was found. The steps are listed |
+| Likely | It looks wrong, but one part of the way can't be judged from the code |
+| Check by hand | It depends on something outside the code |
+| Ruled out | A closer look showed it is harmless. Listed with the reason, never counted |
+
+The results also list where something could still hide: files that could only be read line by line, risky
+calls whose input can't be traced, and languages it can't read. "Not a problem" takes a finding off the list;
+the choice stays in the browser, and it can be undone.
+
+### How accurate it is
+
+Measured on code whose holes are known. The score is the share of real holes found minus the share of
+harmless code wrongly flagged: 100 is perfect, 0 is a coin toss.
+
+| Test set | Score |
+| --- | --- |
+| OWASP Benchmark for Java 1.2 (2,740 cases) | 89 |
+| OWASP Benchmark for Python 0.1 (1,230 cases) | 89 |
+| Semgrep's own rule tests, 8 languages, marked line by line | 53 |
+
+The last set is the hardest: it finds about 6 in 10 there, and flags about 7 in 100 harmless lines. These are
+whole-set numbers, and half of each set was used while building. "Trust boundary" (a visitor's value kept in the
+session) isn't covered and counts as missed. To measure it yourself against an OWASP answer key:
+
+```bash
+helperbot accuracy path/to/BenchmarkPython path/to/expectedresults-0.1.csv --show
+```
 
 ### Watching a scan
 

@@ -156,12 +156,25 @@
       <button id="leaks-more" type="button" class="linkish hidden"></button>
     </section>
 
+    <section id="second" class="second hidden" aria-labelledby="second-h">
+      <h3 id="second-h">How sure are we?</h3>
+      <p class="col-sub">Every alarm got a second look: we followed where its value comes from, across functions and files.</p>
+      <div id="second-bar" class="sure-bar" aria-hidden="true"></div>
+      <ul id="second-key" class="sure-key"></ul>
+      <div id="second-more"></div>
+    </section>
+
     <section class="desk">
       <div class="todo">
         <h3>Your to-do list <span id="todo-n" class="count"></span></h3>
         <p id="todo-sub" class="col-sub"></p>
         <ul id="todo-list"></ul>
         <button id="todo-more" type="button" class="linkish hidden"></button>
+        <details id="todo-off" class="aside hidden">
+          <summary></summary>
+          <p>They stay marked when you scan again. The score above still counts them.</p>
+          <ul></ul>
+        </details>
       </div>
       <div class="chat">
         <h3>Ask about your results</h3>

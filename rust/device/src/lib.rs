@@ -3,6 +3,7 @@
 #![allow(dead_code, unused_imports)]
 #[path = "../../src/assistant.rs"] mod assistant;
 #[path = "../../src/ground.rs"] mod ground;
+#[path = "../../src/scope.rs"] mod scope;
 #[path = "../../src/model.rs"] mod model;
 #[path = "../../src/secrets.rs"] mod secrets;
 #[path = "../../src/util.rs"] mod util;

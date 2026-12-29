@@ -324,25 +324,29 @@ fn brief(f: &Finding) -> Value {
         "snippet": f.snippet.chars().take(200).collect::<String>(),
         "mitigated_by": f.mitigated_by, "example": harden::example(&f.rule),
         "rotate": f.rule.starts_with("SEC-") || f.rule.starts_with("GITLEAKS"),
+        "sure": if f.sure == "confirmed" || f.sure == "check" { f.sure.as_str() } else { "likely" }, "why": f.why,
+        "route": f.route.iter().take(8).collect::<Vec<_>>(),
     })
 }
 
 fn summarise(spec: &Spec, sha: &str, branch: &str, th: &threats::ThreatResult, hr: &harden::HardenResult, zip_bytes: u64) -> Value {
     let order = |s: &str| match s { "critical" => 0, "high" => 1, "medium" => 2, "low" => 3, _ => 9 };
     let mut fs = hr.findings.clone();
-    fs.sort_by(|a, b| order(&a.severity).cmp(&order(&b.severity)).then(a.file.cmp(&b.file)).then(a.line.cmp(&b.line)));
+    // What needs a look by hand comes after what we are sure or fairly sure of.
+    let rank = |s: &str| match s { "confirmed" => 0, "check" => 2, _ => 1 };
+    fs.sort_by(|a, b| (a.sure == "check").cmp(&(b.sure == "check")).then(order(&a.severity).cmp(&order(&b.severity))).then(rank(&a.sure).cmp(&rank(&b.sure))).then(a.file.cmp(&b.file)).then(a.line.cmp(&b.line)));
     let by = |s: &str| -> Vec<Value> { fs.iter().filter(|f| f.status == s).map(brief).collect() };
     let counts = &th.counts;
     // Tests, docs and examples: how many of each kind and where, not a to-do list.
     let mut kinds: HashMap<&str, Vec<&Finding>> = HashMap::new();
-    for f in fs.iter().filter(|f| f.aside) { kinds.entry(f.title.as_str()).or_default().push(f); }
+    for f in fs.iter().filter(|f| f.status == "aside") { kinds.entry(f.title.as_str()).or_default().push(f); }
     let mut kinds: Vec<_> = kinds.into_iter().collect();
     kinds.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then(a.0.cmp(b.0)));
     let aside = json!({"total": kinds.iter().map(|k| k.1.len()).sum::<usize>(), "kinds": kinds.iter().take(12).map(|(t, v)| json!({"title": t, "count": v.len(), "where": v.iter().take(3).map(|f| f.loc()).collect::<Vec<_>>()})).collect::<Vec<_>>()});
     // One numbered to-do list for the page and the assistant. The id ignores the line number, so a
     // finding keeps its identity when code above it moves.
     let mut seen: HashMap<String, usize> = HashMap::new();
-    let issues: Vec<Value> = fs.iter().filter(|f| f.status != "fixed" && f.status != "hygiene" && f.status != "aside").enumerate().map(|(i, f)| {
+    let issues: Vec<Value> = fs.iter().filter(|f| f.status != "fixed" && f.status != "hygiene" && f.status != "aside" && f.status != "cleared").enumerate().map(|(i, f)| {
         let base = format!("{}|{}|{}", f.rule, f.file, f.snippet);
         let k = seen.entry(base.clone()).or_default();
         *k += 1;
@@ -350,8 +354,19 @@ fn summarise(spec: &Spec, sha: &str, branch: &str, th: &threats::ThreatResult, h
         let mut v = brief(f);
         v["n"] = json!(i + 1);
         v["id"] = json!(id);
+        v["weight"] = json!(crate::model::weight(f));
         v
     }).collect();
+    let weight = fs.iter().filter(|f| f.counts()).map(crate::model::weight).fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
+    // What the second look decided, including the alarms it dropped, so that decision can be checked.
+    let gone: Vec<&Finding> = fs.iter().filter(|f| f.status == "cleared").collect();
+    let sure = |s: &str| issues.iter().filter(|i| i["sure"] == s).count();
+    let second_look = json!({
+        "confirmed": sure("confirmed"), "likely": sure("likely"), "check": sure("check"), "cleared": gone.len(),
+        "ruled_out": gone.iter().take(40).map(|f| json!({"title": f.title, "file": f.file, "line": f.line, "why": f.cleared})).collect::<Vec<_>>(),
+        "blind": harden::blind_words(&hr.blind),
+        "by_hand": hr.blind.open.iter().map(|(f, l, w)| json!({"file": f, "line": l, "what": w})).collect::<Vec<_>>(),
+    });
     let mut edited: Vec<&String> = hr.applied.keys().collect();
     edited.sort();
     json!({
@@ -368,7 +383,9 @@ fn summarise(spec: &Spec, sha: &str, branch: &str, th: &threats::ThreatResult, h
         "entry_points": th.entry_points.len(),
         "buckets": { "way_in": th.groups["way_in"].len(), "way_out": th.groups["way_out"].len(), "run_code": th.groups["run_code"].len() },
         "counts": { "critical": counts.critical, "high": counts.high, "medium": counts.medium, "low": counts.low },
-        "total": fs.iter().filter(|f| !f.aside).count(),
+        "total": fs.iter().filter(|f| f.counts()).count(),
+        "second_look": second_look,
+        "weight": weight,
         "aside": aside,
         "scores": hr.scores,
         "added": hr.added.iter().map(|a| json!({"path": a.path, "title": a.title, "switch_on": a.switch_on, "fill_in": a.fill_in})).collect::<Vec<_>>(),
@@ -488,7 +505,7 @@ fn run_harden(jobs: Jobs, id: String, arch: crate::profile::Archetype, host: Opt
 
     set_stage("harden");
     let out = base.join("out");
-    let hr = match harden::run_full(&src_str, Some(&out.to_string_lossy()), false, Some(arch), host, &leaks) {
+    let hr = match harden::run_full(&src_str, Some(&out.to_string_lossy()), false, Some(arch), host, &leaks, Some(&th.scan)) {
         Ok(h) => h,
         Err(e) => return fail_job(&jobs, &id, &base, e),
     };

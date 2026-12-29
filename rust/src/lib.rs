@@ -1,4 +1,5 @@
 //! Helper Bot: find security problems in a project and harden it by adding files only.
+pub mod accuracy;
 pub mod assistant;
 pub mod fixers;
 pub mod guard;
@@ -9,7 +10,7 @@ pub mod malware;
 pub mod model;
 pub mod profile;
 pub mod rules;
-pub mod flow;
+pub mod trace;
 pub mod scan;
 pub mod scope;
 pub mod ground;

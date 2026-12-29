@@ -388,7 +388,7 @@ h1 em{font-style:italic;color:inherit;font-weight:600;font-variation-settings:"S
 
 /* exposed keys */
 .leaks,.desk{margin:0 0 34px}
-.leaks h3,.desk h3{font-family:var(--disp);font-weight:700;font-size:1.25rem;letter-spacing:-.02em;margin:0 0 6px}
+.leaks h3,.second h3,.desk h3{font-family:var(--disp);font-weight:700;font-size:1.25rem;letter-spacing:-.02em;margin:0 0 6px}
 .leaks .col-sub{max-width:72ch}
 .leaks ul,.todo ul,.saved ul{list-style:none;margin:0;padding:0}
 .leaks li{padding:14px 0;border-top:1px solid var(--line)}
@@ -578,3 +578,25 @@ section.how{padding:60px 0 20px;max-width:1080px}
 .aside summary{cursor:pointer;color:var(--link);font-weight:600;padding:6px 0;width:max-content;max-width:100%}
 .aside p{margin:6px 0 10px;max-width:64ch}
 .aside li{overflow-wrap:anywhere}
+
+/* the second look: how sure we are, and why */
+.second{margin:34px 0}
+.sure-bar{display:flex;gap:3px;height:12px;margin:14px 0 10px;max-width:640px}
+.sure-bar i{min-width:8px;border-radius:4px;background:var(--dot)}
+.sure-key{list-style:none;margin:0 0 6px;padding:0;display:flex;flex-wrap:wrap;gap:6px 22px;font-size:14.5px;color:var(--ink-soft)}
+.sure-key li::before{content:"";display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:8px;background:var(--dot)}
+.sure-key b{color:var(--ink)}
+.sure-confirmed{--dot:var(--crit-ink)} .sure-likely{--dot:var(--accent)} .sure-check{--dot:var(--ink-faint)} .sure-cleared{--dot:var(--line)}
+.second .aside{margin-top:8px}
+.second code,.aside code,.route code{font-family:var(--mono);font-size:12.5px;color:var(--ink);overflow-wrap:anywhere}
+.tag.sure-confirmed{color:var(--crit-ink);font-weight:600}
+.surely{margin:4px 0 6px;font-size:13.5px;color:var(--ink-soft)}
+.route{list-style:none;margin:8px 0 10px;padding:0;font-size:13.5px;color:var(--ink-soft)}
+.route li{position:relative;border:0;background:none;border-radius:0;padding:0 0 8px 20px}
+.route li::before{content:"";position:absolute;left:3px;top:6px;width:8px;height:8px;border-radius:50%;background:var(--accent)}
+.route li:not(:last-child)::after{content:"";position:absolute;left:6px;top:16px;bottom:-4px;width:2px;background:var(--line)}
+.route li:last-child{padding-bottom:0}
+.route li:last-child::before{background:var(--crit-ink)}
+.acts{display:flex;flex-direction:column;align-items:flex-end;flex:none}
+.todo #todo-off li{display:list-item;border:0;padding:3px 0}
+.todo #todo-off ul{list-style:disc;padding-left:18px}

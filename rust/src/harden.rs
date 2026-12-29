@@ -578,6 +578,8 @@ pub struct HardenResult {
     pub arch_slug: String,
     pub arch_label: String,
     pub measures: Vec<crate::profile::Measure>,
+    /// What the scan could not judge.
+    pub blind: crate::trace::Blind,
     /// What was left out on purpose, and why.
     pub notes: Vec<String>,
     /// Changed versions of existing files, for a copy with everything applied. Never written here.
@@ -600,17 +602,18 @@ fn remove_all(root: &str, written: &[String], created_dirs: &[String]) {
 }
 
 pub fn run(project: &str, out: Option<&str>, in_place: bool) -> Result<HardenResult, String> {
-    run_full(project, out, in_place, None, None, &[])
+    run_full(project, out, in_place, None, None, &[], None)
 }
 
 /// Like `run`, but with the project archetype chosen by the caller (web confirm / CLI
 /// --profile). When `profile_override` is None the archetype is auto-detected.
 pub fn run_profiled(project: &str, out: Option<&str>, in_place: bool, profile_override: Option<crate::profile::Archetype>) -> Result<HardenResult, String> {
-    run_full(project, out, in_place, profile_override, None, &[])
+    run_full(project, out, in_place, profile_override, None, &[], None)
 }
 
 /// `leaks` are credentials found outside this folder's files, i.e. in its git history.
-pub fn run_full(project: &str, out: Option<&str>, in_place: bool, profile_override: Option<crate::profile::Archetype>, host_override: Option<crate::stack::Host>, leaks: &[crate::secrets::Leak]) -> Result<HardenResult, String> {
+/// `scanned` is a scan of the same files, if there is one already.
+pub fn run_full(project: &str, out: Option<&str>, in_place: bool, profile_override: Option<crate::profile::Archetype>, host_override: Option<crate::stack::Host>, leaks: &[crate::secrets::Leak], scanned: Option<&scan::ScanResult>) -> Result<HardenResult, String> {
     let project = fs::canonicalize(project).map_err(|_| format!("{project} is not a folder"))?.to_string_lossy().into_owned();
     if !Path::new(&project).is_dir() {
         return Err(format!("{project} is not a folder"));
@@ -632,7 +635,7 @@ pub fn run_full(project: &str, out: Option<&str>, in_place: bool, profile_overri
     };
 
     let before = snapshot(&target);
-    let res = scan::scan(&target);
+    let res = scanned.cloned().unwrap_or_else(|| scan::scan(&target));
     let mut findings = res.findings.clone();
     let files = scan::iter_files(&target);
     let texts: HashMap<String, String> = files.iter().map(|f| (f.clone(), scan::read_text(&target, f))).collect();
@@ -657,7 +660,7 @@ pub fn run_full(project: &str, out: Option<&str>, in_place: bool, profile_overri
     scope.sort(&mut findings);
 
     // Deterministic fixers compute every change; split into additions vs suggested edits.
-    let fixable: HashSet<String> = findings.iter().filter(|f| f.fixer.is_some() && !f.aside).map(|f| f.id.clone()).collect();
+    let fixable: HashSet<String> = findings.iter().filter(|f| f.fixer.is_some() && f.counts()).map(|f| f.id.clone()).collect();
     let (proposed, ctx) = fixers::apply_fixes(&texts, &findings, &fixable, deps.clone());
     let new_file_keys: HashSet<String> = ctx.new_files.iter().map(|(k, _)| k.clone()).collect();
     let mut edits: HashMap<String, String> = HashMap::new();
@@ -751,7 +754,7 @@ pub fn run_full(project: &str, out: Option<&str>, in_place: bool, profile_overri
 
     let finish = (|| -> Result<HardenResult, String> {
         // Re-scan with the new files present: proves what they resolve and that they add nothing.
-        let after_res = scan::scan(&target);
+        let after_res = scan::quick(&target);
         let after_keys: HashSet<(String, String)> = after_res.findings.iter().map(|f| (f.rule.clone(), f.file.clone())).collect();
         let written_set: HashSet<&String> = written.iter().collect();
         let introduced: Vec<Finding> = after_res
@@ -770,8 +773,9 @@ pub fn run_full(project: &str, out: Option<&str>, in_place: bool, profile_overri
         for f in findings.iter_mut() {
             f.mitigated_by = added.iter().filter(|a| a.mitigates.contains(&f.rule)).map(|a| a.path.clone()).collect();
             f.suggested = per_line.get(&f.id).cloned();
-            if f.aside {
-                f.status = "aside".into();
+            if f.aside || f.cleared.is_some() {
+                f.status = if f.cleared.is_some() { "cleared" } else { "aside" }.into();
+                f.suggested = None;
                 continue;
             }
             let a = fixes_by.get(&f.rule);
@@ -826,6 +830,7 @@ pub fn run_full(project: &str, out: Option<&str>, in_place: bool, profile_overri
             arch,
             confident: detection.confident,
             ranked: &detection.ranked,
+            blind: &res.blind,
         });
 
         if let Some(ref pr) = patch_rel {
@@ -855,6 +860,7 @@ pub fn run_full(project: &str, out: Option<&str>, in_place: bool, profile_overri
             skipped: skipped.clone(),
             written: written.clone(),
             findings: findings.clone(),
+            blind: res.blind.clone(),
             scores,
             introduced,
             checked: before.len(),
@@ -995,6 +1001,29 @@ struct ReportCtx<'a> {
     arch: crate::profile::Archetype,
     confident: bool,
     ranked: &'a [crate::profile::Candidate],
+    blind: &'a crate::trace::Blind,
+}
+
+/// How sure we are of one finding, in a sentence.
+pub fn sure_words(f: &Finding) -> String {
+    match f.sure.as_str() {
+        "confirmed" if !f.route.is_empty() => "Confirmed. We followed the value from the visitor to this line.".into(),
+        "confirmed" => "Confirmed.".into(),
+        "check" => format!("Check by hand. {}", f.why).trim().to_string(),
+        _ => format!("Likely. {}", f.why).trim().to_string(),
+    }
+}
+
+/// What the scan could not judge, in sentences.
+pub fn blind_words(b: &crate::trace::Blind) -> Vec<String> {
+    let many = |n: usize, one: &str, more: &str| format!("{n} {}", if n == 1 { one } else { more });
+    let mut v = vec![if b.followed > 0 { format!("We followed values through {}.", many(b.followed, "file", "files")) } else { "There was no code here whose values we can follow.".into() }];
+    if b.by_line > 0 { v.push(format!("{} could only be read line by line, so a problem spread over several lines may be missed.", many(b.by_line, "file", "files"))); }
+    if b.cut_short { v.push("The project is large, so we stopped following values before the end.".into()); }
+    if !b.unread.is_empty() { v.push(format!("There are no rules yet for {}.", b.unread.iter().map(|(l, n)| format!("{l} ({})", many(*n, "file", "files"))).collect::<Vec<_>>().join(", "))); }
+    if b.too_big > 0 { v.push(format!("{} too big to read.", many(b.too_big, "file was", "files were"))); }
+    if b.open_total > 0 { v.push(format!("{} a value we couldn't trace. Look at {} by hand:", many(b.open_total, "risky call uses", "risky calls use"), if b.open_total == 1 { "it" } else if b.open_total > b.open.len() { "these first" } else { "them" })); }
+    v
 }
 
 fn render_report(c: &ReportCtx) -> String {
@@ -1116,7 +1145,7 @@ fn render_report(c: &ReportCtx) -> String {
         }
         let order = |s: &str| match s { "critical" => 0, "high" => 1, "medium" => 2, "low" => 3, _ => 9 };
         let mut codev: Vec<&Finding> = code.clone();
-        codev.sort_by(|a, b| order(&a.severity).cmp(&order(&b.severity)).then(a.file.cmp(&b.file)).then(a.line.cmp(&b.line)));
+        codev.sort_by(|a, b| (a.sure == "check").cmp(&(b.sure == "check")).then(order(&a.severity).cmp(&order(&b.severity))).then(a.file.cmp(&b.file)).then(a.line.cmp(&b.line)));
         for f in codev {
             l.push(String::new());
             let sev_cap = {
@@ -1129,6 +1158,8 @@ fn render_report(c: &ReportCtx) -> String {
             if !f.snippet.is_empty() {
                 l.push(format!("- **Now:** `{}`", f.snippet.chars().take(160).collect::<String>()));
             }
+            l.push(format!("- **How sure:** {}", sure_words(f)));
+            if f.route.len() > 1 { l.push(format!("- **How it gets there:** {}", f.route.iter().map(|s| format!("`{}:{}` {}", s.file, s.line, s.what)).collect::<Vec<_>>().join(" → "))); }
             l.push(format!("- **Why it matters:** {}", f.explain));
             l.push(format!("- **How to fix:** {}", f.fix));
             if let Some(ref sug) = f.suggested {
@@ -1163,6 +1194,22 @@ fn render_report(c: &ReportCtx) -> String {
             }
         }
     }
+    let cleared = by("cleared");
+    if !cleared.is_empty() {
+        l.push(String::new());
+        l.push(format!("## Ruled out on a second look ({})", cleared.len()));
+        l.push(String::new());
+        l.push("These lines looked dangerous at first. Following where the values come from showed they aren't, so they don't count. They are listed so you can check that decision.".into());
+        l.push(String::new());
+        for f in cleared.iter().take(60) { l.push(format!("- {} at `{}`: {}", f.title, f.loc(), f.cleared.as_deref().unwrap_or(""))); }
+        if cleared.len() > 60 { l.push(format!("- and {} more", cleared.len() - 60)); }
+    }
+    let b = c.blind;
+    l.push(String::new());
+    l.push("## Where something could still hide".into());
+    l.push(String::new());
+    for x in blind_words(b) { l.push(format!("- {x}")); }
+    for (file, line, what) in &b.open { l.push(format!("  - `{file}:{line}` {what}")); }
     let aside = by("aside");
     if !aside.is_empty() {
         l.push(String::new());

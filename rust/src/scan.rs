@@ -17,6 +17,7 @@ pub const SKIP_FILES: &[&str] = &["package-lock.json", "yarn.lock", "pnpm-lock.y
 pub const TEXT_EXT: &[&str] = &[
     ".md", ".sh", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".py", ".php", ".html", ".htm", ".json",
     ".yml", ".yaml", ".env", ".txt", ".cfg", ".ini", ".toml", ".conf", ".rb", ".erb", ".go", ".java", ".kt", ".cs", ".vue", ".svelte", ".tf", ".hcl",
+    ".ejs", ".hbs", ".handlebars", ".mustache", ".njk", ".twig", ".jinja", ".jinja2", ".j2", ".pug",
 ];
 pub const MAX_BYTES: u64 = 1_000_000;
 
@@ -103,8 +104,57 @@ pub fn gitignored_env(root: &str) -> bool {
 struct Compiled {
     code: Vec<(CodeRule, Regex, Option<Regex>)>,
     secret: Vec<(SecretRule, Regex)>,
+    /// One pass over a line says which rules could match at all, instead of trying a hundred in turn.
+    maybe: HashMap<String, Maybe>,
+    maybe_secret: Maybe,
     placeholder: Regex,
     rule_count: usize,
+}
+
+struct Maybe { set: regex::RegexSet, of: Vec<usize>, always: Vec<usize> }
+
+impl Maybe {
+    fn new<'a>(patterns: impl Iterator<Item = (usize, &'a str)>) -> Maybe {
+        let (mut of, mut always, mut list) = (Vec::new(), Vec::new(), Vec::new());
+        for (i, p) in patterns { let l = loose(p); if regex::Regex::new(&l).is_ok() { of.push(i); list.push(l); } else { always.push(i); } }
+        Maybe { set: regex::RegexSetBuilder::new(&list).size_limit(64 << 20).dfa_size_limit(8 << 20).build().expect("each pattern compiled on its own"), of, always }
+    }
+    fn hits(&self, line: &str) -> Vec<usize> {
+        let m = self.set.matches(line);
+        if !m.matched_any() && self.always.is_empty() { return vec![]; }
+        let mut v: Vec<usize> = m.iter().map(|i| self.of[i]).chain(self.always.iter().copied()).collect();
+        v.sort_unstable();
+        v
+    }
+}
+
+/// The same pattern without its look-around conditions and back-references. It matches everything the
+/// real one does and a little more, which is all a first pass needs.
+fn loose(p: &str) -> String {
+    let b = p.as_bytes();
+    let mut out = String::new();
+    let (mut i, mut class) = (0, false);
+    while i < b.len() {
+        if b[i] == b'\\' && i + 1 < b.len() {
+            if !class && b[i + 1].is_ascii_digit() { out += ".*"; } else { out.push_str(&p[i..i + 2]); }
+            i += 2;
+            continue;
+        }
+        if class { if b[i] == b']' { class = false; } }
+        else if b[i] == b'[' { class = true; }
+        else if ["(?!", "(?=", "(?<!", "(?<="].iter().any(|l| p[i..].starts_with(l)) {
+            let (mut depth, mut inner) = (0, false);
+            while i < b.len() {
+                match b[i] { b'\\' => i += 1, b'[' if !inner => inner = true, b']' if inner => inner = false, b'(' if !inner => depth += 1, b')' if !inner => { depth -= 1; if depth == 0 { i += 1; break; } } _ => {} }
+                i += 1;
+            }
+            continue;
+        }
+        let n = p[i..].chars().next().map_or(1, char::len_utf8);
+        out.push_str(&p[i..i + n]);
+        i += n;
+    }
+    out
 }
 
 fn compiled() -> Compiled {
@@ -124,7 +174,20 @@ fn compiled() -> Compiled {
         })
         .collect();
     let rule_count = code.len() + secret.len() + infra::INFRA_RULE_COUNT;
-    Compiled { code, secret, placeholder: compile("PLACEHOLDER", PLACEHOLDER), rule_count }
+    let mut exts: Vec<&str> = code.iter().flat_map(|c| c.0.exts.iter().copied()).collect();
+    exts.sort_unstable();
+    exts.dedup();
+    let maybe = exts.iter().map(|e| (e.to_string(), Maybe::new(code.iter().enumerate().filter(|(_, c)| c.0.exts.contains(e)).map(|(i, c)| (i, c.0.pattern))))).collect();
+    let maybe_secret = Maybe::new(secret.iter().enumerate().map(|(i, c)| (i, c.0.pattern)));
+    Compiled { maybe, maybe_secret, code, secret, placeholder: compile("PLACEHOLDER", PLACEHOLDER), rule_count }
+}
+
+const SAFE_XML: &str = r#"disallow-doctype-decl"\s*,\s*true|external-(general|parameter)-entities"\s*,\s*false|(SUPPORT_DTD|IS_SUPPORTING_EXTERNAL_ENTITIES|supportDTD|isSupportingExternalEntities)"?\s*,\s*(Boolean\.)?(false|FALSE)|ACCESS_EXTERNAL_DTD|FEATURE_SECURE_PROCESSING\s*,\s*true"#;
+
+/// Is a random number here used for a token, a code, a password or the like?
+fn guards_something(lines: &[&str], at: usize) -> bool {
+    let near = &lines[at.saturating_sub(4)..(at + 6).min(lines.len())];
+    near.iter().any(|l| is_match(r"(?i)token|secret|passw|session(?!_state)|cookie|\botp\b|_otp|csrf|nonce|\bsalt|api_?key|reset_?(code|link)|remember_?me|verif\w*_?code|invite_?code|auth_?code", l))
 }
 
 const ESCAPED: &str = r"(?i)(?<![\w])(\w*escape\w*|esc|escHtml|esc_\w+|sanitiz\w*|DOMPurify\.sanitize)\(";
@@ -140,9 +203,10 @@ fn scan_file(rel: &str, text: &str, env_ignored: bool, c: &Compiled) -> Vec<Find
     let ext = extension(rel);
     let name = basename(rel);
     let env_file = is_env_file(name);
-    if ext == ".php" { out.extend(crate::flow::php(rel, text)); }
     let is_code = crate::scope::code_lines(text, &ext);
     // A file with its own escaping function, used throughout, has at least thought about this.
+    let lines: Vec<&str> = text.lines().collect();
+    let maybe = c.maybe.get(&ext);
     let escapes = JS.contains(&ext.as_str()) && crate::util::rx(ESCAPED).find_iter(text).take(4).count() >= 4;
     for (i, line) in text.lines().enumerate() {
         let lineno = i + 1;
@@ -151,16 +215,25 @@ fn scan_file(rel: &str, text: &str, env_ignored: bool, c: &Compiled) -> Vec<Find
         }
         let stripped = line.trim();
         if is_code.get(i).copied().unwrap_or(true) {
-            for (rule, rx, un) in &c.code {
-                if !rule.exts.contains(&ext.as_str()) {
-                    continue;
-                }
-                if rx.is_match(line).unwrap_or(false) {
+            for at in maybe.map(|m| m.hits(line)).unwrap_or_default() {
+                let (rule, rx, un) = &c.code[at];
+                if let Ok(Some(found)) = rx.find(line) {
                     if let Some(u) = un {
                         if u.is_match(line).unwrap_or(false) {
                             continue;
                         }
                     }
+                    // Dice rolls and shuffles are fine; only what guards something matters.
+                    if rule.cwe == "CWE-338" && rule.id != "JS-WEAK-RANDOM" && !guards_something(&lines, i) { continue; }
+                    // A merge that copies every key, including __proto__, and calls itself for the inner ones.
+                    if rule.id == "JS-PROTO" {
+                        let near = (i.saturating_sub(12)..(i + 8).min(lines.len())).filter(|j| is_code[*j]).map(|j| lines[j].split(" //").next().unwrap_or("")).collect::<Vec<_>>().join("\n");
+                        if is_match(r"__proto__|prototype|hasOwn|Object\.create\(null\)|\bMap\(", &near) || !is_match(r"(?i)\b\w*(merge|extend|assign|defaults|clone|deep|copy)\w*\([^()]*\[\w+\]", &near) { continue; }
+                    }
+                    // if not verify: … is an option somebody can choose, not a decision made here.
+                    let optional = rule.cwe == "CWE-295" && lines[i.saturating_sub(6)..i].iter().any(|l| is_match(r"(?i)^\s*(\}?\s*(el(se\s*)?)?if|unless|when|case)\b.*(verif|insecure|cert|check|skip|trust|validat|ssl|tls)|^\s*else\b", l));
+                    // Set up safely further down the same file.
+                    if rule.id == "JAVA-XXE" && is_match(SAFE_XML, text) && !is_match(r#"disallow-doctype-decl"\s*,\s*false|external-(general|parameter)-entities"\s*,\s*true"#, text) { continue; }
                     let snip = match rule.mask_group {
                         Some(g) => span(rx, line, g).map(|(s, e)| mask(line, s, e).trim().to_string()),
                         None => None,
@@ -173,15 +246,20 @@ fn scan_file(rel: &str, text: &str, env_ignored: bool, c: &Compiled) -> Vec<Find
                         "PY-DESERIAL" if line.contains(".load(open(") || line.contains(".load(f)") => "medium",
                         _ => rule.severity,
                     };
-                    out.push(finding(rule.id, severity, rule.cwe, rule.owasp, rule.title, rule.explain,
-                        rule.fix, rel, lineno, &snippet, rule.fixer, rule.mode, "builtin"));
+                    let mut f = finding(rule.id, severity, rule.cwe, rule.owasp, rule.title, rule.explain,
+                        rule.fix, rel, lineno, &snippet, rule.fixer, rule.mode, "builtin");
+                    f.span = (found.start(), found.end());
+                    if rule.cwe == "CWE-1333" { f.sure = "check".into(); f.why = "Whether it matters depends on how long the text can be.".into(); }
+                    if optional { f.sure = "check".into(); f.why = "It looks like an option that is only used when someone asks for it.".into(); }
+                    out.push(f);
                 }
             }
         }
         if env_file {
             continue;
         }
-        for (rule, rx) in &c.secret {
+        for at in c.maybe_secret.hits(line) {
+            let (rule, rx) = &c.secret[at];
             let caps = match rx.captures(line) {
                 Ok(Some(caps)) => caps,
                 _ => continue,
@@ -409,7 +487,7 @@ fn dep_checks(root: &str, files: &[String]) -> Vec<Finding> {
 
 pub fn dedupe(findings: Vec<Finding>) -> Vec<Finding> {
     let mut sorted = findings;
-    sorted.sort_by_key(|f| severity_rank(&f.severity));
+    sorted.sort_by_key(|f| (f.cleared.is_some(), f.sure != "confirmed", severity_rank(&f.severity)));
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
     for f in sorted {
@@ -446,7 +524,7 @@ pub struct Counts {
 impl Counts {
     pub fn of(findings: &[Finding]) -> Counts {
         let mut c = Counts::default();
-        for f in findings.iter().filter(|f| !f.aside) {
+        for f in findings.iter().filter(|f| f.counts()) {
             match f.severity.as_str() {
                 "critical" => c.critical += 1,
                 "high" => c.high += 1,
@@ -458,6 +536,7 @@ impl Counts {
     }
 }
 
+#[derive(Clone)]
 pub struct ScanResult {
     pub root: String,
     pub files_scanned: usize,
@@ -467,19 +546,27 @@ pub struct ScanResult {
     pub score: i64,
     pub counts: Counts,
     pub findings: Vec<Finding>,
+    /// What could not be judged.
+    pub blind: crate::trace::Blind,
 }
 
-pub fn scan(root: &str) -> ScanResult {
+pub fn scan(root: &str) -> ScanResult { scan_with(root, true) }
+
+/// Without the second look: enough to see whether something is still there.
+pub fn quick(root: &str) -> ScanResult { scan_with(root, false) }
+
+fn scan_with(root: &str, second_look: bool) -> ScanResult {
     let root = std::fs::canonicalize(root)
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_else(|_| root.to_string());
     let files = iter_files(&root);
     let texts: HashMap<String, String> = files.iter().map(|f| (f.clone(), read_text(&root, f))).collect();
     let env_ignored = gitignored_env(&root);
-    let c = compiled();
+    static RULES: std::sync::OnceLock<Compiled> = std::sync::OnceLock::new();
+    let c = RULES.get_or_init(compiled);
     let mut findings = Vec::new();
     for f in &files {
-        findings.extend(scan_file(f, &texts[f], env_ignored, &c));
+        findings.extend(scan_file(f, &texts[f], env_ignored, c));
     }
     let scope = crate::scope::Scope::of(&files);
     findings.extend(project_checks(&root, &files, &texts, env_ignored, &scope));
@@ -498,6 +585,12 @@ pub fn scan(root: &str) -> ScanResult {
     for f in findings.iter_mut() {
         f.snippet = crate::secrets::redact(&f.snippet);
     }
+    scope.sort(&mut findings);
+    let mut blind = crate::trace::Blind::default();
+    if second_look {
+        blind = crate::trace::second_look(&files, &texts, &scope, &mut findings);
+        crate::trace::unread(&root, &mut blind);
+    }
     let mut findings = dedupe(findings);
     scope.sort(&mut findings);
     sort_findings(&mut findings);
@@ -512,5 +605,18 @@ pub fn scan(root: &str) -> ScanResult {
         score,
         counts,
         findings,
+        blind,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_first_pass_never_loses_a_match() {
+        assert_eq!(loose(r#"(?<![\w.])eval\((?!\s*["')(])x"#), r#"eval\(x"#);
+        assert_eq!(loose(r#"(['"])a[(?!b]\1"#), r#"(['"])a[(?!b].*"#);
+        for r in code_rules() { assert!(regex::Regex::new(&loose(r.pattern)).is_ok(), "{} needs the slow path", r.id); }
     }
 }

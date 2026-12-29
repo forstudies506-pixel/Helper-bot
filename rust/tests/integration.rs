@@ -34,7 +34,8 @@ fn scanner_matches_reference_findings() {
     for want in ["JS-SQLI-CONCAT", "SEC-AWS", "JS-XSS-INNERHTML", "PRJ-NO-HEADERS", "JS-ADMIN-NOAUTH", "DEP-VULN"] {
         assert!(rules.contains(want), "missing rule {want}");
     }
-    assert_eq!(r.findings.len(), 33, "shop demo should yield 33 findings");
+    // One fewer than the reference tool, which took hashing a password (`.update(req.body.password)`) for a MongoDB update.
+    assert_eq!(r.findings.len(), 32, "shop demo should yield 32 findings");
     // One more than the reference tool: its AWS key is the published sample, so it counts as medium.
     assert_eq!(r.score, 19);
 }

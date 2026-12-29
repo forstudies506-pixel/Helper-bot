@@ -83,6 +83,9 @@ pub fn ask(model: Option<&Model>, result: &Value, history: &[Value], question: &
 
 fn explain(f: &Value) -> String {
     let mut t = format!("#{} {} ({})\nWhere: `{}`\n\n{}\n\nWhat to do: {}", f["n"], s(f, "title"), s(f, "severity"), place(f), s(f, "explain"), s(f, "fix"));
+    let route = list(f, "route");
+    if route.len() > 1 { t += &format!("\n\nHow it gets there:\n{}", route.iter().map(|x| format!("- `{}`: {}", place(x), s(x, "what"))).collect::<Vec<_>>().join("\n")); }
+    match s(f, "sure") { "confirmed" => t += "\n\nThis one is confirmed.", "check" => t += &format!("\n\nThis one needs a look by hand. {}", s(f, "why")), _ => if !s(f, "why").is_empty() { t += &format!("\n\nLikely, but not certain. {}", s(f, "why")) } }
     let ex = if s(f, "suggested").is_empty() { s(f, "example") } else { s(f, "suggested") };
     if !ex.is_empty() { t += &format!("\n\n```\n{ex}\n```"); }
     if f["rotate"] == true { t += "\n\nReplace the credential where it was issued as well. Moving it out of the code doesn't undo the leak."; }
@@ -111,6 +114,14 @@ pub fn guide(r: &Value, question: &str) -> String {
         let doubted = leaks.iter().filter(|l| l["likely_fake"] == true).count();
         if doubted > 0 { t += &format!("\n\n{doubted} of them {} probably not real, going by what the value looks like. Check before you ignore any.", if doubted == 1 { "is" } else { "are" }); }
         if leaks.len() > 6 { t += &format!("\n\n{} more are in the Exposed keys list.", leaks.len() - 6); }
+        return t;
+    }
+    let look = &r["second_look"];
+    if look.is_object() && has(&["sure", "certain", "wrong", "false", "real", "missed", "miss", "accurate", "accuracy", "trust", "reliable", "doubt"]) {
+        let n = |k: &str| look[k].as_u64().unwrap_or(0);
+        let mut t = format!("Every alarm got a second look, following where its value comes from:\n\n- {} confirmed\n- {} likely\n- {} to check by hand\n- {} ruled out", n("confirmed"), n("likely"), n("check"), n("cleared"));
+        let b: Vec<&str> = list(look, "blind").iter().filter_map(|x| x.as_str()).collect();
+        if !b.is_empty() { t += &format!("\n\nWhere something could still hide:\n{}", b.iter().map(|x| format!("- {x}")).collect::<Vec<_>>().join("\n")); }
         return t;
     }
     if has(&["switch", "enable", "activate", "added", "install"]) {
