@@ -140,7 +140,7 @@ jobs:
           if-no-files-found: error
   publish:
     needs: [windows, mac, linux]
-    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/app-build'
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: write
