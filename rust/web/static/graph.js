@@ -96,7 +96,7 @@ function drawCompare(root, data, opts = {}) {
   c.checks.forEach((x) => ticks.push(x.what));
   if (!ticks.length && !c.undone.length) work.append(el('p', 'ba-say', 'Nothing in your own code had to change, so there was nothing that could break.'));
   else {
-    work.append(el('p', 'ba-say', ticks.length ? `${t ? 'Yes. ' : ''}After the repairs we tested the copy${c.undone.length ? ', took back what would have broken something, and tested it again from the start' : ''}. ${t ? 'Everything that worked before still does.' : 'Nothing we tested stopped working.'}` : 'Your code was left exactly as it was, because every repair we tried would have broken something.'));
+    work.append(el('p', 'ba-say', ticks.length ? `${t ? 'Yes. ' : ''}After the repairs we ${t ? 'tested' : 'checked'} the copy${c.undone.length ? `, took back what would have broken something, and ${t ? 'tested' : 'checked'} it again from the start` : ''}. ${t ? 'Everything that worked before still does.' : 'Nothing we checked stopped working.'}` : 'Your code was left exactly as it was, because every repair we tried would have broken something.'));
     work.append(el('ul', 'ba-ticks', ...ticks.map((x) => el('li', null, x))));
     if (c.undone.length) work.append(el('h4', null, 'Taken back'), el('ul', 'ba-back', ...c.undone.slice(0, 12).map((u) => el('li', null, el('b', null, u.what.replace(/`/g, '')), ` in ${u.file}${u.line ? ` line ${u.line}` : ''}: ${u.why.replace(/`/g, '')}.`))));
     if (!t) {

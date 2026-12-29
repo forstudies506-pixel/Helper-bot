@@ -34,6 +34,7 @@ form.addEventListener('submit', async (e) => {
   try {
     const data = await api('/api/jobs', { url });
     watch(data.id, data.repo);
+    go.disabled = false; // someone who picked the wrong project can start another one
     near();
   } catch (err) {
     $('run-repo').textContent = '';
@@ -100,7 +101,7 @@ const Screen = {
     if (!v || typeof v.repo !== 'string') return;
     const j = v.job ? await fetch(`/api/jobs/${encodeURIComponent(v.job)}?have=clone,leaks,map,harden,verify`).then((r) => (r.ok ? r.json() : null)).catch(() => null) : null;
     const rec = (await Saved.all().catch(() => [])).find((r) => r.repo === v.repo);
-    if (j && (j.status === 'running' || j.status === 'awaiting_profile')) { urlInput.value = APP.on ? '' : 'https://github.com/' + v.repo; go.disabled = true; runSec.classList.remove('hidden'); return watch(v.job, v.repo); }
+    if (j && (j.status === 'running' || j.status === 'awaiting_profile')) { urlInput.value = APP.on ? '' : 'https://github.com/' + v.repo; runSec.classList.remove('hidden'); return watch(v.job, v.repo); }
     if (j && j.status === 'done') return renderResult(j, (rec && (await Saved.full(rec))) || undefined);
     if (rec && rec.full) return openSaved(rec, true);
     Screen.set(null);
@@ -179,6 +180,7 @@ function renderProfileConfirm(id, det) {
     const slug = sel ? sel.dataset.slug : chosen;
     btn.disabled = true;
     btn.textContent = 'Starting…';
+    $('run-error').classList.add('hidden');
     try {
       await chooseProfile(id, slug, (where.querySelector('input:checked') || {}).value);
       hideProfileConfirm();

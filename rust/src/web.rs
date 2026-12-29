@@ -56,7 +56,7 @@ fn site() -> Option<String> { std::env::var("RENDER_EXTERNAL_URL").ok().or_else(
 /// What a chat or a search engine shows of this site.
 fn share() -> String {
     let Some(at) = site() else { return String::new() };
-    let (name, text) = ("Helper Bot: finds and repairs the security holes in your project", "Paste a GitHub link. See what is wrong, get a repaired copy that was tested, and see before and after.");
+    let (name, text) = ("Helper Bot: finds and repairs the security holes in your project", "Paste a GitHub link. See what is wrong, get a repaired copy, and see before and after.");
     format!("<link rel=\"canonical\" href=\"{at}/\">\n<meta property=\"og:type\" content=\"website\">\n<meta property=\"og:url\" content=\"{at}/\">\n<meta property=\"og:title\" content=\"{name}\">\n<meta property=\"og:description\" content=\"{text}\">\n<meta property=\"og:image\" content=\"{at}/share.png\">\n<meta property=\"og:image:width\" content=\"1200\">\n<meta property=\"og:image:height\" content=\"630\">\n<meta property=\"og:image:alt\" content=\"Helper Bot\">\n<meta name=\"twitter:card\" content=\"summary_large_image\">")
 }
 
@@ -198,19 +198,17 @@ fn own_folder(path: PathBuf) -> Spec {
     Spec { display: format!("{owner}/{repo}"), url: format!("folder:{}", path.display()), owner, repo, reff: None, folder: Some(path) }
 }
 
+/// Take a link the way people copy it: with www, from a page deeper in the project, from the clone button, or just owner/project.
 fn parse_url(raw: &str) -> Option<Spec> {
-    let mut raw = raw.trim().to_string();
-    if raw.starts_with("github.com/") {
-        raw = format!("https://{raw}");
-    }
-    if let Some(rest) = raw.strip_prefix("http://github.com/") {
-        raw = format!("https://github.com/{rest}");
-    }
-    let re = rx(r#"^https://github\.com/(?<owner>[A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))/(?<repo>[A-Za-z0-9._-]{1,100}?)(?:\.git)?/?(?:/tree/(?<ref>[A-Za-z0-9._/-]{1,200}))?/?$"#);
-    let caps = re.captures(&raw).ok()??;
+    let raw = raw.trim().trim_end_matches(['/', '.', ',']);
+    let rest = match rx(r"(?i)^(?:https?://)?(?:www\.)?github\.com/|^(?:ssh://)?git@github\.com[:/]").find(raw).ok()? { Some(m) => &raw[m.end()..], None if raw.matches('/').count() == 1 => raw, None => return None };
+    let rest = rest.split(['?', '#']).next()?.trim_end_matches('/');
+    let re = rx(r#"^(?<owner>[A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))/(?<repo>[A-Za-z0-9._-]{1,100}?)(?:\.git)?(?:/tree/(?<ref>[A-Za-z0-9._/-]{1,200})|/(?!tree(?:/|$))[^\s]*)?$"#);
+    let caps = re.captures(rest).ok()??;
     let owner = caps.name("owner")?.as_str().to_string();
     let repo = caps.name("repo")?.as_str().to_string();
-    if repo == "." || repo == ".." {
+    // github.com/features/copilot and the like are GitHub's own pages.
+    if repo == "." || repo == ".." || ["features", "topics", "settings", "orgs", "sponsors", "marketplace", "collections", "apps", "about", "login", "search"].contains(&owner.as_str()) {
         return None;
     }
     let reff = caps.name("ref").map(|m| m.as_str().to_string());
@@ -285,11 +283,11 @@ fn clone_at(spec: &Spec, dest: &Path, lim: &Limits, depth: usize) -> Result<(Str
                 }
                 if !status.success() {
                     let low = err.to_lowercase();
+                    if low.contains("remote branch") && low.contains("not found") {
+                        return Err(format!("The branch '{}' doesn't exist in that project.", spec.reff.clone().unwrap_or_default()).into());
+                    }
                     if low.contains("not found") || low.contains("could not read username") || low.contains("authentication") {
                         return Err(if app::here().is_some() { "That project couldn't be found. The link may be wrong, or it may be private. If it is yours, choose its folder on this computer instead." } else { "That project couldn't be found. Check the link. If it is private, this website can't read it: use the app, which reads the folder on your own computer." }.into());
-                    }
-                    if low.contains("remote branch") && low.contains("not found") {
-                        return Err(format!("The branch '{}' doesn't exist in that repository.", spec.reff.clone().unwrap_or_default()).into());
                     }
                     return Err("GitHub refused the download. Check the link and try again.".into());
                 }
@@ -394,7 +392,10 @@ fn summarise(spec: &Spec, sha: &str, branch: &str, th: &threats::ThreatResult, h
     // One numbered to-do list for the page and the assistant. The id ignores the line number, so a
     // finding keeps its identity when code above it moves.
     let mut seen: HashMap<String, usize> = HashMap::new();
-    let issues: Vec<Value> = fs.iter().filter(|f| f.status != "fixed" && f.status != "hygiene" && f.status != "aside" && f.status != "cleared" && f.rule != "PRJ-NO-CI").enumerate().map(|(i, f)| {
+    // What the repaired copy already takes care of comes last, so the list starts with what is left.
+    let mut open: Vec<&Finding> = fs.iter().filter(|f| f.status != "fixed" && f.status != "hygiene" && f.status != "aside" && f.status != "cleared" && f.rule != "PRJ-NO-CI").collect();
+    open.sort_by_key(|f| hr.solved(f));
+    let issues: Vec<Value> = open.into_iter().enumerate().map(|(i, f)| {
         let base = format!("{}|{}|{}", f.rule, f.file, f.snippet);
         let k = seen.entry(base.clone()).or_default();
         *k += 1;
@@ -1155,6 +1156,16 @@ pub fn run(server: Server, work: PathBuf, store: Option<Arc<store::Store>>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn links_are_taken_the_way_people_copy_them() {
+        for good in ["https://github.com/a/b", "http://www.github.com/a/b/", "github.com/a/b.git", "git@github.com:a/b.git", "https://github.com/a/b/blob/main/x.js#L3", "https://github.com/a/b?tab=readme", " a/b ", "https://github.com/a/b/issues"] {
+            let s = parse_url(good).unwrap_or_else(|| panic!("{good}"));
+            assert_eq!((s.url.as_str(), s.reff), ("https://github.com/a/b.git", None), "{good}");
+        }
+        assert_eq!(parse_url("https://github.com/a/b/tree/new/look").unwrap().reff.as_deref(), Some("new/look"));
+        for bad in ["", "a", "https://gitlab.com/a/b", "https://github.com/a", "https://evil.com/github.com/a/b", "https://github.com/a/..", "https://github.com/a/b/tree/-x", "https://github.com/a/b/tree/x..y", "https://github.com/features/copilot", "-a/b", "file:///etc/passwd", "a/b --upload-pack=x"] { assert!(parse_url(bad).is_none(), "{bad}"); }
+    }
 
     #[test]
     fn a_crash_is_told_and_the_next_job_still_works() {

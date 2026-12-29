@@ -1,57 +1,81 @@
 # Helper Bot
 
-Helper Bot finds security problems in a codebase and **hardens it by adding files only** — it
-never changes, moves or deletes a single existing file. The whole tool is written in Rust: a
-scanner, a threat map, an add-only hardening agent, and a website that takes a public GitHub repo
-link and hands back a hardened copy as a downloadable zip.
+Helper Bot finds the security holes in your project, repairs what it safely can **in a copy**, checks that
+everything still works, and shows you before and after. Your own files are never changed unless you ask for it,
+and then one click takes the changes out again.
 
-It is the evolution of an earlier Python prototype; this repository is the Rust rewrite.
+**[Use it in your browser](https://helperbot-xe08.onrender.com)** for public GitHub projects, or
+**[get the app](https://github.com/forstudies506-pixel/Helper-bot/releases/latest)** for Windows, Mac and Linux.
+Both are free, and there is no account.
 
-## The website (GitHub link in, zip out)
+| | Website | App |
+|---|---|---|
+| Public projects on GitHub | yes | yes |
+| Private projects, from a folder on your computer | | yes |
+| Runs your app and its own tests, before and after | | yes |
+| Puts the repairs into your folder, and takes them out again | | yes |
+| Where your code goes | a copy on our server, deleted within the hour | nowhere |
+
+## The app
+
+Open the download and start Helper Bot; it opens in your browser. Choose the folder of your project.
+
+The first time, Windows says it protected your PC: click *More info*, then *Run anyway*. A Mac says it can't
+check the app: click *Done*, open System Settings, Privacy & Security, and click *Open Anyway*. That is because the
+app isn't signed with a paid certificate. GitHub builds it from this repository (`.github/workflows/app.yml`), uses it
+from start to quit on a real Windows, Mac and Linux computer, and lists its fingerprints on the release page.
+
+- **Test it for real** makes two copies in a temporary folder, one as your project was and one repaired, installs what
+  they need, runs your tests (npm test, node --test, pytest, unittest) and starts your app (Express, Flask, FastAPI,
+  Python's http.server) in both. A repair that broke something is taken back, and everything is tested again.
+  This runs your project's code, so only do it with a project you trust. It needs the Node.js or Python your project needs.
+- **Put the repairs into my folder** keeps the old version of every file it changes. *Take them out again* puts the folder
+  back as it was; files you edited in between are left alone.
+- It is a small web server that only this computer can reach. Each start makes a new secret, so other websites and
+  programs can't use it (`rust/src/app.rs`). It ends by itself a little after you close the tab.
+
+## How a scan works
+
+1. **Copy** the project and look for **exposed keys** in the files and the git history.
+2. **Map** every way in, and follow where visitors' values go.
+3. **Repair** what can be repaired safely, and add protection as new files: security headers, limits against
+   overload, and files for your own server if you have one.
+4. **Check** the copy: it still reads correctly, every page and function is still there, the settings still fit. A repair
+   that would have broken something is taken back, and the checks start over.
+5. **Show** the score, the graphs, what is left for you and how to fix it, and a zip of the copy with a `REPORT.md`.
+
+The same project always gets the same result. No AI edits code; repairs come from fixed rules.
+
+## Run your own website
 
 ```
 cd rust
 cargo run --release -- serve --addr 127.0.0.1:8080
 ```
 
-Open `http://127.0.0.1:8080`, paste a public GitHub repository link, and Helper Bot will:
-
-1. **clone** it (HTTPS only, with size and time limits) and look for **exposed keys** in the files and
-   the recent git history,
-2. **map** every entry point and vulnerability,
-3. **harden** it — adding firewalls, security headers, a dependency-audit workflow, `.gitignore`
-   and more as *new files*,
-4. **test** the repaired copy, take back any repair that would have broken something and test again from the
-   start, and check that not one existing file changed (SHA-256 before and after), and
-5. **package** a zip with the hardened tree, a `REPORT.md`, and a reviewable `suggested-changes.patch`.
-
-The page shows the security score, graphs of how safe and how fast the project was and is now, the files
-added, the code changes to make yourself, and a download button. See `rust/deploy/AWS.md` to run it on AWS App Runner or Fargate (a `Dockerfile`
-is included; the binary serves the whole site, so there is nothing else to host).
+A `Dockerfile` is included, and `rust/deploy/AWS.md` shows how to run it on AWS. The program holds the whole site.
+The website never runs a visitor's code.
 
 ## The command line
 
-It runs on your own computer, and your code never leaves it. You need [Rust](https://rustup.rs) once, to build it:
+You need [Rust](https://rustup.rs) once, to build it:
 
 ```
 git clone https://github.com/forstudies506-pixel/Helper-bot
 cargo install --path Helper-bot/rust
-helperbot harden path/to/your/project --apply --test
+helperbot                                                          # opens the app
+helperbot scan     <project> [--json]                              # list findings
+helperbot leaks    <project> [--json]                              # exposed keys, in files and git history
+helperbot threats  <project> [--out FILE]                          # ways in, ways out, places that run code
+helperbot harden   <project> [--out DIR]                           # a copy with protection added as new files
+helperbot harden   <project> --apply                               # a copy with the repairs made
+helperbot harden   <project> --apply --test [--install]            # and your own tests and app run in it, before and after
+helperbot harden   <project> --in-place                            # add the new files to the project itself
+helperbot harden   --undo <project>                                # remove what that added (if unchanged)
+helperbot accuracy <folder> <answers.csv> [--show]                 # found, missed and wrong, on code with known holes
 ```
 
-Your project stays as it is. The repaired copy, the report and the before-and-after graphs are in `helperbot-harden-out`.
-Without installing, the same commands work from the `rust` folder like this:
-
-```
-cargo run --release -- scan    <project> [--json]     # list findings
-cargo run --release -- leaks   <project> [--json]     # exposed keys, in files and git history
-cargo run --release -- threats <project> [--out FILE]  # entry points + way-in / way-out / run-code
-cargo run --release -- harden  <project> [--out DIR] [--in-place]
-cargo run --release -- harden  <project> --apply          # a copy with the repairs made
-cargo run --release -- harden  <project> --apply --test   # and your own tests and app run in it, before and after
-cargo run --release -- harden  --undo <project>        # remove what a run added (if unchanged)
-cargo run --release -- accuracy <folder> <answers.csv> [--show]   # found, missed and wrong, on code with known holes
-```
+The repaired copy, the report and the graphs are in `helperbot-harden-out`.
 
 ## Exposed keys
 
@@ -117,8 +141,8 @@ Edge on a computer you can pick a folder on your own machine; each project then 
 ```
 <your folder>/owner--repo/project.json                 to-do list, activity and chat
 <your folder>/owner--repo/REPORT.md
-<your folder>/owner--repo/hardened.zip
-<your folder>/owner--repo/hardened-with-changes.zip    when changes could be made for you
+<your folder>/owner--repo/repaired-copy.zip            when something could be repaired
+<your folder>/owner--repo/added-files-only.zip
 ```
 
 Other browsers keep projects in the browser's own storage and offer a backup file instead.
