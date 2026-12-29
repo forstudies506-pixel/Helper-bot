@@ -1,0 +1,16 @@
+name: App
+on:
+  push:
+    branches: [app-build]
+permissions:
+  contents: read
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest, ubuntu-22.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - run: rustc --version && node --version && python3 --version && git --version
+        shell: bash
