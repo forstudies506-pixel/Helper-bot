@@ -18,8 +18,8 @@ pub fn group_title(g: &str) -> &'static str {
 }
 
 const INPUT_METHODS: [&str; 6] = ["POST", "PUT", "PATCH", "DELETE", "ALL", "ANY"];
-const AUTH_HINT: &str = r#"(?i)auth|login_required|jwt_required|requireAdmin|requireUser|isAuthenticated|verifyToken|protect\b|ensureLoggedIn|passport\.authenticate|Depends\(.*(user|auth)"#;
-const RATE_HINT: &str = r#"(?i)rateLimit|rate-limit|rate_limit|limiter|slowapi|flask_limiter|throttle"#;
+const AUTH_HINT: &str = r#"(?i)auth|login_required|jwt_required|requireAdmin|requireUser|isAuthenticated|verifyToken|protect\b|ensureLoggedIn|isLoggedIn|loggedIn\b|CurrentUser|current_user|passport\.authenticate|Depends\(.*(user|auth)"#;
+const RATE_HINT: &str = r#"(?i)rateLimit|rate-limit|rate_limit|limiter|slowapi|flask_limiter|throttle|too many requests|\b429\b"#;
 
 fn cwe_groups(cwe: &str) -> BTreeSet<&'static str> {
     let mut s = BTreeSet::new();
@@ -156,6 +156,20 @@ pub fn find_entry_points(files: &[String], texts: &HashMap<String, String>) -> V
                     add("express route", method, path, rel, i + 1, l, Some(takes), &mut eps);
                 }
             }
+            // A server without a framework compares the address itself.
+            if rx(r#"createServer\(|\breq\.method\b"#).is_match(text).unwrap_or(false) {
+                let by_hand = rx(r#"\b(?:pathname|req\.url|route|path)\s*===?\s*['"`](/[\w./:-]*)['"`]"#);
+                let how = rx(r#"\bmethod\s*===?\s*['"`]([A-Z]+)['"`]"#);
+                let mut refuses = false; // once it has answered 401, what follows needs a login
+                for (i, l) in lines.iter().enumerate() {
+                    if rx(r"\b401\b").is_match(l).unwrap_or(false) && rx(r"\breturn\b").is_match(l).unwrap_or(false) && !by_hand.is_match(l).unwrap_or(false) { refuses = true; }
+                    if let Ok(Some(c)) = by_hand.captures(l) {
+                        let m = how.captures(l).ok().flatten().map(|m| m[1].to_string()).unwrap_or_else(|| "GET".into());
+                        let takes = INPUT_METHODS.contains(&m.as_str());
+                        add("node server", &m, &c[1], rel, i + 1, if refuses { "requireUser" } else { l }, Some(takes), &mut eps);
+                    }
+                }
+            }
         } else if ext == ".py" {
             for (i, l) in lines.iter().enumerate() {
                 if let Ok(Some(caps)) = py_route.captures(l) {
@@ -172,7 +186,9 @@ pub fn find_entry_points(files: &[String], texts: &HashMap<String, String>) -> V
                             .unwrap_or_else(|| "GET".to_string());
                     }
                     let lo = i.saturating_sub(4);
-                    let ctx = lines[lo..(i + 2).min(lines.len())].join("\n");
+                    // FastAPI names the signed-in user among the arguments, a few lines further on.
+                    let end = (i + 1..(i + 12).min(lines.len())).find(|k| lines[*k].trim_end().ends_with(':')).unwrap_or(i + 1);
+                    let ctx = lines[lo..(end + 1).min(lines.len())].join("\n");
                     let body = lines[i..(i + 15).min(lines.len())].join("\n");
                     let mu = meth.to_uppercase();
                     let takes = INPUT_METHODS.iter().any(|m| mu.contains(m)) || req_py.is_match(&body).unwrap_or(false);
@@ -203,7 +219,7 @@ pub fn find_entry_points(files: &[String], texts: &HashMap<String, String>) -> V
         } else if ext == ".php" {
             if rx(r#"\$_(GET|POST|REQUEST|COOKIE|FILES)"#).is_match(text).unwrap_or(false) {
                 let ctx = truncate(text, 2000);
-                add("php page", "ANY", &format!("/{rel}"), rel, 1, &ctx, Some(true), &mut eps);
+                add("php page", if rx(r"\$_(POST|FILES|REQUEST)").is_match(text).unwrap_or(false) { "POST" } else { "GET" }, &format!("/{rel}"), rel, 1, &ctx, Some(true), &mut eps);
             }
         } else if ext == ".html" || ext == ".htm" {
             for m in rx(r#"(?s)<form\b[^>]*>"#).find_iter(text).flatten() {
@@ -230,35 +246,54 @@ fn tf(rid: &str, sev: &str, cwe: &str, title: &str, explain: &str, fix: &str, fi
     f
 }
 
-pub fn extra_checks(files: &[String], texts: &HashMap<String, String>, eps: &[EntryPoint]) -> Vec<Finding> {
-    let mut out = Vec::new();
-    // Answer whole-repo yes/no questions by scanning files lazily and stopping at the first
-    // hit, instead of cloning every file into one giant string (which doubled peak memory).
-    let any_file = |pat: &str| texts.values().any(|t| rx(pat).is_match(t).unwrap_or(false));
-    let has_rate = any_file(RATE_HINT);
-    let has_prod_server = any_file(r#"gunicorn|waitress|uwsgi"#);
-    let login_rx = rx(r#"(?i)login|signin|signup|register|reset"#);
+/// Is a password, token or key itself printed, rather than a sentence about one?
+fn logs_a_secret(line: &str, ext: &str) -> bool {
+    let call = match ext {
+        ".js" | ".jsx" | ".ts" | ".tsx" | ".mjs" | ".cjs" | ".vue" | ".svelte" => r"\b(?:console\.(?:log|info|debug|warn|error)|logger\.\w+|log\.\w+)\(",
+        ".py" => r"(?<![\w.])(?:print|logger\.\w+|logging\.\w+|log\.\w+)\(",
+        ".java" | ".kt" => r"\b(?:System\.out\.print(?:ln|f)?|log(?:ger)?\.\w+)\(",
+        ".php" => r"\berror_log\(", ".rb" => r"\b(?:puts|logger\.\w+)\b", ".go" => r"\b(?:fmt|log)\.Print\w*\(", ".cs" => r"\b(?:Console\.WriteLine|_?logger\.\w+)\(",
+        _ => return false,
+    };
+    let Ok(Some(m)) = rx(call).find(line) else { return false };
+    let args = &line[m.end()..];
+    // Keep ${value} and {value}, drop the words around them.
+    let mut kept: String = rx(r"\$\{([^}]*)\}").captures_iter(args).flatten().map(|c| format!("{} ", &c[1])).collect();
+    if ext == ".py" { kept += &rx(r#"f(["'])(.*?)\1"#).captures_iter(args).flatten().flat_map(|c| rx(r"\{([^{}:!]*)").captures_iter(&c[2]).flatten().map(|x| format!("{} ", &x[1])).collect::<Vec<_>>()).collect::<String>(); }
+    kept += &rx(r#"(["'`])(?:\\.|(?!\1).)*\1"#).replace_all(args, " ");
+    rx(r"(?i)(?<![\w])(?:[\w.]*[._])?(password|passwd|pwd|secret|token|jwt|api_?key|access_?key|private_?key)(?![\w(]|\s*(?:\.length|\?|[=!]==?\s*(?:null|undefined|None)|is\s+(?:not\s+)?None))").is_match(&kept).unwrap_or(false)
+}
 
-    let mut seen_paths: HashSet<(String, String)> = HashSet::new();
-    for ep in eps {
-        let key = (ep.path.clone(), ep.method.clone());
-        if ep.takes_input
-            && !ep.auth
-            && !has_rate
-            && !seen_paths.contains(&key)
-            && ep.kind != "html form"
-            && INPUT_METHODS.contains(&ep.method.as_str())
-            && !login_rx.is_match(&ep.path).unwrap_or(false)
-        {
-            seen_paths.insert(key);
-            out.push(tf("TH-PUBLIC-NO-LIMIT", "medium", "CWE-770",
-                &format!("Public endpoint {} {} accepts input with no rate limit", ep.method, ep.path),
-                "Anyone on the internet can call this as often as they like. Bots can guess passwords, flood it, or run up your hosting bill and take the site down.",
-                "Add a rate limit (app middleware, or your host's firewall such as Vercel Firewall or AWS WAF) and require login if the data is private.",
-                &ep.file, ep.line, "", None));
-        }
+/// Problems that show in how the project is put together: what is open, what it loads, how it is served.
+pub fn extra_checks(files: &[String], texts: &HashMap<String, String>, eps: &[EntryPoint], scope: &crate::scope::Scope) -> Vec<Finding> {
+    let mut out = Vec::new();
+    // Words in a README or a test say nothing about what the app does.
+    let any_file = |pat: &str| texts.iter().any(|(f, t)| !scope.aside(f) && rx(pat).is_match(t).unwrap_or(false));
+    let has_rate = any_file(RATE_HINT);
+    let has_prod_server = any_file(r#"gunicorn|waitress|uwsgi|hypercorn"#);
+    let login_rx = rx(r#"(?i)login|signin|sign-in|signup|register|reset|\btoken\b|\bauth\b"#);
+
+    if let Some(e) = eps.iter().find(|e| !has_rate && e.kind != "html form" && e.kind != "express route" && !scope.aside(&e.file) && e.method.split(',').any(|m| m == "POST" || m == "ANY") && login_rx.is_match(&e.path).unwrap_or(false)) {
+        out.push(tf("TH-LOGIN-NO-LIMIT", "high", "CWE-307", "Login has no rate limit",
+            "An attacker can try thousands of passwords a minute against a real account.",
+            "Make someone wait after about 10 failed logins, counted for each visitor.", &e.file, e.line, "", None));
     }
 
+    // One finding for the whole app: the cure is one limit in front of everything.
+    let mut open: Vec<&EntryPoint> = Vec::new();
+    for ep in eps {
+        if ep.takes_input && !ep.auth && !has_rate && ep.kind != "html form" && !scope.aside(&ep.file) && INPUT_METHODS.iter().any(|m| ep.method.split(',').any(|x| x == *m)) && !login_rx.is_match(&ep.path).unwrap_or(false) && !open.iter().any(|o| o.path == ep.path && o.method == ep.method) { open.push(ep); }
+    }
+    if let Some(first) = open.first() {
+        let named: Vec<String> = open.iter().take(4).map(|e| format!("{} {}", e.method, e.path)).collect();
+        let title = if open.len() == 1 { format!("Public endpoint {} accepts input with no rate limit", named[0]) } else { format!("{} public endpoints accept input with no rate limit", open.len()) };
+        out.push(tf("TH-PUBLIC-NO-LIMIT", "medium", "CWE-770", &title,
+            &format!("Anyone on the internet can call {} as often as they like. Bots can flood it, run up your hosting bill and take the site down.{}", if open.len() == 1 { "this" } else { "these" }, if open.len() > 1 { format!(" They are {}{}.", named.join(", "), if open.len() > 4 { format!(" and {} more", open.len() - 4) } else { String::new() }) } else { String::new() }),
+            "Add a rate limit (in the app, or your host's firewall such as Vercel Firewall or AWS WAF) and require login if the data is private.",
+            &first.file, first.line, "", None));
+    }
+
+    let mut loaded: HashSet<String> = HashSet::new();
     let tag_rx = rx(r#"(?is)<(script|link)\b[^>]*>"#);
     let src_rx = rx(r#"(?:src|href)=["'](https?://[^"']+)"#);
     let host_rx = rx(r#"https?://([^/]+)"#);
@@ -283,15 +318,19 @@ pub fn extra_checks(files: &[String], texts: &HashMap<String, String>, eps: &[En
                 if src.contains("fonts.googleapis.com") {
                     continue;
                 }
+                // The same library on twenty pages is one thing to fix.
+                if !scope.aside(rel) && !loaded.insert(src.clone()) { continue; }
                 let line = line_of(text, m.start());
                 let host = host_rx.captures(&src).ok().flatten().and_then(|c| c.get(1).map(|x| x.as_str().to_string())).unwrap_or_default();
                 let is_script = kind == "script";
-                out.push(tf("TH-NO-SRI", if is_script { "high" } else { "low" }, "CWE-829",
+                let mut f = tf("TH-NO-SRI", if is_script { "medium" } else { "low" }, "CWE-829",
                     &format!("{} from {host} loaded without an integrity hash", if is_script { "Script" } else { "Stylesheet" }),
                     if is_script { "If that site is hacked, the attacker's code runs inside your page and can steal what visitors type." }
                     else { "If that site is hacked or changes the file, it can alter your page or track visitors." },
                     "Host the file yourself, or add an integrity=\"sha384-...\" hash with crossorigin=\"anonymous\".",
-                    rel, line, &tag.replace('\n', " "), if is_script { None } else { Some(vec![WAY_OUT.to_string()]) }));
+                    rel, line, &tag.replace('\n', " "), if is_script { None } else { Some(vec![WAY_OUT.to_string()]) });
+                if is_script && crate::sri::fits(&src) { f.fixer = Some("sri".into()); }
+                out.push(f);
             }
         }
         for (i, l) in lines.iter().enumerate() {
@@ -306,24 +345,29 @@ pub fn extra_checks(files: &[String], texts: &HashMap<String, String>, eps: &[En
                     "Set limits.fileSize and a fileFilter allow-list, store uploads outside the web root (for example a private S3 bucket) and give them random names.",
                     rel, i + 1, l, None));
             }
-            if rx(r#"request\.files"#).is_match(l).unwrap_or(false) || (rx(r#"\.save\("#).is_match(l).unwrap_or(false) && text.contains("request.files") && !text.contains("secure_filename")) {
-                if rx(r#"\.save\("#).is_match(l).unwrap_or(false) && !text.contains("secure_filename") {
-                    out.push(tf("TH-UPLOAD", "high", "CWE-434", "Uploaded file saved with its original name",
-                        "A name like ../../app.py can overwrite your code, and uploaded scripts may be run.",
-                        "Use secure_filename, check the type and size, and save outside the code folder.", rel, i + 1, l, None));
-                }
+            if ext == ".py" && text.contains("request.files") && !text.contains("secure_filename") && rx(r#"\.save\(.*\bfilename\b"#).is_match(l).unwrap_or(false) {
+                out.push(tf("TH-UPLOAD", "high", "CWE-434", "Uploaded file saved with its original name",
+                    "A name like ../../app.py can overwrite your code, and uploaded scripts may be run.",
+                    "Use secure_filename, check the type and size, and save outside the code folder.", rel, i + 1, l, None));
             }
             if rx(r#"move_uploaded_file\("#).is_match(l).unwrap_or(false) {
-                out.push(tf("TH-UPLOAD", "high", "CWE-434", "PHP file upload",
+                let mut f = tf("TH-UPLOAD", "high", "CWE-434", "PHP file upload",
                     "Uploaded .php files in a web folder can be run by visiting them.",
-                    "Check the type, rename with a random name and extension allow-list, and store outside the web root.", rel, i + 1, l, None));
+                    "Check the type, rename with a random name and extension allow-list, and store outside the web root.", rel, i + 1, l, None);
+                if rx(r#"(?i)getimagesize|finfo|mime_content_type|imagecreatefrom|in_array\([^)]*(ext|type)|(ext|type)\w*\s*[!=]==?\s*['"](jpe?g|png|gif|image)"#).is_match(text).unwrap_or(false) {
+                    f.sure = "check".into();
+                    f.why = "The code checks the file's type. Make sure that check can't be fooled by a second extension, and that the folder can't run scripts.".into();
+                }
+                out.push(f);
             }
-            if rx(r#"(curl|wget)[^|\n]*\|\s*(sudo\s+)?(sh|bash)\b"#).is_match(l).unwrap_or(false) {
+            // In a script or a build file it runs. In a program's text it is only words.
+            let runs = [".sh", ".bash", ".yml", ".yaml", ".toml"].contains(&ext.as_str()) || crate::scan::is_dockerfile(&basename(rel).to_lowercase()) || ["package.json", "Makefile"].contains(&basename(rel));
+            if runs && rx(r#"(curl|wget)[^|\n]*\|\s*(sudo\s+)?(sh|bash)\b"#).is_match(l).unwrap_or(false) {
                 out.push(tf("TH-PIPE-SHELL", "high", "CWE-494", "Script downloaded and run straight from the internet",
                     "Whoever controls that URL controls your server or build machine.",
                     "Download the file, check its hash or signature, then run it.", rel, i + 1, l, None));
             }
-            if rx(r#"(?i)(console\.(log|info|debug)|print|logger\.\w+|logging\.\w+)\(.*\b(password|passwd|secret|token|api_?key)\b"#).is_match(l).unwrap_or(false) {
+            if logs_a_secret(l, &ext) {
                 out.push(tf("TH-LOG-SECRET", "medium", "CWE-532", "Password, token or key written to the logs",
                     "Logs are copied to many places and read by many people; secrets in them leak.",
                     "Log the event, never the value.", rel, i + 1, l, None));
@@ -346,7 +390,9 @@ pub fn extra_checks(files: &[String], texts: &HashMap<String, String>, eps: &[En
             }
         }
         if ext == ".py" && rx(r#"\.run\("#).is_match(text).unwrap_or(false) && text.contains("Flask(") && !has_prod_server {
-            let line = lines.iter().position(|l| rx(r#"app\.run\("#).is_match(l).unwrap_or(false)).map(|i| i + 1).unwrap_or(0);
+            // In Flask's own documentation strings the same line is only an example.
+            let code = crate::scope::code_lines(text, &ext);
+            let line = lines.iter().enumerate().position(|(i, l)| code.get(i) == Some(&true) && rx(r#"^\s*\w+\.run\("#).is_match(l).unwrap_or(false)).map(|i| i + 1).unwrap_or(0);
             if line > 0 {
                 out.push(tf("TH-DEV-SERVER", "low", "CWE-497", "Flask development server used to serve the app",
                     "Flask's built-in server is for development: it reveals its version and is not hardened for public traffic.",
@@ -361,12 +407,14 @@ pub fn extra_checks(files: &[String], texts: &HashMap<String, String>, eps: &[En
         }
     }
 
-    if let Some(vercel) = files.iter().find(|f| basename(f) == "vercel.json") {
-        if !texts[vercel].contains("\"headers\"") {
+    let pages = files.iter().any(|f| [".html", ".htm"].contains(&extension(f).as_str()) && !scope.aside(f));
+    for vercel in files.iter().filter(|f| basename(f) == "vercel.json" && !scope.aside(f) && !f.contains("helperbot-hardening")) {
+        if pages && !texts[vercel].contains("\"headers\"") {
             out.push(tf("TH-DEPLOY-HEADERS", "low", "CWE-693", "Deployed pages have no security headers",
                 "Without Content-Security-Policy and frame-ancestors, other sites can frame your pages (clickjacking) and injected scripts are not limited.",
                 "Add a headers block to vercel.json: Content-Security-Policy, X-Frame-Options or frame-ancestors, Referrer-Policy, Permissions-Policy.",
                 vercel, 1, "", None));
+            break;
         }
     }
     out
@@ -394,8 +442,7 @@ pub fn analyse(root: &str) -> ThreatResult {
     let eps = find_entry_points(&files, &texts);
     let scope = crate::scope::Scope::of(&files);
     let eps: Vec<EntryPoint> = eps.into_iter().filter(|e| !scope.aside(&e.file)).collect();
-    let mut findings = scan::dedupe([base.findings.clone(), extra_checks(&files, &texts, &eps)].concat());
-    scope.sort(&mut findings);
+    let mut findings = base.findings.clone();
     // Reported apart by the caller; this map is about the running app.
     findings.retain(|f| f.counts());
     scan::sort_findings(&mut findings);

@@ -144,6 +144,8 @@ pub struct App {
     pub express: Option<(String, usize, String)>,
     pub flask: Option<(String, usize, String)>,
     pub fastapi: Option<(String, usize, String)>,
+    /// A handler class on Python's own http.server: (file, line, class name).
+    pub pyserver: Option<(String, usize, String)>,
     pub ports: BTreeSet<i64>,
     pub server: bool,
     pub dockerfiles: Vec<String>,
@@ -157,6 +159,7 @@ pub fn detect_app(texts: &HashMap<String, String>) -> App {
     let server_js = rx(r#"\b(createServer|express\(\)|fastify\(|new Koa\()"#);
     let flask = rx(r#"^\s*([A-Za-z_]\w*)\s*=\s*Flask\("#);
     let fastapi = rx(r#"^\s*([A-Za-z_]\w*)\s*(?::\s*FastAPI\s*)?=\s*FastAPI\("#);
+    let pyserver = rx(r#"^class\s+([A-Za-z_]\w*)\s*\((?:[\w.]+\s*,\s*)*(?:http\.server\.)?(?:Base|Simple)HTTPRequestHandler\s*\)\s*:"#);
     let port_py = rx(r#"\bport\s*=\s*(\d{2,5})"#);
     let server_py = rx(r#"Flask\(|FastAPI\(|BaseHTTPRequestHandler|uvicorn\.run|django"#);
     let expose = rx(r#"(?im)^\s*EXPOSE\s+(\d{2,5})"#);
@@ -196,6 +199,11 @@ pub fn detect_app(texts: &HashMap<String, String>) -> App {
                 if info.fastapi.is_none() {
                     if let Ok(Some(c)) = fastapi.captures(l) {
                         info.fastapi = Some((rel.clone(), i + 1, c[1].to_string()));
+                    }
+                }
+                if info.pyserver.is_none() {
+                    if let Ok(Some(c)) = pyserver.captures(l) {
+                        info.pyserver = Some((rel.clone(), i + 1, c[1].to_string()));
                     }
                 }
                 for c in port_py.captures_iter(l).flatten() {
@@ -245,11 +253,23 @@ pub struct Addition {
     pub fill_in: Vec<String>,
     #[serde(skip)]
     pub executable: bool,
-    /// How to connect it, for the copy with the changes applied: (file, anchor, code).
-    /// The code goes after the statement that starts on the first line containing the anchor;
-    /// an empty anchor means the end of the file.
+    /// How to connect it, for the copy with the changes applied: the file, the place in it, the code.
     #[serde(skip)]
-    pub wire: Option<(String, String, String)>,
+    pub wire: Vec<(String, Place, String)>,
+}
+
+/// Where in a file a connecting line goes.
+#[derive(Clone)]
+pub enum Place {
+    /// After the statement that starts on the first line containing this.
+    After(String),
+    /// Right above the first line containing this.
+    Before(String),
+    /// Above everything but a shebang and "use strict".
+    Top,
+    End,
+    /// The code is the whole new file.
+    Whole,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -263,7 +283,7 @@ fn addition(path: &str, content: String, title: &str, fixes: &[&str], mitigates:
         switch_on,
         fill_in,
         executable,
-        wire: None,
+        wire: vec![],
     }
 }
 
@@ -289,26 +309,20 @@ fn plan_additions(target: &str, findings: &[Finding], texts: &HashMap<String, St
     use crate::profile::Archetype;
     use crate::stack::Host;
     // A library or tool has example servers at most, so server files would only be clutter.
-    let runs = !matches!(arch, Archetype::Library | Archetype::CommandLine | Archetype::MobileDesktop | Archetype::Learning | Archetype::StaticSite);
+    let runs = !matches!(arch, Archetype::Library | Archetype::CommandLine | Archetype::MobileDesktop | Archetype::Learning | Archetype::StaticSite) || arch == Archetype::MobileDesktop && stack.serves;
     let own = host == Host::Own;
     let rules: HashSet<&str> = findings.iter().map(|f| f.rule.as_str()).collect();
     let mut adds: Vec<Addition> = Vec::new();
+    let perms = crate::headers::permissions(texts);
 
     for (rel, content) in fixer_new_files {
-        if rel.ends_with(fixers::SECURITY_FILE) {
+        if basename(rel).starts_with(fixers::SECURITY_STEM) {
             if let Some((app_file, line, var)) = &app.express {
-                let req = {
-                    // security file sits in the app's dir, so a sibling require
-                    let d = dirname(app_file);
-                    if d.is_empty() { format!("./{}", fixers::SECURITY_FILE) } else { format!("./{}", fixers::SECURITY_FILE) }
-                };
-                adds.push(addition(rel, content.clone(),
-                    "Security headers (helmet), login rate limiting, and the helper functions the suggested code fixes use",
+                let (first, then) = fixers::connect(app_file, texts, "helperbot", rel, &format!("helperbot({var});"));
+                adds.push(addition(rel, content.replace("__PERMISSIONS__", &perms),
+                    "Security headers, a limit on failed logins, and the helper functions the suggested code fixes use",
                     &["PRJ-NO-HEADERS", "PRJ-NO-RATELIMIT"], &[],
-                    vec![
-                        format!("In `{app_file}`, right after line {line} (`const {var} = express()`), add:\n\n  ```js\n  const helperbot = require('{req}'); helperbot({var});\n  ```"),
-                        "Install its two packages: `npm install helmet express-rate-limit`".to_string(),
-                    ], vec![], false));
+                    vec![format!("In `{app_file}`{}, and right after line {line} (`{var} = express()`), add:\n\n  ```js\n{}  {then}\n  ```", if first.is_empty() { "" } else { " with the other imports" }, if first.is_empty() { String::new() } else { format!("  {first}\n") })], vec![], false));
             }
         } else if basename(rel) == ".gitignore" {
             adds.push(addition(rel, content.clone(), "Keeps .env and other secret files out of git",
@@ -318,20 +332,33 @@ fn plan_additions(target: &str, findings: &[Finding], texts: &HashMap<String, St
         }
     }
 
+    // Nothing keeps a .env or a key file out of the next commit.
+    if !Path::new(target).join(".gitignore").exists() && !adds.iter().any(|a| a.path == ".gitignore") {
+        let has = |e: &[&str]| texts.keys().any(|f| e.contains(&crate::util::extension(f).as_str()));
+        let mut g = String::from("# Added by Helper Bot: keeps secrets and local files out of git\n.env\n.env.*\n!.env.example\n*.key\n*.p12\n*.pfx\nid_rsa*\n.DS_Store\n*.log\n");
+        if stack.packages.iter().any(|p| p.ecosystem == "npm") { g += "node_modules/\n"; }
+        if has(&[".py", ".ipynb"]) { g += "__pycache__/\n*.pyc\n.venv/\nvenv/\n.ipynb_checkpoints/\n"; }
+        if stack.hosting.iter().any(|h| h == "Vercel") { g += ".vercel/\n"; }
+        if stack.hosting.iter().any(|h| h == "Netlify") { g += ".netlify/\n"; }
+        if has(&[".tf"]) { g += ".terraform/\n*.tfstate\n*.tfstate.*\n"; }
+        if stack.packages.iter().any(|p| p.ecosystem == "cargo") { g += "/target/\n"; }
+        adds.push(addition(".gitignore", g, "Keeps secrets, caches and local files out of git", &[], &["SEC-ENV-COMMITTED"], vec![], vec![], false));
+    }
+
     if let Some((app_file, line, var)) = app.flask.as_ref().filter(|_| runs) {
         let rel = if dirname(app_file).is_empty() { "helperbot_security.py".to_string() } else { format!("{}/helperbot_security.py", dirname(app_file)) };
         let code = format!("from {} import harden\nharden({var})", py_import(target, app_file, "helperbot_security"));
-        adds.push(addition(&rel, FLASK_HELPER.to_string(), "Security headers and a login rate limit for the Flask app", &[], &[],
+        adds.push(addition(&rel, FLASK_HELPER.replace("__PERMISSIONS__", &perms), "Security headers and request limits for the Flask app", &["TH-PUBLIC-NO-LIMIT", "TH-LOGIN-NO-LIMIT"], &[],
             vec![format!("In `{app_file}`, right after line {line} (`{var} = Flask(...)`), add:\n\n  ```python\n  {}\n  ```", code.replace('\n', "\n  "))], vec![], false));
-        if let Some(a) = adds.last_mut() { a.wire = Some((app_file.clone(), format!("{var} = Flask("), code)); }
+        if let Some(a) = adds.last_mut() { a.wire.push((app_file.clone(), Place::After(format!("{var} = Flask(")), code)); }
     }
     if let Some((app_file, line, var)) = app.fastapi.as_ref().filter(|_| runs) {
         let rel = if dirname(app_file).is_empty() { "helperbot_security.py".to_string() } else { format!("{}/helperbot_security.py", dirname(app_file)) };
         if !adds.iter().any(|a| a.path == rel) {
             let code = format!("from {} import harden\nharden({var})", py_import(target, app_file, "helperbot_security"));
-            adds.push(addition(&rel, FASTAPI_HELPER.to_string(), "Security headers and a login rate limit for the FastAPI app", &[], &[],
+            adds.push(addition(&rel, FASTAPI_HELPER.replace("__PERMISSIONS__", &perms), "Security headers and request limits for the FastAPI app", &["TH-PUBLIC-NO-LIMIT", "TH-LOGIN-NO-LIMIT"], &[],
                 vec![format!("In `{app_file}`, after the `{var} = FastAPI(...)` that starts on line {line}, add:\n\n  ```python\n  {}\n  ```", code.replace('\n', "\n  "))], vec![], false));
-            if let Some(a) = adds.last_mut() { a.wire = Some((app_file.clone(), "FastAPI(".into(), code)); }
+            if let Some(a) = adds.last_mut() { a.wire.push((app_file.clone(), Place::After("FastAPI(".into()), code)); }
         }
     }
     if runs && stack.uses("Django") {
@@ -342,7 +369,7 @@ fn plan_additions(target: &str, findings: &[Finding], texts: &HashMap<String, St
             let code = format!("from {} import harden\nharden(globals())", py_import(target, f, "helperbot_security_settings"));
             adds.push(addition(&rel, DJANGO_HELPER.replace("from .helperbot_security_settings", &format!("from {}", py_import(target, f, "helperbot_security_settings"))), "Django's own security settings: safe cookies, headers and HTTPS-only rules when live", &[], &[],
                 vec![format!("At the very end of `{f}`, add:\n\n  ```python\n  {}\n  ```", code.replace('\n', "\n  "))], vec![], false));
-            if let Some(a) = adds.last_mut() { a.wire = Some(((*f).clone(), String::new(), code)); }
+            if let Some(a) = adds.last_mut() { a.wire.push(((*f).clone(), Place::End, code)); }
         }
     }
     if stack.uses("Next.js") && arch != Archetype::Library {
@@ -350,26 +377,38 @@ fn plan_additions(target: &str, findings: &[Finding], texts: &HashMap<String, St
         files.sort_by_key(|k| (k.matches('/').count(), k.as_str()));
         if let Some(f) = files.first().filter(|f| !texts[**f].contains("headers()") && !texts[**f].contains("headers:")) {
             let rel = if dirname(f).is_empty() { "helperbot-headers.mjs".to_string() } else { format!("{}/helperbot-headers.mjs", dirname(f)) };
-            adds.push(addition(&rel, NEXT_HEADERS.to_string(), "Security headers for every page of the Next.js app", &[], &["TH-DEPLOY-HEADERS"],
+            adds.push(addition(&rel, NEXT_HEADERS.replace("__PERMISSIONS__", &perms), "Security headers for every page of the Next.js app", &[], &["TH-DEPLOY-HEADERS"],
                 vec![format!("In `{f}`, inside the config object, add:\n\n  ```js\n  async headers() {{ return (await import('./helperbot-headers.mjs')).default; }},\n  ```")], vec![], false));
         }
     }
 
-    // Application-layer (L7) DoS hardening for Express: global rate limit, progressive
-    // slow-down, and slow-loris timeouts. Honest about not stopping a volumetric DDoS.
-    if let Some((app_file, line, var)) = app.express.as_ref().filter(|_| runs) {
-        let d = dirname(app_file);
-        let rel = if d.is_empty() { "helperbot-dos.js".to_string() } else { format!("{d}/helperbot-dos.js") };
+    // Request limits for Express. The security file above uses the same code to tell visitors apart.
+    let needs_limits = adds.iter().any(|a| basename(&a.path).starts_with(fixers::SECURITY_STEM));
+    if let Some((app_file, line, var)) = app.express.as_ref().filter(|_| runs || needs_limits) {
+        let rel = fixers::beside(app_file, fixers::LIMITS_STEM, fixers::is_module(app_file, texts));
+        let (first, then) = fixers::connect(app_file, texts, "dosProtect", &rel, &format!("dosProtect({var});"));
         adds.push(addition(&rel, EXPRESS_DOS.to_string(),
-            "Application-layer DoS protection: per-IP rate limit, progressive slow-down and slow-loris timeouts (not volumetric DDoS — see the notes)",
-            &[], &["TH-PUBLIC-NO-LIMIT"],
+            "Request limits: turns away an address that sends far more requests than a person would",
+            &["TH-PUBLIC-NO-LIMIT", "TH-LOGIN-NO-LIMIT"], &[],
             vec![
-                format!("In `{app_file}`, right after line {line} (`const {var} = express()`), add:\n\n  ```js\n  const dosProtect = require('./helperbot-dos'); dosProtect({var});\n  ```"),
-                format!("Cap request body size on your parsers, e.g. `{var}.use(express.json({{ limit: '100kb' }}));` (and the same `limit` on `express.urlencoded`)."),
-                format!("Where you call `{var}.listen(...)`, keep the server and guard it:\n\n  ```js\n  const server = {var}.listen(PORT);\n  dosProtect.guardServer(server);\n  ```"),
-                "Install its package: `npm install express-rate-limit` (optional: `express-slow-down` for progressive delays).".to_string(),
+                format!("In `{app_file}`{}, and right after line {line} (`{var} = express()`), add:\n\n  ```js\n{}  {then}\n  ```", if first.is_empty() { "" } else { " with the other imports" }, if first.is_empty() { String::new() } else { format!("  {first}\n") }),
+                format!("Where you call `{var}.listen(...)`, keep the server and guard it against connections that go quiet:\n\n  ```js\n  const server = {var}.listen(PORT);\n  dosProtect.guardServer(server);\n  ```"),
             ], vec![], false));
-        if let Some(a) = adds.last_mut() { a.wire = Some((app_file.clone(), format!("{var} = express("), format!("const dosProtect = require('./helperbot-dos'); dosProtect({var});"))); }
+        if fixers::can_connect(app_file) {
+            if let Some(a) = adds.last_mut() {
+                if !first.is_empty() { a.wire.push((app_file.clone(), Place::Top, first)); }
+                a.wire.push((app_file.clone(), Place::After(format!("{var} = express(")), then));
+            }
+        }
+    }
+
+    // A server written straight on Python's http.server has nothing in front of it at all.
+    if let Some((file, line, class)) = app.pyserver.as_ref().filter(|_| runs && app.flask.is_none() && app.fastapi.is_none()) {
+        let rel = if dirname(file).is_empty() { "helperbot_security.py".to_string() } else { format!("{}/helperbot_security.py", dirname(file)) };
+        let code = format!("from {} import harden\n\n@harden", py_import(target, file, "helperbot_security"));
+        adds.push(addition(&rel, PYSERVER_HELPER.replace("__PERMISSIONS__", &perms), "Security headers, request limits and time limits for the Python web server", &["TH-PUBLIC-NO-LIMIT", "TH-LOGIN-NO-LIMIT", "TH-VERSION"], &[],
+            vec![format!("In `{file}`, right above line {line} (`class {class}(...)`), add:\n\n  ```python\n  {}\n  ```", code.replace('\n', "\n  "))], vec![], false));
+        if let Some(a) = adds.last_mut() { a.wire.push((file.clone(), Place::Before(format!("class {class}(")), code)); }
     }
 
     let firewall_rules: Vec<String> = rules.iter().filter(|r| r.starts_with("INFRA-FIREWALL")).map(|s| s.to_string()).collect();
@@ -392,7 +431,7 @@ fn plan_additions(target: &str, findings: &[Finding], texts: &HashMap<String, St
     }
 
     if server && !own {
-        notes.push(if host == Host::Managed { format!("No firewall or nginx files: {} runs those for you.", stack.hosting.iter().find(|h| *h != "Docker Compose").map(String::as_str).unwrap_or("your host")) }
+        notes.push(if host == Host::Managed { format!("No firewall or nginx files: {} runs those for you.", stack.hosting.iter().filter(|h| *h != "Docker Compose" && *h != "nginx").min_by_key(|h| *h == "GitHub Pages").map(String::as_str).unwrap_or("your host")) }
             else { "No firewall or nginx files, because nothing here says where it runs. If you look after the server yourself, scan again and choose \"My own server\".".to_string() });
     }
     // Caddy, or nothing in front at all, has no use for nginx rules.
@@ -403,9 +442,9 @@ fn plan_additions(target: &str, findings: &[Finding], texts: &HashMap<String, St
             &[], &["TH-VERSION", "TH-DEV-SERVER", "TH-PUBLIC-NO-LIMIT"],
             vec!["Copy to `/etc/nginx/helperbot-http.conf` and add `include /etc/nginx/helperbot-http.conf;` inside `http { }`".to_string()],
             vec![], false));
-        adds.push(addition(&format!("{OUT}/nginx/helperbot-server.conf"), NGINX_SERVER.replace("__PORT__", &port.to_string()),
+        adds.push(addition(&format!("{OUT}/nginx/helperbot-server.conf"), NGINX_SERVER.replace("__PORT__", &port.to_string()).replace("__PERMISSIONS__", &perms),
             "nginx: security headers, rate + connection limits, slow-loris timeouts, and blocks requests for .env, .git and backups",
-            &[], &["PRJ-NO-HEADERS", "TH-PUBLIC-NO-LIMIT", "SEC-ENV-COMMITTED", "EXPOSED-FILE"],
+            &[], &["PRJ-NO-HEADERS", "TH-PUBLIC-NO-LIMIT", "TH-LOGIN-NO-LIMIT", "SEC-ENV-COMMITTED", "EXPOSED-FILE"],
             vec!["Copy to `/etc/nginx/helperbot-server.conf`, add `include /etc/nginx/helperbot-server.conf;` inside each `server { }`, then `nginx -t && systemctl reload nginx`".to_string()],
             vec![], false));
 
@@ -483,26 +522,59 @@ fn plan_additions(target: &str, findings: &[Finding], texts: &HashMap<String, St
             &[], &[], vec![], vec!["the contact address (security-contact@your-domain)".to_string()], false));
     }
 
-    if arch == Archetype::StaticSite {
-        let on = |h: &str| stack.hosting.iter().any(|x| x == h);
-        let plain = exists("index.html") && !eco.contains("npm");
-        if on("GitHub Pages") {
-            notes.push("GitHub Pages can't send security headers. If you need them, Netlify and Cloudflare Pages are free and can.".into());
-        } else if on("Vercel") {
-            adds.push(addition(&format!("{OUT}/static-site/vercel-headers.json"), VERCEL_HEADERS.to_string(), "Security headers for Vercel", &[], &["TH-DEPLOY-HEADERS", "TH-NO-SRI"],
-                vec![format!("Copy the `headers` list from `{OUT}/static-site/vercel-headers.json` into your `vercel.json`.")], vec![], false));
-        } else if (on("Netlify") || on("Cloudflare")) && plain {
-            // The host reads this file by itself, so there is nothing left to do.
-            adds.push(addition("_headers", STATIC_HEADERS.to_string(), "Security headers, read by your host on the next deploy", &[], &["TH-DEPLOY-HEADERS", "TH-NO-SRI"], vec![], vec![], false));
-        } else {
-            adds.push(addition(&format!("{OUT}/static-site/_headers"), STATIC_HEADERS.to_string(),
-                "Security headers for a static host (Netlify / Cloudflare Pages format)", &[], &["TH-DEPLOY-HEADERS", "TH-NO-SRI"],
-                vec!["Copy `_headers` into the folder your site is published from. Netlify and Cloudflare Pages read it by themselves.".to_string()], vec![], false));
+    // Headers for pages that a host serves as plain files.
+    let on = |h: &str| stack.hosting.iter().any(|x| x == h);
+    let has_pages = texts.keys().any(|f| [".html", ".htm"].contains(&crate::util::extension(f).as_str()) && !crate::stack::aside(f));
+    if has_pages && !matches!(arch, Archetype::Library | Archetype::CommandLine | Archetype::Learning) && !stack.uses("Next.js") {
+        let mut done = false;
+        let mut configs: Vec<&String> = texts.keys().filter(|f| basename(f) == "vercel.json" && !crate::stack::aside(f)).collect();
+        configs.sort_by_key(|f| (f.matches('/').count(), f.as_str()));
+        for f in configs.into_iter().take(3) {
+            done = true;
+            let dir = dirname(f);
+            let built = real.iter().any(|p| p.ecosystem == "npm" && p.dir == dir) || texts[f].contains("buildCommand");
+            let policy = crate::headers::policy(texts, &dir, built);
+            match crate::headers::vercel(&texts[f], &crate::headers::wanted(&policy.text, &perms)) {
+                crate::headers::Vercel::Fine => notes.push(format!("`{f}` already sends the security headers that matter, so nothing was added.")),
+                crate::headers::Vercel::CantAdd => notes.push(format!("`{f}` uses the older `routes` setting, which Vercel doesn't allow together with `headers`. Move to `rewrites` and `redirects` first, then scan again.")),
+                crate::headers::Vercel::New { text, added } => {
+                    let rel = if dir.is_empty() { format!("{OUT}/vercel.json") } else { format!("{OUT}/{}/vercel.json", dir.replace('/', "-")) };
+                    if added.iter().any(|h| h.starts_with("Content")) { if let Some(b) = &policy.because { notes.push(format!("About the Content-Security-Policy for `{f}`: {b}.")); } }
+                    adds.push(addition(&rel, text.clone(), &format!("Your `{f}` with {} security header{} added", added.len(), if added.len() == 1 { "" } else { "s" }), &["TH-DEPLOY-HEADERS"], &[],
+                        vec![format!("Replace `{f}` with `{rel}`. It is your own file plus: {}. Everything you had is still there.", added.join(", "))], vec![], false));
+                    if let Some(a) = adds.last_mut() { a.wire.push((f.clone(), Place::Whole, text)); }
+                }
+            }
+        }
+        let own_headers = texts.iter().any(|(f, t)| basename(f) == "_headers" || (basename(f) == "netlify.toml" && t.contains("[[headers]]"))) || exists("_headers");
+        if !done && !own_headers && (on("Netlify") || on("Cloudflare")) {
+            done = true;
+            let dir = crate::headers::publish_dir(texts).unwrap_or_default();
+            let built = eco.contains("npm");
+            let policy = crate::headers::policy(texts, &dir, built);
+            let file = crate::headers::static_file(&crate::headers::wanted(&policy.text, &perms));
+            if !built && exists(&if dir.is_empty() { "index.html".to_string() } else { format!("{dir}/index.html") }) {
+                // The host reads this file by itself, so there is nothing left to do.
+                adds.push(addition(&if dir.is_empty() { "_headers".to_string() } else { format!("{dir}/_headers") }, file, "Security headers, read by your host on the next deploy", &["TH-DEPLOY-HEADERS"], &[], vec![], vec![], false));
+            } else {
+                adds.push(addition(&format!("{OUT}/static-site/_headers"), file, "Security headers for a static host (Netlify / Cloudflare Pages format)", &[], &["TH-DEPLOY-HEADERS"],
+                    vec!["Copy `_headers` into the folder your site is published from (with most build tools: `public/`). The host reads it by itself.".to_string()], vec![], false));
+            }
+        }
+        if !done && !own_headers && arch == Archetype::StaticSite {
+            if on("GitHub Pages") {
+                notes.push("GitHub Pages can't send security headers. If you need them, Netlify and Cloudflare Pages are free and can.".into());
+            } else {
+                let policy = crate::headers::policy(texts, "", eco.contains("npm"));
+                adds.push(addition(&format!("{OUT}/static-site/_headers"), crate::headers::static_file(&crate::headers::wanted(&policy.text, &perms)),
+                    "Security headers for a static host (Netlify / Cloudflare Pages format)", &[], &["TH-DEPLOY-HEADERS"],
+                    vec!["Copy `_headers` into the folder your site is published from. Netlify and Cloudflare Pages read it by themselves.".to_string()], vec![], false));
+            }
         }
     }
     // The checklist comes last, so it can say truthfully what the files above already cover.
     if arch != Archetype::Generic {
-        let measures = fitting_measures(arch, &adds);
+        let measures = fitting_measures(arch, stack.serves, &adds);
         adds.push(addition(&format!("{OUT}/blue-team-measures.md"), crate::profile::measures_markdown(arch, &measures),
             &format!("Security checklist for this kind of project ({})", arch.label().to_lowercase()), &[], &[], vec![], vec![], false));
     }
@@ -510,10 +582,14 @@ fn plan_additions(target: &str, findings: &[Finding], texts: &HashMap<String, St
 }
 
 /// The checklist for this kind of project, with "a file covers this" only where one does.
-fn fitting_measures(arch: crate::profile::Archetype, adds: &[Addition]) -> Vec<crate::profile::Measure> {
+fn fitting_measures(arch: crate::profile::Archetype, serves: bool, adds: &[Addition]) -> Vec<crate::profile::Measure> {
     let any = |ws: &[&str]| adds.iter().any(|a| ws.iter().any(|w| a.path.contains(w)));
-    let (limits, headers, deps) = (any(&["helperbot-dos.js", "helperbot.security.js", "helperbot_security.py", "helperbot-server.conf"]), any(&["helperbot.security.js", "helperbot_security", "helperbot-server.conf", "_headers", "helperbot-headers", "vercel-headers"]), any(&["dependabot", "dependency-audit"]));
+    let (limits, headers, deps) = (any(&["helperbot-dos.", "helperbot.security.", "helperbot_security.py", "helperbot-server.conf"]), any(&["helperbot.security.", "helperbot_security", "helperbot-server.conf", "_headers", "helperbot-headers", "vercel.json"]), any(&["dependabot", "dependency-audit"]));
     let mut m = crate::profile::measures(arch);
+    // A phone app or a data project with a server of its own needs that server guarded too.
+    if serves && matches!(arch, crate::profile::Archetype::MobileDesktop | crate::profile::Archetype::DataMl) {
+        for mut x in crate::profile::measures(crate::profile::Archetype::WebApp) { if m.iter().any(|y| y.title == x.title) || x.title.starts_with("HTTPS") && m.iter().any(|y| y.title.starts_with("HTTPS")) { continue; } x.title = format!("Its server: {}", x.title[..1].to_lowercase() + &x.title[1..]); m.push(x); }
+    }
     for x in m.iter_mut().filter(|x| x.kind == "added") {
         let t = format!("{} {}", x.title, x.detail).to_lowercase();
         let covered = if t.contains("security.md") || arch == crate::profile::Archetype::Generic { true } else if t.contains("rate") || t.contains("throttle") { limits } else if t.contains("header") || t.contains("content-security") { headers } else { deps };
@@ -526,21 +602,37 @@ fn fitting_measures(arch: crate::profile::Archetype, adds: &[Addition]) -> Vec<c
     m
 }
 
-/// Put `code` after the statement that starts on the first line containing `anchor`.
-fn wire_in(text: &str, anchor: &str, code: &str) -> Option<String> {
+/// Put connecting `code` into a file.
+fn wire_in(text: &str, place: &Place, code: &str) -> Option<String> {
     let mut lines: Vec<String> = text.split('\n').map(String::from).collect();
-    if anchor.is_empty() { return Some(format!("{}\n\n{code}\n", text.trim_end())); }
-    let start = lines.iter().position(|l| l.contains(anchor) && !l.trim_start().starts_with(['#', '/', '*']))?;
-    let (mut depth, mut end) = (0i32, None);
-    for (i, l) in lines.iter().enumerate().skip(start).take(200) {
-        depth += l.matches(['(', '[', '{']).count() as i32 - l.matches([')', ']', '}']).count() as i32;
-        if depth <= 0 { end = Some(i); break; }
-    }
-    let end = end?;
-    let pad: String = lines[start].chars().take_while(|c| c.is_whitespace()).collect();
-    let cr = if lines[start].ends_with('\r') { "\r" } else { "" };
-    for (k, l) in code.lines().enumerate() { lines.insert(end + 1 + k, format!("{pad}{l}{cr}")); }
+    let comment = |l: &str| l.trim_start().starts_with(['#', '/', '*']);
+    let find = |lines: &[String], a: &str| lines.iter().position(|l| l.contains(a) && !comment(l));
+    let (at, pad) = match place {
+        Place::Whole => return Some(code.to_string()),
+        Place::End => return Some(format!("{}\n\n{code}\n", text.trim_end())),
+        Place::Top => (lines.iter().take_while(|l| { let t = l.trim(); l.starts_with("#!") || t.starts_with("'use strict'") || t.starts_with("\"use strict\"") }).count(), String::new()),
+        Place::Before(a) => { let i = find(&lines, a)?; (i, lines[i].chars().take_while(|c| c.is_whitespace()).collect()) }
+        Place::After(a) => {
+            let start = find(&lines, a)?;
+            let (mut depth, mut end) = (0i32, None);
+            for (i, l) in lines.iter().enumerate().skip(start).take(200) {
+                depth += l.matches(['(', '[', '{']).count() as i32 - l.matches([')', ']', '}']).count() as i32;
+                if depth <= 0 { end = Some(i); break; }
+            }
+            (end? + 1, lines[start].chars().take_while(|c| c.is_whitespace()).collect())
+        }
+    };
+    let cr = if lines.first().is_some_and(|l| l.ends_with('\r')) { "\r" } else { "" };
+    for (k, l) in code.lines().enumerate() { lines.insert(at + k, if l.is_empty() { cr.to_string() } else { format!("{pad}{l}{cr}") }); }
     Some(lines.join("\n"))
+}
+
+/// An edited file that no longer reads as what it was is worse than no edit.
+fn still_reads(rel: &str, old: &str, new: &str) -> bool {
+    match crate::util::extension(rel).as_str() {
+        ".json" => serde_json::from_str::<serde_json::Value>(new).is_ok() || serde_json::from_str::<serde_json::Value>(old).is_err(),
+        e => crate::trace::mistakes(new, e).unwrap_or(0) <= crate::trace::mistakes(old, e).unwrap_or(0),
+    }
 }
 
 fn outside(rule: &str) -> bool {
@@ -681,7 +773,8 @@ pub fn run_full(project: &str, out: Option<&str>, in_place: bool, profile_overri
     // Per-line suggestions (what to change), computed but never applied.
     let mut per_line: HashMap<String, String> = HashMap::new();
     {
-        let mut scratch = fixers::scratch_ctx(deps.clone());
+        let some: HashMap<String, String> = findings.iter().filter(|f| f.fixer.is_some() && f.line > 0).filter_map(|f| Some((f.file.clone(), texts.get(&f.file)?.clone()))).collect();
+        let mut scratch = fixers::scratch_ctx(&some, deps.clone());
         for f in &findings {
             if let Some(fx) = f.fixer.as_deref().and_then(fixers::line_fixer) {
                 if f.line > 0 && texts.contains_key(&f.file) {
@@ -698,19 +791,40 @@ pub fn run_full(project: &str, out: Option<&str>, in_place: bool, profile_overri
 
     let fixer_new_files: Vec<(String, String)> = ctx.new_files.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
     let mut notes: Vec<String> = Vec::new();
-    let plan = plan_additions(&target, &findings, &texts, &app, &fixer_new_files, arch, &stack, host, &mut notes);
+    let planned = plan_additions(&target, &findings, &texts, &app, &fixer_new_files, arch, &stack, host, &mut notes);
+    // Every file is checked before anything is connected to it. A web address is fine if the project uses that site already.
+    let web = rx(r"https?://[\w.-]+");
+    let known: HashSet<String> = texts.values().flat_map(|t| web.find_iter(t).flatten().map(|m| m.as_str().to_string()).collect::<Vec<_>>()).collect();
+    let mut refused: Vec<(String, String)> = Vec::new();
+    let mut plan: Vec<Addition> = Vec::new();
+    for a in planned {
+        let body = if a.path.ends_with("vercel.json") || a.path.ends_with("_headers") {
+            web.replace_all(&a.content, |c: &fancy_regex::Captures| if known.contains(&c[0]) || &c[0] == "https://fonts.gstatic.com" { String::new() } else { c[0].to_string() }).into_owned()
+        } else { a.content.clone() };
+        let one: HashMap<String, String> = [(a.path.clone(), body)].into_iter().collect();
+        let check = guard::check(&make_patch(&HashMap::new(), &one), &HashSet::new(), &[], 5000, 0.7);
+        if check.passed { plan.push(a); } else { refused.push((a.path.clone(), format!("failed the safety check: {}", check.reasons.join("; ")))); }
+    }
     // The same edits, plus the lines that connect the added files, for whoever wants them applied to a copy.
     let mut applied: HashMap<String, String> = if patch_guard.passed { edits.clone() } else { HashMap::new() };
     let mut connected: Vec<String> = Vec::new();
     for a in &plan {
-        if Path::new(&target).join(&a.path).exists() { continue; } // it will be skipped, so don't connect to it
-        if let Some((file, anchor, code)) = &a.wire {
-            // Never connect a file whose package isn't declared: the app wouldn't start.
-            if a.path.ends_with("helperbot-dos.js") && !applied.iter().any(|(k, v)| basename(k) == "package.json" && v.contains("express-rate-limit")) && !deps.contains("express-rate-limit") { continue; }
-            let now = applied.get(file).or_else(|| texts.get(file));
-            if let Some(new) = now.and_then(|t| wire_in(t, anchor, code)) { applied.insert(file.clone(), new); connected.push(a.path.clone()); }
-        }
+        if a.wire.is_empty() || Path::new(&target).join(&a.path).exists() { continue; } // it will be skipped, so don't connect to it
+        let mut new: HashMap<String, String> = HashMap::new();
+        let ok = a.wire.iter().all(|(file, place, code)| {
+            let now = new.get(file).or_else(|| applied.get(file)).or_else(|| texts.get(file));
+            match now.and_then(|t| wire_in(t, place, code)) { Some(t) => { new.insert(file.clone(), t); true } None => false }
+        });
+        if ok { applied.extend(new); connected.push(a.path.clone()); }
     }
+    // The security file is connected by the suggested edits themselves.
+    let spoiled: Vec<String> = applied.iter().filter(|(f, t)| !still_reads(f, texts.get(*f).map(String::as_str).unwrap_or(""), t)).map(|(f, _)| f.clone()).collect();
+    for f in spoiled {
+        notes.push(format!("The changes to `{f}` were left out of the ready-made copy, because the file no longer read correctly with them. Make those by hand."));
+        applied.remove(&f);
+        connected.retain(|c| !plan.iter().any(|a| a.path == *c && a.wire.iter().any(|w| w.0 == f)));
+    }
+    if applied.values().any(|t| t.contains("helperbot.requireAdmin,")) { notes.push("Admin pages in the ready-made copy now open only for a signed-in user whose `role` is `admin`. If your app stores that differently, change `requireAdmin` in the added security file first, or admins are locked out too.".into()); }
     let env = rx(r#"process\.env\.([A-Z][A-Z0-9_]*)|os\.environ(?:\.get\(|\[)["']([A-Z][A-Z0-9_]*)"#);
     let mut settings: Vec<String> = applied.iter().flat_map(|(f, t)| {
         let old = texts.get(f).cloned().unwrap_or_default();
@@ -726,16 +840,10 @@ pub fn run_full(project: &str, out: Option<&str>, in_place: bool, profile_overri
     let mut written: Vec<String> = Vec::new();
     let mut created_dirs: Vec<String> = Vec::new();
     let mut added: Vec<Addition> = Vec::new();
-    let mut skipped: Vec<(String, String)> = Vec::new();
+    let mut skipped: Vec<(String, String)> = refused;
     for a in &plan {
         if Path::new(&target).join(&a.path).exists() {
             skipped.push((a.path.clone(), "a file already exists there; left untouched".into()));
-            continue;
-        }
-        let one: HashMap<String, String> = [(a.path.clone(), a.content.clone())].into_iter().collect();
-        let check = guard::check(&make_patch(&HashMap::new(), &one), &HashSet::new(), &[], 5000, 0.7);
-        if !check.passed {
-            skipped.push((a.path.clone(), format!("failed the safety check: {}", check.reasons.join("; "))));
             continue;
         }
         match create_file(&target, &a.path, &a.content, &mut created_dirs) {
@@ -873,7 +981,7 @@ pub fn run_full(project: &str, out: Option<&str>, in_place: bool, profile_overri
             detection: detection.clone(),
             arch_slug: arch.slug().to_string(),
             arch_label: arch.label().to_string(),
-            measures: fitting_measures(arch, &added),
+            measures: fitting_measures(arch, stack.serves, &added),
             notes: notes.clone(),
             applied: applied.clone(),
             connected: connected.clone(),
@@ -982,8 +1090,11 @@ pub fn project_deps(root: &str) -> HashSet<String> {
 
 // ---------------- report ----------------
 
-pub fn example(rule: &str) -> Option<&'static str> {
-    examples().into_iter().find(|(k, _)| *k == rule).map(|(_, v)| v)
+/// What the fixed line could look like.
+pub fn example(f: &Finding) -> Option<String> {
+    // Their own line, with only the address changed.
+    if f.rule == "PY-BIND-ALL" && f.snippet.contains("0.0.0.0") { return Some(f.snippet.trim().replace("0.0.0.0", "127.0.0.1")); }
+    examples().into_iter().find(|(k, _)| *k == f.rule).map(|(_, v)| v.to_string())
 }
 
 struct ReportCtx<'a> {
@@ -1019,6 +1130,7 @@ pub fn blind_words(b: &crate::trace::Blind) -> Vec<String> {
     let many = |n: usize, one: &str, more: &str| format!("{n} {}", if n == 1 { one } else { more });
     let mut v = vec![if b.followed > 0 { format!("We followed values through {}.", many(b.followed, "file", "files")) } else { "There was no code here whose values we can follow.".into() }];
     if b.by_line > 0 { v.push(format!("{} could only be read line by line, so a problem spread over several lines may be missed.", many(b.by_line, "file", "files"))); }
+    if b.in_pages > 0 { v.push(format!("{} scripts written into {}. There we list only what we can prove.", many(b.in_pages, "page has", "pages have"), if b.in_pages == 1 { "it" } else { "them" })); }
     if b.cut_short { v.push("The project is large, so we stopped following values before the end.".into()); }
     if !b.unread.is_empty() { v.push(format!("There are no rules yet for {}.", b.unread.iter().map(|(l, n)| format!("{l} ({})", many(*n, "file", "files"))).collect::<Vec<_>>().join(", "))); }
     if b.too_big > 0 { v.push(format!("{} too big to read.", many(b.too_big, "file was", "files were"))); }
@@ -1164,7 +1276,7 @@ fn render_report(c: &ReportCtx) -> String {
             l.push(format!("- **How to fix:** {}", f.fix));
             if let Some(ref sug) = f.suggested {
                 l.push(format!("- **Suggested line:** `{}`", sug.chars().take(200).collect::<String>()));
-            } else if let Some(ex) = example(&f.rule) {
+            } else if let Some(ex) = example(f) {
                 l.push("- **Example:**".into());
                 l.push(String::new());
                 l.push("```".into());

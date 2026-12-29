@@ -3,23 +3,43 @@ use crate::model::Finding;
 use crate::util::{basename, dirname, rx};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-pub const SECURITY_FILE: &str = "helperbot.security.js";
-pub const SECURITY_JS: &str = r#"// Added by Helper Bot. Review before deploying.
-// To undo: delete this file and the one "helperbot" require line in your app.
+pub const SECURITY_STEM: &str = "helperbot.security.";
+pub const LIMITS_STEM: &str = "helperbot-dos.";
+pub const SECURITY_JS: &str = r#"// Added by Helper Bot: security headers and a login limit for an Express app. Needs no packages.
+// Undo: delete this file and the "helperbot" line in your app.
+'use strict';
 const path = require('path');
+const { visitor, counter } = require('./helperbot-dos');
 
-let helmet = null;
-let rateLimit = null;
-try { helmet = require('helmet'); } catch (e) { console.warn('[helperbot] security headers off: run npm install helmet'); }
-try { rateLimit = require('express-rate-limit'); } catch (e) { console.warn('[helperbot] rate limit off: run npm install express-rate-limit'); }
+const HEADERS = {
+  'X-Content-Type-Options': 'nosniff',
+  'X-Frame-Options': 'SAMEORIGIN',
+  'Referrer-Policy': 'strict-origin-when-cross-origin',
+  'Permissions-Policy': '__PERMISSIONS__',
+  'Cross-Origin-Opener-Policy': 'same-origin-allow-popups',
+  'Content-Security-Policy': "frame-ancestors 'self'; base-uri 'self'; object-src 'none'",
+};
+const LOGIN = /login|signin|sign-in|signup|register|reset|password|auth/i;
+const WINDOW_MS = 15 * 60 * 1000;
 
 function helperbot(app) {
   app.disable('x-powered-by');
-  if (helmet) app.use(helmet());
-  if (rateLimit) {
-    const authLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 10, standardHeaders: true, legacyHeaders: false });
-    app.use(['/login', '/signup', '/register', '/reset', '/api/login', '/api/auth'], authLimiter);
-  }
+  const failed = counter(10, WINDOW_MS);
+  const failedHere = counter(500, WINDOW_MS); // still holds when someone makes up a new address for every guess
+  app.use((req, res, next) => {
+    for (const name of Object.keys(HEADERS)) if (!res.getHeader(name)) res.setHeader(name, HEADERS[name]);
+    if (req.secure || req.headers['x-forwarded-proto'] === 'https') res.setHeader('Strict-Transport-Security', 'max-age=2592000');
+    if (req.method !== 'POST' || !LOGIN.test(req.path)) return next();
+    const { who, hop } = visitor(req);
+    if (failed.full(who) || failedHere.full(hop)) return res.status(429).set('Retry-After', '900').send('Too many attempts. Please try again in 15 minutes.');
+    // Only failed logins count, so people who share an address don't lock each other out.
+    res.on('finish', () => {
+      const back = res.statusCode >= 300 && res.statusCode < 400 && /login|signin|sign-in|error/i.test(String(res.getHeader('location') || ''));
+      const page = res.statusCode === 200 && /text\/html/.test(String(res.getHeader('content-type') || ''));
+      if ([400, 401, 403, 422].includes(res.statusCode) || back || page) { failed.add(who); failedHere.add(hop); }
+    });
+    return next();
+  });
 }
 
 // Allows the request only when the logged-in user has the admin role.
@@ -112,8 +132,8 @@ impl Ctx {
 }
 
 /// A throwaway Ctx with no files, for computing one-line suggestions.
-pub fn scratch_ctx(deps: HashSet<String>) -> Ctx {
-    Ctx::new(&HashMap::new(), deps)
+pub fn scratch_ctx(files: &HashMap<String, String>, deps: HashSet<String>) -> Ctx {
+    Ctx::new(files, deps)
 }
 
 fn to_env_name(name: &str) -> String {
@@ -187,6 +207,7 @@ fn wrap_req(line: &str, func: &str, once: bool) -> Option<String> {
 }
 
 fn fx_escape_html(line: &str, f: &Finding, ctx: &mut Ctx) -> Option<String> {
+    if !can_connect(&f.file) { return None; }
     if line.contains("helperbot.escapeHtml") {
         return None;
     }
@@ -196,6 +217,7 @@ fn fx_escape_html(line: &str, f: &Finding, ctx: &mut Ctx) -> Option<String> {
 }
 
 fn fx_safe_path(line: &str, f: &Finding, ctx: &mut Ctx) -> Option<String> {
+    if !can_connect(&f.file) { return None; }
     if line.contains("helperbot.safeFileName") {
         return None;
     }
@@ -215,9 +237,12 @@ fn fx_cors(line: &str, _f: &Finding, ctx: &mut Ctx) -> Option<String> {
     }
 }
 
-fn fx_cookie(line: &str, _f: &Finding, _ctx: &mut Ctx) -> Option<String> {
+fn fx_cookie(line: &str, f: &Finding, ctx: &mut Ctx) -> Option<String> {
     let step1 = rx(r#"httpOnly\s*:\s*false"#).replace_all(line, "httpOnly: true").into_owned();
-    let step2 = rx(r#"secure\s*:\s*false"#).replace_all(&step1, "secure: process.env.NODE_ENV === 'production'").into_owned();
+    // express-session sends no cookie at all when it thinks the connection isn't HTTPS, which is what it thinks
+    // behind a host's proxy. "auto" goes by the connection, so nobody is locked out.
+    let session = line.contains("session(") || ctx.files.get(&f.file).is_some_and(|l| l[f.line.saturating_sub(15).min(l.len())..f.line.min(l.len())].iter().any(|x| x.contains("session(")));
+    let step2 = rx(r#"secure\s*:\s*false"#).replace_all(&step1, if session { "secure: 'auto'" } else { "secure: process.env.NODE_ENV === 'production'" }).into_owned();
     if step2 != line {
         Some(step2)
     } else {
@@ -245,7 +270,7 @@ fn fx_secret_env(line: &str, f: &Finding, ctx: &mut Ctx) -> Option<String> {
 }
 
 fn fx_admin_guard(line: &str, f: &Finding, ctx: &mut Ctx) -> Option<String> {
-    if line.contains("requireAdmin") {
+    if line.contains("requireAdmin") || !can_connect(&f.file) {
         return None;
     }
     let new = rx(r#"(\.(?:get|post|put|patch|delete|all)\(\s*(['"`])/(?:api/)?admin[^'"`]*\2\s*,\s*)"#)
@@ -280,6 +305,7 @@ pub fn line_fixer(name: &str) -> Option<LineFixer> {
         "secret_env" => fx_secret_env,
         "admin_guard" => fx_admin_guard,
         "hide_stack" => fx_hide_stack,
+        "sri" => |line, _, _| crate::sri::add(line),
         _ => return None,
     })
 }
@@ -313,84 +339,56 @@ fn rel_path(from_dir: &str, target: &str) -> String {
     parts.join("/")
 }
 
-fn insert_requires(ctx: &mut Ctx, app_file: &str, app_idx: usize, app_var: &str) -> String {
-    let sec_path = if dirname(app_file).is_empty() {
-        SECURITY_FILE.to_string()
-    } else {
-        format!("{}/{}", dirname(app_file), SECURITY_FILE)
-    };
-    ctx.new_files.set(&sec_path, SECURITY_JS);
-    let req = rel_require(app_file, &sec_path);
+/// `import x from` files can't call require(), and the other way round.
+pub fn is_module(file: &str, texts: &HashMap<String, String>) -> bool {
+    let ext = crate::util::extension(file);
+    if ext == ".mjs" { return true; }
+    if ext == ".cjs" { return false; }
+    let mut dir = dirname(file);
+    loop {
+        let p = if dir.is_empty() { "package.json".to_string() } else { format!("{dir}/package.json") };
+        if let Some(t) = texts.get(&p) { if serde_json::from_str::<serde_json::Value>(t).is_ok_and(|v| v["type"] == "module") { return true; } break; }
+        if dir.is_empty() { break; }
+        dir = dirname(&dir);
+    }
+    texts.get(file).is_some_and(|t| rx(r#"(?m)^\s*import\s+[^(]*from\s*['"]"#).is_match(t).unwrap_or(false) && !rx(r"(?m)^\s*(const|let|var)\s.*=\s*require\(").is_match(t).unwrap_or(false))
+}
+
+/// The path of an added file next to the app: `.cjs` where a plain `.js` would be read as a module.
+pub fn beside(app_file: &str, stem: &str, module: bool) -> String {
+    let name = format!("{stem}{}", if module { "cjs" } else { "js" });
+    if dirname(app_file).is_empty() { name } else { format!("{}/{name}", dirname(app_file)) }
+}
+
+/// A TypeScript build doesn't carry plain files along, so there the owner connects it.
+pub fn can_connect(file: &str) -> bool { ![".ts", ".tsx", ".mts", ".cts"].contains(&crate::util::extension(file).as_str()) }
+
+/// The lines that load an added file and use it: (what goes with the imports, what goes after the app).
+pub fn connect(file: &str, texts: &HashMap<String, String>, name: &str, added: &str, call: &str) -> (String, String) {
+    let req = rel_require(file, added);
+    if is_module(file, texts) { (format!("import {name} from '{req}'; // added by Helper Bot"), format!("{call} // added by Helper Bot")) }
+    else { (String::new(), format!("const {name} = require('{req}'); {call} // added by Helper Bot")) }
+}
+
+fn insert_requires(ctx: &mut Ctx, app_file: &str, app_idx: usize, app_var: &str, texts: &HashMap<String, String>) -> String {
+    let module = is_module(app_file, texts);
+    let sec_path = beside(app_file, SECURITY_STEM, module);
+    ctx.new_files.set(&sec_path, &if module { SECURITY_JS.replace("./helperbot-dos", "./helperbot-dos.cjs") } else { SECURITY_JS.to_string() });
+    if !can_connect(app_file) { return sec_path; }
+    let top = |lines: &[String]| lines.iter().take_while(|l| { let t = l.trim(); l.starts_with("#!") || t.starts_with("'use strict'") || t.starts_with("\"use strict\"") }).count();
+    let (first, then) = connect(app_file, texts, "helperbot", &sec_path, &format!("helperbot({app_var});"));
     if let Some(lines) = ctx.files.get_mut(app_file) {
-        lines.insert(app_idx + 1, format!("const helperbot = require('{req}'); helperbot({app_var}); // added by Helper Bot"));
+        let pad: String = lines[app_idx].chars().take_while(|c| c.is_whitespace()).collect();
+        lines.insert(app_idx + 1, format!("{pad}{then}"));
+        if !first.is_empty() { let at = top(lines); lines.insert(at, first); }
     }
     let targets: Vec<String> = ctx.need_security.iter().filter(|r| r.as_str() != app_file).cloned().collect();
     for rel in targets {
         let req = rel_require(&rel, &sec_path);
-        if let Some(lines) = ctx.files.get_mut(&rel) {
-            let last_req = lines
-                .iter()
-                .take(40)
-                .enumerate()
-                .filter(|(_, l)| rx(r#"require\(|^import "#).is_match(l).unwrap_or(false))
-                .map(|(i, _)| i as i64)
-                .last()
-                .unwrap_or(-1);
-            lines.insert((last_req + 1) as usize, format!("const helperbot = require('{req}'); // added by Helper Bot"));
-        }
+        let line = if is_module(&rel, texts) { format!("import helperbot from '{req}'; // added by Helper Bot") } else { format!("const helperbot = require('{req}'); // added by Helper Bot") };
+        if let Some(lines) = ctx.files.get_mut(&rel) { let at = top(lines); lines.insert(at, line); }
     }
     sec_path
-}
-
-fn add_package_deps(ctx: &mut Ctx, app_file: &str) {
-    let pkg_rel = if dirname(app_file).is_empty() { "package.json".to_string() } else { format!("{}/package.json", dirname(app_file)) };
-    if !ctx.files.contains_key(&pkg_rel) {
-        return;
-    }
-    let joined = ctx.files[&pkg_rel].join("\n");
-    let deps: HashMap<String, String> = serde_json::from_str::<serde_json::Value>(&joined)
-        .ok()
-        .and_then(|v| v.get("dependencies").cloned())
-        .and_then(|d| d.as_object().map(|o| o.iter().map(|(k, v)| (k.clone(), v.as_str().unwrap_or("").to_string())).collect()))
-        .unwrap_or_default();
-    let wanted = [("helmet", "^8.0.0"), ("express-rate-limit", "^7.4.0")];
-    let add: Vec<(&str, &str)> = wanted.iter().filter(|(k, _)| !deps.contains_key(*k)).copied().collect();
-    if add.is_empty() {
-        return;
-    }
-    let lines = ctx.files.get_mut(&pkg_rel).unwrap();
-    let start = match lines.iter().position(|l| rx(r#"\s*"dependencies"\s*:\s*\{"#).is_match(l).unwrap_or(false)) {
-        Some(s) => s,
-        None => return,
-    };
-    let end = match (start..lines.len()).find(|&i| rx(r#"\s*\}"#).is_match(&lines[i]).unwrap_or(false)) {
-        Some(e) => e,
-        None => return,
-    };
-    let last = end.saturating_sub(1);
-    let indent = if last > start {
-        rx(r#"^\s*"#).find(&lines[last]).ok().flatten().map(|m| m.as_str().to_string()).unwrap_or_else(|| "    ".into())
-    } else {
-        "    ".into()
-    };
-    if last > start && !lines[last].trim_end().ends_with(',') {
-        let t = lines[last].trim_end().to_string();
-        lines[last] = t + ",";
-    }
-    let n = add.len();
-    let newlines: Vec<String> = add
-        .iter()
-        .enumerate()
-        .map(|(i, (k, v))| format!("{indent}\"{k}\": \"{v}\"{}", if i < n - 1 { "," } else { "" }))
-        .collect();
-    for (off, nl) in newlines.into_iter().enumerate() {
-        lines.insert(end + off, nl);
-    }
-    ctx.applied.push(Applied {
-        finding: "(dependencies)".into(),
-        fixer: "package_deps".into(),
-        note: format!("added {} to {pkg_rel}; run npm install", add.iter().map(|(k, _)| *k).collect::<Vec<_>>().join(", ")),
-    });
 }
 
 /// files: rel -> text. Returns (new_files_map rel->text, ctx).
@@ -406,7 +404,7 @@ pub fn apply_fixes(files: &HashMap<String, String>, findings: &[Finding], approv
             by_line.entry((f.file.clone(), f.line)).or_default().push(f.clone());
         } else if fixer == "security_middleware" {
             ctx.need_middleware = true;
-            ctx.applied.push(Applied { finding: f.id.clone(), fixer: fixer.into(), note: format!("added helmet and login rate limiting in {SECURITY_FILE}") });
+            ctx.applied.push(Applied { finding: f.id.clone(), fixer: fixer.into(), note: format!("added security headers and a login limit in {SECURITY_STEM}js") });
         } else if fixer == "gitignore_env" {
             ctx.gitignore = true;
             ctx.applied.push(Applied { finding: f.id.clone(), fixer: fixer.into(), note: "added .env to .gitignore".into() });
@@ -431,22 +429,10 @@ pub fn apply_fixes(files: &HashMap<String, String>, findings: &[Finding], approv
     }
 
     if ctx.need_middleware || !ctx.need_security.is_empty() {
-        let express = rx(r#"\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*express\(\s*\)"#);
-        let mut found: Option<(String, usize, String)> = None;
-        let mut file_keys: Vec<String> = ctx.files.keys().cloned().collect();
-        file_keys.sort();
-        'o: for rel in &file_keys {
-            for (i, l) in ctx.files[rel].iter().enumerate() {
-                if let Ok(Some(c)) = express.captures(l) {
-                    found = Some((rel.clone(), i, c.get(1).map(|m| m.as_str().to_string()).unwrap_or_default()));
-                    break 'o;
-                }
-            }
-        }
+        let found = crate::harden::detect_app(files).express.map(|(f, line, var)| (f, line - 1, var));
         if let Some((af, idx, var)) = found {
             ctx.need_security.insert(af.clone());
-            insert_requires(&mut ctx, &af, idx, &var);
-            add_package_deps(&mut ctx, &af);
+            insert_requires(&mut ctx, &af, idx, &var, files);
         } else {
             ctx.skipped.push(Skipped { finding: "(middleware)".into(), reason: "no express() app found to attach middleware to".into() });
         }

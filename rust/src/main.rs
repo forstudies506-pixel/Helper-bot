@@ -58,9 +58,12 @@ fn cmd_scan(args: &[String]) -> i32 {
         return 0;
     }
     println!("\nScanned {} files with {} rules.", res.files_scanned, res.rules);
-    for f in &res.findings {
-        println!("[{:8}] {}  ->  {}", f.severity.to_uppercase(), f.title, f.loc());
+    for f in res.findings.iter().filter(|f| f.cleared.is_none() && !f.aside) {
+        println!("[{:8}] {}  ->  {}{}", f.severity.to_uppercase(), f.title, f.loc(), match f.sure.as_str() { "confirmed" => "  (confirmed)", "check" => "  (check by hand)", _ => "" });
     }
+    let (out, aside) = (res.findings.iter().filter(|f| f.cleared.is_some()).count(), res.findings.iter().filter(|f| f.aside && f.cleared.is_none()).count());
+    if out > 0 { println!("\n{out} more looked dangerous and turned out harmless on a second look."); }
+    if aside > 0 { println!("{aside} more in tests, docs, examples and copied libraries. They don't count."); }
     let c = &res.counts;
     println!("\nScore: {}/100   critical: {}  high: {}  medium: {}  low: {}", res.score, c.critical, c.high, c.medium, c.low);
     0

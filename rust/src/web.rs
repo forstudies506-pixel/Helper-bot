@@ -102,7 +102,7 @@ fn limits() -> Limits {
     Limits {
         max_repo_mb: env_usize("HELPERBOT_MAX_REPO_MB", 200) as u64,
         max_files: env_usize("HELPERBOT_MAX_FILES", 20000),
-        clone_timeout: env_usize("HELPERBOT_CLONE_TIMEOUT", 90) as u64,
+        clone_timeout: env_usize("HELPERBOT_CLONE_TIMEOUT", 600) as u64,
         job_ttl: env_usize("HELPERBOT_JOB_TTL", 3600) as u64,
         per_ip_per_hour: env_usize("HELPERBOT_RATE", 12),
         max_queue: env_usize("HELPERBOT_MAX_QUEUE", 20),
@@ -200,8 +200,10 @@ fn du(path: &Path) -> (u64, usize) {
 /// Fetch recent history too, since that is where deleted keys survive. If that is too big or too
 /// slow, fall back to the latest files alone rather than failing.
 fn clone(spec: &Spec, dest: &Path, lim: &Limits) -> Result<(String, String), String> {
-    let depth = env_usize("HELPERBOT_HISTORY", 500).max(1);
-    if depth > 1 {
+    // All of the history if it fits, else the latest part of it, else the files alone.
+    let most = env_usize("HELPERBOT_HISTORY", 1_000_000).max(1);
+    for depth in [most, 500] {
+        if depth <= 1 || depth > most { continue; }
         match clone_at(spec, dest, lim, depth) {
             Err(CloneError::TooBig(_)) => { let _ = std::fs::remove_dir_all(dest); }
             Err(CloneError::Other(e)) => return Err(e),
@@ -322,7 +324,7 @@ fn brief(f: &Finding) -> Value {
         "severity": f.severity, "title": f.title, "file": f.file, "line": f.line, "cwe": f.cwe,
         "explain": f.explain, "fix": f.fix, "suggested": f.suggested.as_deref().map(secrets::redact),
         "snippet": f.snippet.chars().take(200).collect::<String>(),
-        "mitigated_by": f.mitigated_by, "example": harden::example(&f.rule),
+        "mitigated_by": f.mitigated_by, "example": harden::example(f),
         "rotate": f.rule.starts_with("SEC-") || f.rule.starts_with("GITLEAKS"),
         "sure": if f.sure == "confirmed" || f.sure == "check" { f.sure.as_str() } else { "likely" }, "why": f.why,
         "route": f.route.iter().take(8).collect::<Vec<_>>(),
@@ -442,7 +444,7 @@ fn run_detect(jobs: Jobs, id: String, spec: Spec) {
     let mut found = secrets::Leaks::default();
     // This is a fresh clone, so any .env in it was committed, whatever .gitignore says.
     secrets::scan_files(&src_str, false, &mut found);
-    let history = secrets::scan_history(&src_str, Duration::from_secs(env_usize("HELPERBOT_HISTORY_SECONDS", 40) as u64), &mut found);
+    let history = secrets::scan_history(&src_str, Duration::from_secs(env_usize("HELPERBOT_HISTORY_SECONDS", 1200) as u64), &mut found);
     let leaks = found.finish();
     let _ = std::fs::remove_dir_all(src.join(".git"));
     show("leaks", live::leaks(&src, &leaks, history.commits));
@@ -558,11 +560,10 @@ fn token() -> String {
 }
 
 fn client_ip(req: &tiny_http::Request) -> String {
-    for h in req.headers() {
-        if h.field.equiv("X-Forwarded-For") {
-            return h.value.as_str().split(',').next().unwrap_or("").trim().to_string();
-        }
-    }
+    let header = |n: &'static str| req.headers().iter().find(|h| h.field.equiv(n)).map(|h| h.value.as_str().to_string());
+    // Render sits behind Cloudflare, which writes this one itself. Anyone can add to X-Forwarded-For.
+    if let Some(ip) = header("CF-Connecting-IP") { return ip.trim().to_string(); }
+    if let Some(list) = header("X-Forwarded-For") { return list.split(',').next().unwrap_or("").trim().to_string(); }
     req.remote_addr().map(|a| a.ip().to_string()).unwrap_or_else(|| "unknown".into())
 }
 

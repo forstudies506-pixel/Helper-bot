@@ -35,7 +35,7 @@ fn scanner_matches_reference_findings() {
         assert!(rules.contains(want), "missing rule {want}");
     }
     // One fewer than the reference tool, which took hashing a password (`.update(req.body.password)`) for a MongoDB update.
-    assert_eq!(r.findings.len(), 32, "shop demo should yield 32 findings");
+    assert_eq!(r.findings.len(), 33, "shop demo should yield 33 findings");
     // One more than the reference tool: its AWS key is the published sample, so it counts as medium.
     assert_eq!(r.score, 19);
 }
@@ -202,4 +202,68 @@ fn recognises_projects_and_gives_only_steps_that_fit() {
             assert_eq!(r.applied["app/main.py"], "from fastapi import FastAPI\napp = FastAPI(\n    title=\"x\",\n)\nfrom .helperbot_security import harden\nharden(app)\n");
         }
     }
+}
+
+fn project(name: &str, files: &[(&str, &str)]) -> (PathBuf, harden::HardenResult) {
+    let root = tmp(&format!("p-{name}")).join(name);
+    for (rel, text) in files { let p = root.join(rel); fs::create_dir_all(p.parent().unwrap()).unwrap(); fs::write(p, text).unwrap(); }
+    let out = tmp(&format!("o-{name}"));
+    let r = harden::run(root.to_str().unwrap(), Some(out.to_str().unwrap()), false).unwrap();
+    (root, r)
+}
+fn added<'a>(r: &'a harden::HardenResult, path: &str) -> &'a str { &r.added.iter().find(|a| a.path == path).unwrap_or_else(|| panic!("no {path} in {:?}", r.added.iter().map(|a| &a.path).collect::<Vec<_>>())).content }
+
+/// A one-line package.json once came out broken, and the ready-made copy could not start.
+#[test]
+fn an_express_app_needs_no_packages_and_keeps_its_own_style() {
+    let pkg = r#"{ "name": "s", "private": true, "main": "server.js", "dependencies": { "express": "^4.21.0" } }"#;
+    let (_, r) = project("cjs", &[("package.json", pkg), ("server.js", "'use strict';\nconst express = require('express');\nconst app = express();\napp.post('/login', (req, res) => res.json({}));\napp.listen(3000);\n")]);
+    assert!(!r.applied.contains_key("package.json"));
+    let js = &r.applied["server.js"];
+    let (limits, headers) = (js.find("require('./helperbot-dos.js'); dosProtect(app);").unwrap(), js.find("require('./helperbot.security.js'); helperbot(app);").unwrap());
+    assert!(js.find("express();").unwrap() < limits && limits < headers);
+    let esm = r#"{ "name": "s", "private": true, "type": "module", "dependencies": { "express": "^4.21.0" } }"#;
+    let (_, r) = project("esm", &[("package.json", esm), ("server.js", "import express from 'express';\nexport function make() {\n  const app = express();\n  app.post('/login', (req, res) => res.json({}));\n  return app;\n}\n")]);
+    let js = &r.applied["server.js"];
+    assert!(js.starts_with("import dosProtect from './helperbot-dos.cjs';") && !js.contains("require("), "{js}");
+    assert!(js.contains("\n  dosProtect(app);") && js.contains("\n  helperbot(app);"));
+    assert!(added(&r, "helperbot.security.cjs").contains("require('./helperbot-dos.cjs')"));
+    // A TypeScript build doesn't carry plain files along, so the owner connects those.
+    let (_, r) = project("ts", &[("package.json", pkg), ("src/server.ts", "import express from 'express';\nconst app = express();\napp.post('/login', (req, res) => res.json({}));\n")]);
+    assert!(r.applied.is_empty() && r.added.iter().any(|a| a.path == "src/helperbot-dos.cjs" && !a.switch_on.is_empty()));
+}
+
+/// Following the old advice replaced the site's own policy with a weaker one.
+#[test]
+fn headers_are_added_to_what_the_site_has() {
+    let own = r#"{ "headers": [{ "source": "/(.*)", "headers": [{ "key": "Content-Security-Policy", "value": "default-src 'self'; frame-ancestors 'none'" }, { "key": "Referrer-Policy", "value": "same-origin" }] }] }"#;
+    let (_, r) = project("site", &[("web/index.html", "<h1>Hi</h1><script src=\"a.js\"></script>"), ("web/a.js", "navigator.geolocation.getCurrentPosition(x => x);\n"), ("web/vercel.json", own)]);
+    let new = &r.applied["web/vercel.json"];
+    assert!(new.contains("default-src 'self'; frame-ancestors 'none'") && new.contains("same-origin") && !new.contains("strict-origin"));
+    assert!(new.contains("geolocation=(self)") && new.contains("nosniff") && !new.contains("X-Frame-Options"));
+    assert_eq!(added(&r, "helperbot-hardening/web/vercel.json"), new);
+    // Scanned again with that file in place, there is nothing left to say about it.
+    let (_, r) = project("site2", &[("web/index.html", "<h1>Hi</h1>"), ("web/vercel.json", new)]);
+    assert!(r.applied.is_empty() && r.notes.iter().any(|n| n.contains("already sends")));
+}
+
+/// What the threat map knows must reach the score and the report.
+#[test]
+fn a_bare_python_server_gets_limits() {
+    let app = "from http.server import BaseHTTPRequestHandler, HTTPServer\n\nclass Api(BaseHTTPRequestHandler):\n    def do_POST(self):\n        n = int(self.headers['Content-Length'])\n        self.rfile.read(n)\n        if self.path == '/run':\n            self.send_response(200)\n            self.end_headers()\n\nHTTPServer(('', 8000), Api).serve_forever()\n";
+    let (_, r) = project("bare", &[("server.py", app)]);
+    assert!(r.findings.iter().any(|f| f.rule == "TH-PUBLIC-NO-LIMIT" && f.status == "switch_on"), "{:?}", r.findings.iter().map(|f| &f.rule).collect::<Vec<_>>());
+    assert!(r.applied["server.py"].contains("from helperbot_security import harden\n\n@harden\nclass Api("));
+    assert!(r.scores.before < r.scores.switched_on);
+    assert!(!added(&r, "helperbot_security.py").contains("__PERMISSIONS__"));
+}
+
+#[test]
+fn an_edit_that_no_longer_reads_is_dropped() {
+    assert!(helperbot::trace::mistakes("const a = 1;", ".js") == Some(0) && helperbot::trace::mistakes("const a = ;{", ".js").unwrap() > 0);
+    // The example keeps the rest of their line.
+    let (_, r) = project("bind", &[("app.py", "from flask import Flask\napp = Flask(__name__)\napp.run(host=\"0.0.0.0\", port=5000, debug=False)\n")]);
+    let f = r.findings.iter().find(|f| f.rule == "PY-BIND-ALL").unwrap();
+    assert_eq!(harden::example(f).unwrap(), "app.run(host=\"127.0.0.1\", port=5000, debug=False)");
+    assert!(added(&r, ".gitignore").contains(".env\n"));
 }

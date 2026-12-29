@@ -31,13 +31,15 @@ pub struct Blind {
     pub open_total: usize,
     /// Source files in languages there are no rules for: (language, how many).
     pub unread: Vec<(String, usize)>,
+    /// Pages with scripts written into them, where only proven problems are listed.
+    pub in_pages: usize,
     /// Too big to read.
     pub too_big: usize,
     /// Ran out of time before following everything.
     pub cut_short: bool,
 }
 
-struct Out { hits: Vec<(Bad, String, usize, Vec<Step>, bool, &'static str)>, spots: HashMap<(String, usize, Bad), (u8, Callers)>, text: HashSet<usize>, covered: HashSet<String>, late: bool }
+struct Out { raws: HashMap<(String, usize), engine::Raw>, hits: Vec<(Bad, String, usize, Vec<Step>, bool, &'static str)>, spots: HashMap<(String, usize, Bad), (u8, Callers)>, text: HashSet<usize>, covered: HashSet<String>, late: bool }
 #[derive(Clone, Copy, PartialEq)]
 enum Callers { None, Fixed, Other }
 
@@ -77,7 +79,19 @@ fn work(files: &[&String], texts: &HashMap<String, String>, marks: &HashMap<Stri
     };
     let spots = eng.spots.iter().map(|(k, s)| ((name(k.0), k.1 as usize, k.2), (*s, callers(k)))).collect();
     late |= eng.late;
-    Out { hits, spots, text, covered, late }
+    let raws = eng.raws.iter().map(|(k, r)| ((name(k.0), k.1 as usize), (**r).clone())).collect();
+    Out { raws, hits, spots, text, covered, late }
+}
+
+/// How many places a real parser can't make sense of. None for a language it doesn't read.
+pub fn mistakes(text: &str, ext: &str) -> Option<usize> {
+    let (tree, _) = lower::parse(text, ext)?;
+    let (mut n, mut stack) = (0, vec![tree.root_node()]);
+    while let Some(x) = stack.pop() {
+        if x.is_error() || x.is_missing() { n += 1; }
+        if x.has_error() { for i in 0..x.child_count() { if let Some(c) = x.child(i as u32) { stack.push(c); } } }
+    }
+    Some(n)
 }
 
 /// These rules look for words that belong inside text or a page.
@@ -91,13 +105,15 @@ pub fn second_look(files: &[String], texts: &HashMap<String, String>, scope: &cr
     let own: Vec<&String> = files.iter().filter(|f| !scope.aside(f) && lower::lang_of(&extension(f)).is_some()).collect();
     let mut marks: HashMap<String, Vec<(usize, usize, usize, usize)>> = HashMap::new();
     for (i, f) in findings.iter().enumerate() { if f.span.1 > f.span.0 && !may_sit_in_text(&f.rule) { marks.entry(f.file.clone()).or_default().push((i, f.line, f.span.0, f.span.1)); } }
-    let limit = Duration::from_secs(std::env::var("HELPERBOT_TRACE_SECONDS").ok().and_then(|v| v.parse().ok()).unwrap_or(40));
+    let limit = Duration::from_secs(std::env::var("HELPERBOT_TRACE_SECONDS").ok().and_then(|v| v.parse().ok()).unwrap_or(900));
     // Deeply nested code needs a deep stack; this one is only used as far as it is touched.
     let out = std::thread::scope(|s| std::thread::Builder::new().stack_size(128 << 20).spawn_scoped(s, || work(&own, texts, &marks, limit)).ok().and_then(|h| h.join().ok()));
     let mut blind = Blind { cut_short: true, ..Blind::default() };
     let Some(out) = out else { return blind };
     blind.cut_short = out.late;
     blind.followed = out.covered.len();
+    let inline = crate::util::rx(r"(?is)<script\b(?![^>]*\bsrc\s*=)(?![^>]*json)[^>]*>(?:(?!</script>).){300,}?");
+    blind.in_pages = files.iter().filter(|f| !scope.aside(f) && matches!(extension(f).as_str(), ".html" | ".htm") && inline.is_match(&texts[*f]).unwrap_or(true)).count();
     blind.by_line = files.iter().filter(|f| !scope.aside(f) && !out.covered.contains(*f) && [".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".py", ".php", ".java", ".kt", ".rb", ".erb", ".go", ".cs"].contains(&extension(f).as_str())).count();
 
     // The best evidence for each spot: proven before suspected, then the shortest route.
@@ -128,7 +144,17 @@ pub fn second_look(files: &[String], texts: &HashMap<String, String>, scope: &cr
         else if s & (UNKNOWN | PARAM) == 0 { rule_out(f, "The value is cleaned, checked or turned into a number before it gets here."); }
         else if s & UNKNOWN == 0 && *callers == Callers::Fixed { f.sure = "check".into(); f.why = "Every call we found passes a fixed or cleaned value. It becomes a hole if anyone passes in something a visitor typed.".into(); }
         else if s & UNKNOWN == 0 { f.why = "It depends on what is passed to this function. We found no call that passes visitor input.".into(); if f.severity == "critical" { f.severity = "high".into(); } }
-        else { f.why = "We couldn't trace where this value comes from.".into(); if f.severity == "critical" { f.severity = "high".into(); } }
+        else {
+            f.why = "We couldn't trace where this value comes from.".into();
+            if f.severity == "critical" { f.severity = "high".into(); }
+            // Name the parts, so nobody has to hunt for them. Where the code escapes the rest, these are probably known to be safe.
+            if let Some(r) = out.raws.get(&(f.file.clone(), f.line)).filter(|r| bad == Bad::Html && !r.names.is_empty()) {
+                let names: Vec<String> = r.names.iter().take(6).map(|n| format!("`{n}`")).collect();
+                let more = if r.names.len() > 6 { " and more" } else { "" };
+                if r.escapes && !r.unclear { f.sure = "check".into(); f.why = format!("The rest is escaped, a number or fixed text. Only {}{more} go{} in as {}. Make sure a visitor can't choose {}, or escape {} too.", names.join(", "), if names.len() == 1 { "es" } else { "" }, if names.len() == 1 { "it is" } else { "they are" }, if names.len() == 1 { "it" } else { "them" }, if names.len() == 1 { "it" } else { "them" }); }
+                else { f.why = format!("We couldn't trace {}{more}. Check that a visitor can't choose {}.", names.join(", "), if names.len() == 1 { "it" } else { "them" }); }
+            }
+        }
     }
     let had: HashSet<(String, usize, String)> = findings.iter().filter(|f| f.cleared.is_none()).map(|f| (f.file.clone(), f.line, f.cwe.clone())).collect();
     for ((file, line, bad), (steps, weak, lang)) in best {

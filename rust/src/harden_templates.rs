@@ -1,108 +1,204 @@
 // Templates for the files the hardening agent adds. Included into harden.rs.
 // Plain raw strings: braces are literal. Variable slots use __TOKEN__ replaced at build time.
 
-pub const FLASK_HELPER: &str = r#""""Added by Helper Bot. Security headers and a small login rate limit for a Flask app.
+pub const FLASK_HELPER: &str = r##""""Added by Helper Bot. Security headers and request limits for a Flask app. Needs no packages.
 
 Switch it on with two lines right after you create your app:
 
     from helperbot_security import harden
     harden(app)
 
-Undo: delete this file and those two lines.
-The rate limit is counted per process; behind several workers, use Flask-Limiter with Redis.
+What it does: sends the headers browsers need to protect your visitors, makes someone who keeps
+failing to log in wait, and turns away an address that sends far more requests than a person would.
+Limits are counted inside each process. Undo: delete this file and the lines that use it.
 """
+import ipaddress
+import threading
 import time
-from collections import defaultdict, deque
+from collections import deque
 
-from flask import abort, request
+from flask import request
 
-LOGIN_PATHS = ("/login", "/signin", "/signup", "/register", "/reset", "/api/login", "/api/auth")
-_attempts = defaultdict(deque)
+HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "SAMEORIGIN",
+    "Referrer-Policy": "strict-origin-when-cross-origin",
+    "Permissions-Policy": "__PERMISSIONS__",
+    "Content-Security-Policy": "frame-ancestors 'self'; base-uri 'self'; object-src 'none'",
+}
+
+LOGIN_WORDS = ("login", "signin", "sign-in", "signup", "register", "reset", "token", "auth", "password")
+FILES = (".css", ".js", ".mjs", ".map", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".svg", ".ico", ".woff", ".woff2", ".ttf", ".mp4", ".webm")
+_seen = {}
+_lock = threading.Lock()
 
 
-def harden(app, login_limit=10, window_seconds=900):
+def visitor(peer, get_header):
+    """Who is asking, and the proxy that says so.
+
+    Behind a host such as Render or Heroku every request arrives from the host's own private address.
+    Counting by that address would treat all visitors as one person, so the address the host wrote
+    down is used instead. A request straight from the internet can't claim to be someone else.
+    """
+    try:
+        private = ipaddress.ip_address(peer).is_private
+    except ValueError:
+        private = True
+    if not private:
+        return _group(peer), peer
+    hops = [h.strip() for h in (get_header("X-Forwarded-For") or "").split(",") if h.strip()]
+    who = get_header("CF-Connecting-IP") or get_header("X-Real-IP") or (hops[0] if hops else peer)
+    return _group(who.strip()), hops[-1] if hops else peer
+
+
+def _group(address):
+    """One home has a whole block of IPv6 addresses, so count the block."""
+    try:
+        ip = ipaddress.ip_address(address)
+        return str(ipaddress.ip_network((address, 64), strict=False)) if ip.version == 6 else address
+    except ValueError:
+        return address[:60]
+
+
+def _count(key, window):
+    now = time.monotonic()
+    times = _seen.get(key)
+    if times is None:
+        if len(_seen) > 20000:
+            for old in list(_seen)[:5000]:
+                del _seen[old]
+        times = _seen[key] = deque()
+    while times and now - times[0] > window:
+        times.popleft()
+    return times
+
+
+def _full(key, limit, window):
+    with _lock:
+        return len(_count(key, window)) >= limit
+
+
+def _add(key, window):
+    with _lock:
+        _count(key, window).append(time.monotonic())
+
+
+def _too_many(who, hop, path, method, per_minute, login_limit, login_window):
+    """True when this request should wait."""
+    if path.lower().endswith(FILES):
+        return False
+    if _full(("all", who), per_minute, 60):
+        return True
+    _add(("all", who), 60)
+    if method == "POST" and any(w in path.lower() for w in LOGIN_WORDS):
+        # The second limit still holds when someone makes up a new address for every guess.
+        return _full(("login", who), login_limit, login_window) or _full(("logins", hop), login_limit * 50, login_window)
+    return False
+
+
+def _failed_login(who, hop, path, method, status, went_to, is_page, login_window):
+    """Only failed logins count, so people who share an address don't lock each other out."""
+    if method != "POST" or not any(w in path.lower() for w in LOGIN_WORDS):
+        return
+    back = 300 <= status < 400 and any(w in (went_to or "").lower() for w in ("login", "signin", "sign-in", "error"))
+    if status in (400, 401, 403, 422) or back or (status == 200 and is_page):
+        _add(("login", who), login_window)
+        _add(("logins", hop), login_window)
+
+
+def harden(app, per_minute=600, login_limit=10, login_window=900):
     @app.before_request
-    def _helperbot_login_limit():
-        if request.method != "POST" or not request.path.startswith(LOGIN_PATHS):
+    def _helperbot_limit():
+        if request.endpoint == "static":
             return None
-        if len(_attempts) > 10000:
-            _attempts.clear()
-        now = time.monotonic()
-        seen = _attempts[request.remote_addr or "unknown"]
-        while seen and now - seen[0] > window_seconds:
-            seen.popleft()
-        if len(seen) >= login_limit:
-            abort(429)
-        seen.append(now)
+        who, hop = visitor(request.remote_addr or "", request.headers.get)
+        if _too_many(who, hop, request.path, request.method, per_minute, login_limit, login_window):
+            return {"error": "Too many requests. Please wait a little."}, 429, {"Retry-After": "60"}
         return None
 
     @app.after_request
     def _helperbot_headers(response):
-        response.headers.setdefault("X-Content-Type-Options", "nosniff")
-        response.headers.setdefault("X-Frame-Options", "DENY")
-        response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
-        response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+        if response.status_code != 429:
+            who, hop = visitor(request.remote_addr or "", request.headers.get)
+            _failed_login(who, hop, request.path, request.method, response.status_code, response.headers.get("Location"), response.mimetype == "text/html", login_window)
+        for name, value in HEADERS.items():
+            response.headers.setdefault(name, value)
         return response
 
     return app
-"#;
+"##;
 
-pub const EXPRESS_DOS: &str = r#"// Added by Helper Bot — application-layer (L7) DoS hardening for an Express app.
+pub const EXPRESS_DOS: &str = r##"// Added by Helper Bot: request limits for an Express app. Needs no packages.
 //
-// What this does: caps how fast any one address can hit your routes, slows abusive
-// clients down as they approach the limit, and drops connections that open and then
-// stall (slow-loris). It raises the cost of abuse and stops a single misbehaving
-// client from taking you down.
+// What it does: turns away an address that sends far more requests than a person would, and hangs up on
+// connections that open and then go quiet. That stops one misbehaving visitor from taking the site down.
+// What it can't do: stop a flood big enough to fill your connection. A CDN or firewall in front has to
+// take that (Cloudflare, AWS Shield, Vercel Firewall). See helperbot-hardening/ddos-and-dos.md.
 //
-// What this does NOT do: stop a large volumetric DDoS. A flood big enough to saturate
-// your bandwidth has to be absorbed upstream by a CDN / WAF (Cloudflare, AWS Shield +
-// WAF, Vercel Firewall). See helperbot-hardening/ddos-and-dos.md for that side.
-//
-// Switch on: see the report. Undo: delete this file and the lines that use it.
+// Limits are counted inside each process. Undo: delete this file and the lines that use it.
+'use strict';
+const net = require('net');
 
-let rateLimit = null, slowDown = null;
-try { rateLimit = require('express-rate-limit'); }
-catch (e) { console.warn('[helperbot] global rate limit OFF — run: npm install express-rate-limit'); }
-try { slowDown = require('express-slow-down'); }
-catch (e) { /* optional: npm install express-slow-down to enable progressive delays */ }
+const MAX_PER_MIN = Number(process.env.HELPERBOT_RATE_MAX || 600); // requests per visitor per minute
+const FILES = /\.(css|m?js|map|png|jpe?g|gif|webp|avif|svg|ico|woff2?|ttf|mp4|webm)$/i;
+const PRIVATE = /^(::ffff:)?(10\.|127\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)|^::1$|^f[cd]|^fe80:/i;
 
-const WINDOW_MS = 60 * 1000;
-const MAX_PER_MIN = Number(process.env.HELPERBOT_RATE_MAX || 120); // requests per address per minute
+// Who is asking. Behind a host such as Render or Heroku every request arrives from the host's own
+// private address. Counting by that would treat all visitors as one person, so the address the host
+// wrote down is used instead. A request straight from the internet can't claim to be someone else.
+function visitor(req) {
+  const peer = (req.socket && req.socket.remoteAddress) || '';
+  if (peer && !PRIVATE.test(peer)) return { who: group(peer), hop: peer };
+  const hops = String(req.headers['x-forwarded-for'] || '').split(',').map((h) => h.trim()).filter(Boolean);
+  const who = req.headers['cf-connecting-ip'] || req.headers['x-real-ip'] || hops[0] || peer;
+  return { who: group(String(who).trim()), hop: hops[hops.length - 1] || peer };
+}
 
-// Mount global rate limiting (and progressive slow-down, if installed) on every route.
+// One home has a whole block of IPv6 addresses, so count the block.
+function group(address) {
+  if (net.isIPv6(address) && !/^::ffff:/i.test(address)) return address.split(':').slice(0, 4).join(':');
+  return address.replace(/^::ffff:/i, '').slice(0, 60);
+}
+
+// A counter that forgets: add() notes one, full() says whether the limit has been reached.
+function counter(limit, windowMs) {
+  const seen = new Map();
+  const recent = (key) => {
+    const now = Date.now();
+    let c = seen.get(key);
+    if (!c || now - c.since > windowMs) {
+      c = { since: now, n: 0 };
+      if (seen.size > 20000) seen.delete(seen.keys().next().value); // a flood of addresses can't fill the memory
+      seen.set(key, c);
+    }
+    return c;
+  };
+  return { add: (key) => { recent(key).n += 1; }, full: (key) => recent(key).n >= limit };
+}
+
 function dosProtect(app) {
-  if (rateLimit) {
-    app.use(rateLimit({
-      windowMs: WINDOW_MS,
-      limit: MAX_PER_MIN,
-      standardHeaders: 'draft-7',
-      legacyHeaders: false,
-      message: { error: 'Too many requests — slow down.' },
-    }));
-  }
-  if (slowDown) {
-    const softAt = Math.max(1, Math.floor(MAX_PER_MIN / 2));
-    app.use(slowDown({
-      windowMs: WINDOW_MS,
-      delayAfter: softAt,
-      delayMs: (used) => (used - softAt) * 50, // +50ms per request over the soft limit
-      maxDelayMs: 2000,
-    }));
-  }
+  const all = counter(MAX_PER_MIN, 60 * 1000);
+  app.use((req, res, next) => {
+    if (FILES.test(req.path)) return next();
+    const { who } = visitor(req);
+    if (all.full(who)) return res.status(429).set('Retry-After', '60').json({ error: 'Too many requests. Please wait a little.' });
+    all.add(who);
+    return next();
+  });
   return app;
 }
 
-// Apply to the http.Server that app.listen() returns, so connections that open and
-// then send their request slowly (slow-loris) are dropped instead of tying up a worker.
+// Give this the server that app.listen() returns.
 dosProtect.guardServer = function guardServer(server) {
-  server.headersTimeout = 15 * 1000;   // headers must arrive within 15s
-  server.requestTimeout = 30 * 1000;   // the whole request must arrive within 30s
-  server.keepAliveTimeout = 10 * 1000; // close idle keep-alive sockets after 10s
+  server.headersTimeout = 15 * 1000; // the headers must arrive within 15 seconds
+  server.requestTimeout = 60 * 1000; // the whole request within a minute
   return server;
 };
 
+dosProtect.visitor = visitor;
+dosProtect.counter = counter;
 module.exports = dosProtect;
-"#;
+"##;
 
 pub const DOS_NOTES: &str = r#"# Blocking and handling DoS / DDoS
 
@@ -228,9 +324,9 @@ client_header_timeout 10s;
 send_timeout 10s;
 
 add_header X-Content-Type-Options "nosniff" always;
-add_header X-Frame-Options "DENY" always;
+add_header X-Frame-Options "SAMEORIGIN" always;
 add_header Referrer-Policy "strict-origin-when-cross-origin" always;
-add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;
+add_header Permissions-Policy "__PERMISSIONS__" always;
 # Turn on once the whole site works over HTTPS:
 # add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
 
@@ -331,23 +427,6 @@ helperbot-out
 helperbot-hardening
 "#;
 
-pub const STATIC_HEADERS: &str = r#"# Added by Helper Bot — security headers for a static site.
-# Netlify and Cloudflare Pages read a file named "_headers" at the publish root.
-# Copy this file there (next to your built index.html). For Vercel, put the same
-# values in a "headers" block in vercel.json instead.
-#
-# Tighten the Content-Security-Policy to the hosts your site actually uses before
-# relying on it — a too-strict CSP will block your own scripts/styles.
-/*
-  Content-Security-Policy: default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'
-  X-Content-Type-Options: nosniff
-  Referrer-Policy: strict-origin-when-cross-origin
-  Permissions-Policy: camera=(), microphone=(), geolocation=()
-  X-Frame-Options: DENY
-  # Turn on once the whole site is served over HTTPS:
-  # Strict-Transport-Security: max-age=31536000; includeSubDomains
-"#;
-
 pub const SECURITY_MD: &str = r#"# Security policy
 
 <!-- Added by Helper Bot. Replace the placeholder below with a real address you read. -->
@@ -420,46 +499,127 @@ pub fn examples() -> Vec<(&'static str, &'static str)> {
     ]
 }
 
-pub const FASTAPI_HELPER: &str = r#""""Added by Helper Bot. Security headers and a small login rate limit for a FastAPI app.
+pub const FASTAPI_HELPER: &str = r##""""Added by Helper Bot. Security headers and request limits for a FastAPI app. Needs no packages.
 
 Switch it on right after you create your app:
 
     harden(app)
 
-Undo: delete this file and the lines that use it.
-The rate limit is counted per process; behind several workers, use a shared store such as Redis.
+What it does: sends the headers browsers need to protect your visitors, makes someone who keeps
+failing to log in wait, and turns away an address that sends far more requests than a person would.
+Limits are counted inside each process. Undo: delete this file and the lines that use it.
 """
+import ipaddress
+import threading
 import time
-from collections import defaultdict, deque
+from collections import deque
 
 from starlette.responses import JSONResponse
 
-LOGIN_WORDS = ("login", "signin", "signup", "register", "reset", "token", "auth")
-_attempts = defaultdict(deque)
+HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "SAMEORIGIN",
+    "Referrer-Policy": "strict-origin-when-cross-origin",
+    "Permissions-Policy": "__PERMISSIONS__",
+    "Content-Security-Policy": "frame-ancestors 'self'; base-uri 'self'; object-src 'none'",
+}
+
+LOGIN_WORDS = ("login", "signin", "sign-in", "signup", "register", "reset", "token", "auth", "password")
+FILES = (".css", ".js", ".mjs", ".map", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".svg", ".ico", ".woff", ".woff2", ".ttf", ".mp4", ".webm")
+_seen = {}
+_lock = threading.Lock()
 
 
-def harden(app, login_limit=10, window_seconds=900):
+def visitor(peer, get_header):
+    """Who is asking, and the proxy that says so.
+
+    Behind a host such as Render or Heroku every request arrives from the host's own private address.
+    Counting by that address would treat all visitors as one person, so the address the host wrote
+    down is used instead. A request straight from the internet can't claim to be someone else.
+    """
+    try:
+        private = ipaddress.ip_address(peer).is_private
+    except ValueError:
+        private = True
+    if not private:
+        return _group(peer), peer
+    hops = [h.strip() for h in (get_header("X-Forwarded-For") or "").split(",") if h.strip()]
+    who = get_header("CF-Connecting-IP") or get_header("X-Real-IP") or (hops[0] if hops else peer)
+    return _group(who.strip()), hops[-1] if hops else peer
+
+
+def _group(address):
+    """One home has a whole block of IPv6 addresses, so count the block."""
+    try:
+        ip = ipaddress.ip_address(address)
+        return str(ipaddress.ip_network((address, 64), strict=False)) if ip.version == 6 else address
+    except ValueError:
+        return address[:60]
+
+
+def _count(key, window):
+    now = time.monotonic()
+    times = _seen.get(key)
+    if times is None:
+        if len(_seen) > 20000:
+            for old in list(_seen)[:5000]:
+                del _seen[old]
+        times = _seen[key] = deque()
+    while times and now - times[0] > window:
+        times.popleft()
+    return times
+
+
+def _full(key, limit, window):
+    with _lock:
+        return len(_count(key, window)) >= limit
+
+
+def _add(key, window):
+    with _lock:
+        _count(key, window).append(time.monotonic())
+
+
+def _too_many(who, hop, path, method, per_minute, login_limit, login_window):
+    """True when this request should wait."""
+    if path.lower().endswith(FILES):
+        return False
+    if _full(("all", who), per_minute, 60):
+        return True
+    _add(("all", who), 60)
+    if method == "POST" and any(w in path.lower() for w in LOGIN_WORDS):
+        # The second limit still holds when someone makes up a new address for every guess.
+        return _full(("login", who), login_limit, login_window) or _full(("logins", hop), login_limit * 50, login_window)
+    return False
+
+
+def _failed_login(who, hop, path, method, status, went_to, is_page, login_window):
+    """Only failed logins count, so people who share an address don't lock each other out."""
+    if method != "POST" or not any(w in path.lower() for w in LOGIN_WORDS):
+        return
+    back = 300 <= status < 400 and any(w in (went_to or "").lower() for w in ("login", "signin", "sign-in", "error"))
+    if status in (400, 401, 403, 422) or back or (status == 200 and is_page):
+        _add(("login", who), login_window)
+        _add(("logins", hop), login_window)
+
+
+def harden(app, per_minute=600, login_limit=10, login_window=900):
     @app.middleware("http")
     async def _helperbot(request, call_next):
-        if request.method == "POST" and any(w in request.url.path.lower() for w in LOGIN_WORDS):
-            if len(_attempts) > 10000:
-                _attempts.clear()
-            now = time.monotonic()
-            seen = _attempts[request.client.host if request.client else "unknown"]
-            while seen and now - seen[0] > window_seconds:
-                seen.popleft()
-            if len(seen) >= login_limit:
-                return JSONResponse({"detail": "Too many attempts. Try again later."}, status_code=429)
-            seen.append(now)
-        response = await call_next(request)
-        response.headers.setdefault("X-Content-Type-Options", "nosniff")
-        response.headers.setdefault("X-Frame-Options", "DENY")
-        response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
-        response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+        path, method = request.url.path, request.method
+        who, hop = visitor(request.client.host if request.client else "", request.headers.get)
+        if _too_many(who, hop, path, method, per_minute, login_limit, login_window):
+            response = JSONResponse({"detail": "Too many requests. Please wait a little."}, status_code=429, headers={"Retry-After": "60"})
+        else:
+            response = await call_next(request)
+            kind = response.headers.get("content-type", "")
+            _failed_login(who, hop, path, method, response.status_code, response.headers.get("location"), kind.startswith("text/html"), login_window)
+        for name, value in HEADERS.items():
+            response.headers.setdefault(name, value)
         return response
 
     return app
-"#;
+"##;
 
 pub const DJANGO_HELPER: &str = r#""""Added by Helper Bot. Django's own security settings, switched on.
 
@@ -508,24 +668,187 @@ export default [
       { key: 'X-Content-Type-Options', value: 'nosniff' },
       { key: 'X-Frame-Options', value: 'SAMEORIGIN' },
       { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },
-      { key: 'Permissions-Policy', value: 'camera=(), microphone=(), geolocation=()' },
+      { key: 'Permissions-Policy', value: '__PERMISSIONS__' },
       { key: 'Strict-Transport-Security', value: 'max-age=31536000' },
     ],
   },
 ];
 "#;
 
-pub const VERCEL_HEADERS: &str = r#"{
-  "headers": [
-    {
-      "source": "/(.*)",
-      "headers": [
-        { "key": "X-Content-Type-Options", "value": "nosniff" },
-        { "key": "X-Frame-Options", "value": "DENY" },
-        { "key": "Referrer-Policy", "value": "strict-origin-when-cross-origin" },
-        { "key": "Permissions-Policy", "value": "camera=(), microphone=(), geolocation=()" }
-      ]
-    }
-  ]
+/// For servers built straight on Python's http.server.
+pub const PYSERVER_HELPER: &str = r##""""Added by Helper Bot. Security headers and request limits for a server built on Python's http.server. Needs no packages.
+
+Switch it on by putting two lines above your handler class:
+
+    from helperbot_security import harden
+
+    @harden
+    class YourHandler(BaseHTTPRequestHandler):
+
+What it does: sends the headers browsers need to protect your visitors, makes someone who keeps
+failing to log in wait, and turns away an address that sends far more requests than a person would.
+Limits are counted inside each process. Undo: delete this file and the lines that use it.
+"""
+import ipaddress
+import threading
+import time
+from collections import deque
+
+HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "SAMEORIGIN",
+    "Referrer-Policy": "strict-origin-when-cross-origin",
+    "Permissions-Policy": "__PERMISSIONS__",
+    "Content-Security-Policy": "frame-ancestors 'self'; base-uri 'self'; object-src 'none'",
 }
-"#;
+
+LOGIN_WORDS = ("login", "signin", "sign-in", "signup", "register", "reset", "token", "auth", "password")
+FILES = (".css", ".js", ".mjs", ".map", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".svg", ".ico", ".woff", ".woff2", ".ttf", ".mp4", ".webm")
+_seen = {}
+_lock = threading.Lock()
+
+
+def visitor(peer, get_header):
+    """Who is asking, and the proxy that says so.
+
+    Behind a host such as Render or Heroku every request arrives from the host's own private address.
+    Counting by that address would treat all visitors as one person, so the address the host wrote
+    down is used instead. A request straight from the internet can't claim to be someone else.
+    """
+    try:
+        private = ipaddress.ip_address(peer).is_private
+    except ValueError:
+        private = True
+    if not private:
+        return _group(peer), peer
+    hops = [h.strip() for h in (get_header("X-Forwarded-For") or "").split(",") if h.strip()]
+    who = get_header("CF-Connecting-IP") or get_header("X-Real-IP") or (hops[0] if hops else peer)
+    return _group(who.strip()), hops[-1] if hops else peer
+
+
+def _group(address):
+    """One home has a whole block of IPv6 addresses, so count the block."""
+    try:
+        ip = ipaddress.ip_address(address)
+        return str(ipaddress.ip_network((address, 64), strict=False)) if ip.version == 6 else address
+    except ValueError:
+        return address[:60]
+
+
+def _count(key, window):
+    now = time.monotonic()
+    times = _seen.get(key)
+    if times is None:
+        if len(_seen) > 20000:
+            for old in list(_seen)[:5000]:
+                del _seen[old]
+        times = _seen[key] = deque()
+    while times and now - times[0] > window:
+        times.popleft()
+    return times
+
+
+def _full(key, limit, window):
+    with _lock:
+        return len(_count(key, window)) >= limit
+
+
+def _add(key, window):
+    with _lock:
+        _count(key, window).append(time.monotonic())
+
+
+def _too_many(who, hop, path, method, per_minute, login_limit, login_window):
+    """True when this request should wait."""
+    if path.lower().endswith(FILES):
+        return False
+    if _full(("all", who), per_minute, 60):
+        return True
+    _add(("all", who), 60)
+    if method == "POST" and any(w in path.lower() for w in LOGIN_WORDS):
+        # The second limit still holds when someone makes up a new address for every guess.
+        return _full(("login", who), login_limit, login_window) or _full(("logins", hop), login_limit * 50, login_window)
+    return False
+
+
+def _failed_login(who, hop, path, method, status, went_to, is_page, login_window):
+    """Only failed logins count, so people who share an address don't lock each other out."""
+    if method != "POST" or not any(w in path.lower() for w in LOGIN_WORDS):
+        return
+    back = 300 <= status < 400 and any(w in (went_to or "").lower() for w in ("login", "signin", "sign-in", "error"))
+    if status in (400, 401, 403, 422) or back or (status == 200 and is_page):
+        _add(("login", who), login_window)
+        _add(("logins", hop), login_window)
+
+
+def harden(handler, per_minute=600, writes_per_minute=60, busy_limit=6, busy_each=2, login_limit=10, login_window=900, timeout=20):
+    """busy_limit: how many POST requests may be worked on at once; busy_each: how many of those for one visitor."""
+    room, working = threading.BoundedSemaphore(busy_limit), {}
+    handler.timeout = timeout  # hang up on a request that starts and then goes quiet
+    handler.sys_version = ""   # don't tell visitors which Python this is
+    end_headers, send_header, send_response = handler.end_headers, handler.send_header, handler.send_response
+
+    def note_status(self, code, message=None):
+        self._helperbot_sent, self._helperbot_status = set(), int(code)
+        send_response(self, code, message)
+
+    def note_header(self, name, value):
+        self.__dict__.setdefault("_helperbot_sent", set()).add(name.lower())
+        send_header(self, name, value)
+
+    def add_headers(self):
+        sent = self.__dict__.setdefault("_helperbot_sent", set())
+        for name, value in HEADERS.items():
+            if name.lower() not in sent:
+                send_header(self, name, value)
+        end_headers(self)
+
+    def refuse(self, code):
+        body = b'{"error": "Too many requests. Please wait a little."}'
+        self.close_connection = True
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Retry-After", "5" if code == 503 else "60")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def guard(work, method):
+        def run(self):
+            who, hop = visitor(self.client_address[0], self.headers.get)
+            path = self.path.split("?")[0]
+            if _too_many(who, hop, path, method, per_minute, login_limit, login_window):
+                return refuse(self, 429)
+            if method == "GET" or method == "HEAD":
+                return work(self)
+            if _full(("write", who), writes_per_minute, 60):
+                return refuse(self, 429)
+            _add(("write", who), 60)
+            # Heavy work is what takes a small server down, so only so much of it happens at once.
+            with _lock:
+                mine = working.get(who, 0)
+                if mine < busy_each:
+                    working[who] = mine + 1
+            if mine >= busy_each:
+                return refuse(self, 429)
+            got = room.acquire(timeout=2)
+            try:
+                return work(self) if got else refuse(self, 503)
+            finally:
+                if got:
+                    room.release()
+                with _lock:
+                    working[who] -= 1
+                    if not working[who]:
+                        del working[who]
+                _failed_login(who, hop, path, method, getattr(self, "_helperbot_status", 200), "", False, login_window)
+        run.__name__ = work.__name__
+        run.__doc__ = work.__doc__
+        return run
+
+    handler.send_response, handler.send_header, handler.end_headers = note_status, note_header, add_headers
+    for name in [n for n in dir(handler) if n.startswith("do_") and n != "do_OPTIONS"]:
+        setattr(handler, name, guard(getattr(handler, name), name[3:]))
+    return handler
+"##;

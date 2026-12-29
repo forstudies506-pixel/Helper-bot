@@ -573,6 +573,11 @@ fn scan_with(root: &str, second_look: bool) -> ScanResult {
     findings.extend(dep_checks(&root, &files));
     findings.extend(infra::infra_checks(&root, &files, &texts));
     findings.extend(crate::malware::checks(&files, &texts));
+    let routes = crate::threats::find_entry_points(&files, &texts);
+    let open = crate::threats::extra_checks(&files, &texts, &routes, &scope);
+    // The login limit is the same limit; one finding is enough.
+    let login = findings.iter().chain(&open).any(|f| matches!(f.rule.as_str(), "PRJ-NO-RATELIMIT" | "TH-LOGIN-NO-LIMIT"));
+    findings.extend(open.into_iter().filter(|f| !(login && f.rule == "TH-PUBLIC-NO-LIMIT")));
     // Provider keys in any file, including bundles and key files the code rules don't read.
     let mut leaks = crate::secrets::Leaks::default();
     crate::secrets::scan_files(&root, env_ignored, &mut leaks);

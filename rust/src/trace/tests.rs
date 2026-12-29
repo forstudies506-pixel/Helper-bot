@@ -9,7 +9,7 @@ fn found(files: &[(&str, &str)]) -> Vec<(String, usize, String, String)> {
     for (n, t) in files { let p = dir.join(n); std::fs::create_dir_all(p.parent().unwrap()).unwrap(); std::fs::write(p, t).unwrap(); }
     let r = scan::scan(&dir.to_string_lossy());
     let _ = std::fs::remove_dir_all(&dir);
-    r.findings.into_iter().filter(|f| f.line > 0 && f.counts() && !f.rule.starts_with("PRJ-")).map(|f| (f.file, f.line, f.cwe, f.sure)).collect()
+    r.findings.into_iter().filter(|f| f.line > 0 && f.counts() && !f.rule.starts_with("PRJ-") && !f.rule.starts_with("TH-")).map(|f| (f.file, f.line, f.cwe, f.sure)).collect()
 }
 
 /// Lines marked `HOLE <cwe>` must be reported as confirmed; no other line may be reported at all.
@@ -192,6 +192,34 @@ fn rules_out_and_says_why() {
     let f = r.findings.iter().find(|f| f.line == 4).unwrap();
     assert!(f.cleared.is_none() && f.sure == "likely" && f.why.contains("trace"));
     assert!(r.counts.high == 1);
+}
+
+/// Page code of the kind that makes scanners cry wolf: everything a person typed is escaped.
+#[test]
+fn escaped_pages_are_not_holes() {
+    let helpers = "var pad=function(n){return String(n).padStart(2,'0')};\nvar fmt=function(m){return m<60?m+' min':Math.floor(m/60)+'h '+pad(m%60)+'m'};\nvar esc=function(s){return String(s).replace(/[&<>\"]/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;'}[c]})};\n";
+    let page = |body: &str| format!("(function(){{\n{helpers}{body}\n}})();\n");
+    let rate = |body: &str| {
+        let dir = std::env::temp_dir().join(format!("hb-esc-{}-{}", std::process::id(), body.len()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.js"), page(body)).unwrap();
+        let r = scan::scan(&dir.to_string_lossy());
+        let _ = std::fs::remove_dir_all(&dir);
+        r.findings.into_iter().find(|f| f.line == 5).map(|f| (f.sure, f.cleared.is_some(), f.why)).unwrap()
+    };
+    // Helpers inside a wrapper function, a list turned into text, dates, numbers and a counter.
+    for ok in [
+        "function show(){ V.innerHTML='<b>'+esc(D.name)+'</b>'+fmt(D.minutes); } show();",
+        "V.innerHTML='<ul>'+L.map(function(s,i){return '<li style=\"--i:'+i+'\">'+esc(s.a)+'</li>'}).join('')+'</ul>';",
+        "V.innerHTML='<p>'+new Date(a.at).toLocaleTimeString('en-GB')+(a?'':' disabled')+'</p>';",
+    ] { let (_, cleared, why) = rate(ok); assert!(cleared, "{ok}: {why}"); }
+    // One part slips through: say which.
+    let (sure, cleared, why) = rate("V.innerHTML='<b>'+esc(s.name)+'</b> '+s.start;");
+    assert!(sure == "check" && !cleared && why.contains("`s.start`") && !why.contains("s.name"), "{sure} {why}");
+    // Nothing is escaped here, so it stays an alarm, and a visitor's own text is still proven.
+    let (sure, cleared, why) = rate("V.innerHTML='<b>'+user.bio+'</b>';");
+    assert!(sure == "likely" && !cleared && why.contains("`user.bio`"), "{sure} {why}");
+    assert_eq!(rate("V.innerHTML='<b>'+esc(D.name)+location.hash+'</b>';").0, "confirmed");
 }
 
 #[test]

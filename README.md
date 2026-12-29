@@ -44,7 +44,8 @@ cargo run --release -- accuracy <folder> <answers.csv> [--show]   # found, misse
 `leaks` recognises about 35 kinds of credential (cloud, AI, payment, chat and git providers, database
 URLs, private keys) plus passwords and tokens in general, and exits with status 1 if it finds any.
 Values are masked everywhere and are never tried against the provider, so a listed key may already be
-dead. The website reads the latest 500 commits by default (`HELPERBOT_HISTORY`).
+dead. The website reads the whole history of the branch, or the latest 500
+commits if all of it is too big to download (`HELPERBOT_HISTORY` sets a limit).
 
 ### Real key or look-alike?
 
@@ -199,11 +200,13 @@ it says "best guess" and asks. `--profile` and `--host managed|own|unknown` over
 
 ## What the hardening agent adds (new files only, and only those that fit)
 
-- **Express, Flask, FastAPI:** security headers and a login rate limit in one file you connect.
+- **Express, Flask, FastAPI and servers on Python's own `http.server`:** security headers, a limit on failed
+  logins and on floods of requests. The files need no packages, so there is nothing to install.
 - **Django, Next.js:** their own security settings and headers, switched on.
 - **Your own server only:** a `ufw` firewall script, a `fail2ban` jail and nginx rules. Hosts such as Vercel
   and Render handle these, so projects that run there don't get them.
-- **Static sites:** headers in the format your host reads.
+- **Pages on Vercel, Netlify or Cloudflare:** headers made from what the pages really load. On Vercel you get
+  your own `vercel.json` back with only the missing headers added; what you already send is never replaced.
 - **Dependencies:** `dependabot.yml` and an audit workflow for the languages the project uses.
 - **Terraform:** a network-ACL example that blocks the exposed admin/database ports it found.
 - **Other:** `.dockerignore`, `SECURITY.md`, `.gitignore` / `.env.example` when missing, and a checklist for this kind of project.
@@ -214,6 +217,20 @@ in a patch you review and `git apply` yourself. If you'd rather have it done, th
 download, and the command line `--apply`: a **copy** with those edits made and the added files connected.
 Your own project is never touched either way. Run your tests on the copy first.
 
+### How the limits tell visitors apart
+
+Behind a host such as Render or Heroku, every request reaches the app from the host's own address. Counting by
+that address would treat all visitors as one person and lock everybody out after ten logins. So the visitor's
+address is taken from the host's headers, and only when the request really comes from a private address, because
+anyone can write those headers. Only failed logins count, so a class or an office behind one address isn't
+locked out. A second, wider limit still holds when someone makes up a new address for every guess.
+
+### Integrity hashes
+
+For a script with an exact version on a public library host (cdnjs, unpkg, jsDelivr, jQuery, Google, Bootstrap),
+Helper Bot downloads that one public file to work out its hash. The request says nothing about your project.
+Set `HELPERBOT_OFFLINE=1` to switch this off.
+
 ## How “change nothing” is guaranteed
 
 The rule is enforced by the program, not promised by it:
@@ -223,7 +240,8 @@ The rule is enforced by the program, not promised by it:
    added is removed and the run fails.
 3. **No language model touches your files.** The assistant can only talk. Every added file comes from a fixed, tested template, so
    nothing can be hallucinated.
-4. A **diff guard** independently checks any suggested patch: it may only edit lines a finding
+4. In the ready-made copy, **every edited file must still parse**. One that doesn't is left as it was.
+5. A **diff guard** independently checks any suggested patch: it may only edit lines a finding
    points at (keeping ≥70% of the original line's code), never deletes unrelated code, and rejects
    dangerous additions (eval, shell calls, secrets, outbound URLs).
 

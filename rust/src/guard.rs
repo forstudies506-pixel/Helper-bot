@@ -166,6 +166,8 @@ pub fn check(patch: &str, approved_lines: &HashSet<(String, usize)>, protected: 
                 for a in &added {
                     for (re, why) in &banned {
                         if re.is_match(a).unwrap_or(false) {
+                            // The address was on that line already.
+                            if why.contains("outside URL") && re.find_iter(a).flatten().all(|m| removed.iter().any(|(_, r)| r.contains(m.as_str()))) { continue; }
                             reasons.push(format!("{path}: {why}: {}", a.trim().chars().take(80).collect::<String>()));
                         }
                     }

@@ -51,10 +51,23 @@ struct Val {
     washed: u16,
     /// Text that starts with "redirect:", which Spring acts on.
     redirect: bool,
+    /// Parts of a piece of HTML nobody could trace, by name.
+    raw: Option<Rc<Raw>>,
+}
+
+/// What went into a page unescaped, and whether the code escapes the rest.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Raw { pub names: Vec<String>, pub unclear: bool, pub escapes: bool }
+
+fn both(a: &Option<Rc<Raw>>, b: &Option<Rc<Raw>>) -> Option<Rc<Raw>> {
+    match (a, b) {
+        (None, x) | (x, None) => x.clone(),
+        (Some(a), Some(b)) => { if Rc::ptr_eq(a, b) { return Some(a.clone()); } let mut r = (**a).clone(); for n in &b.names { if r.names.len() < 12 && !r.names.contains(n) { r.names.push(n.clone()); } } r.unclear |= b.unclear; r.escapes |= b.escapes; Some(Rc::new(r)) }
+    }
 }
 
 impl Val {
-    fn new() -> Val { Val { src: None, par: vec![], safe: ALL, fixed: false, weak: false, fact: None, sql: false, tag: false, sql_at: None, fields: None, class: None, func: None, whole: false, closed: false, redirect: false, washed: 0, tag_at: None } }
+    fn new() -> Val { Val { src: None, par: vec![], safe: ALL, fixed: false, weak: false, fact: None, sql: false, tag: false, sql_at: None, fields: None, class: None, func: None, whole: false, closed: false, redirect: false, washed: 0, tag_at: None, raw: None } }
     fn fixed() -> Val { Val { fixed: true, ..Val::new() } }
     fn of(f: Fact) -> Val { let (sql, tag) = match &f { Fact::S(s) => (is_sql(s), re!(r"<[a-zA-Z!/]").is_match(s)), _ => (false, false) }; Val { fact: Some(f), sql, tag, ..Val::fixed() } }
     fn text(s: &str) -> Val { Val::of(Fact::S(s.into())) }
@@ -79,7 +92,7 @@ impl Val {
             sql: self.sql || o.sql, tag: self.tag || o.tag, sql_at: self.sql_at.or(o.sql_at), fields,
             class: self.class.clone().or(o.class.clone()), func: self.func.or(o.func), whole: self.whole || o.whole,
             closed: self.closed && o.closed, redirect: self.redirect || o.redirect,
-            tag_at: self.tag_at.or(o.tag_at),
+            tag_at: self.tag_at.or(o.tag_at), raw: both(&self.raw, &o.raw),
             washed: if self.fixed { o.washed } else if o.fixed { self.washed } else { self.washed & o.washed },
         }
     }
@@ -139,6 +152,7 @@ pub struct Engine<'a> {
     class_fields: HashMap<(Rc<str>, String), Val>,
     pub hits: Vec<Hit>,
     pub spots: HashMap<(u32, u32, Bad), u8>,
+    pub raws: HashMap<(u32, u32), Rc<Raw>>,
     /// Which parameter a dangerous spot depends on, and what callers were seen passing there.
     pub needs: HashMap<(u32, u32, Bad), Vec<(At, u8)>>,
     pub given: HashMap<(At, u8), u8>,
@@ -170,7 +184,7 @@ impl<'a> Engine<'a> {
             for (j, f) in m.funcs.iter().enumerate() { if !f.name.is_empty() { names.entry(f.name.as_str()).or_default().push((i as u32, j as u32)); } }
             for (c, base) in &m.classes { classes.insert(c.as_str()); for b in base.split(|x: char| !x.is_alphanumeric() && x != '_').filter(|b| b.len() > 2) { kinds.entry(b).or_default().push(c.as_str()); } }
         }
-        Engine { mods, texts, names, files, classes, kinds, memo: HashMap::new(), busy: HashSet::new(), seen: HashSet::new(), tops: HashMap::new(), class_fields: HashMap::new(), hits: vec![], spots: HashMap::new(), needs: HashMap::new(), given: HashMap::new(), until, late: false, work: 0 }
+        Engine { raws: HashMap::new(), mods, texts, names, files, classes, kinds, memo: HashMap::new(), busy: HashSet::new(), seen: HashSet::new(), tops: HashMap::new(), class_fields: HashMap::new(), hits: vec![], spots: HashMap::new(), needs: HashMap::new(), given: HashMap::new(), until, late: false, work: 0 }
     }
 
     pub fn run(&mut self) {
@@ -465,6 +479,9 @@ impl<'a> Engine<'a> {
                 let eq = matches!((op, truth), (Op::Eq, true) | (Op::Ne, false));
                 let has = matches!((op, truth), (Op::In, true) | (Op::NotIn, false));
                 let hasnt = matches!((op, truth), (Op::In, false) | (Op::NotIn, true));
+                if truth && matches!(op, Op::Lt | Op::Gt | Op::Le | Op::Ge) && self.lang(fr.m) == Lang::Js {
+                    for (x, y) in [(a, b), (b, a)] { if matches!(y.k, K::Num(_)) && matches!(x.k, K::Var(_) | K::Member(..) | K::Index(..)) { note(out, x, ALL); } }
+                }
                 if eq {
                     for (x, y) in [(a, b), (b, a)] {
                         let v = self.quiet(y, fr);
@@ -645,6 +662,7 @@ impl<'a> Engine<'a> {
         let s = state(&v, bit);
         let (file, line) = match bad { Bad::Sql => v.sql_at, Bad::Html => v.tag_at, _ => None }.unwrap_or((fr.m, ln));
         *self.spots.entry((file, line, bad)).or_insert(0) |= s;
+        if let (Bad::Html, true, Some(r)) = (bad, s & UNKNOWN != 0, &v.raw) { let r = match self.raws.get(&(file, line)) { Some(o) => both(&Some(o.clone()), &Some(r.clone())).unwrap(), None => r.clone() }; self.raws.insert((file, line), r); }
         if file == fr.m { self.need(fr, line, bad, &v); }
         if s & VISITOR != 0 {
             if let Some(t) = &v.src { if !(bad == Bad::Url && !t.server) {
@@ -777,7 +795,20 @@ impl<'a> Engine<'a> {
                 if iv.src.is_some() && path(o).is_some_and(|p| matches!(p.as_str(), "globals()" | "locals()" | "vars()") || p.ends_with("__globals__")) { self.check(Bad::Code, &iv, ln, fr); }
                 self.element(&ov, Some(&iv))
             }
-            K::Join(v) => { let parts: Vec<(Val, u32)> = v.iter().map(|p| (self.x(p, fr), p.line)).collect(); self.join(parts, ln, fr) }
+            K::Join(v) => {
+                // What was joined into some other text earlier is not a part of this page.
+                let parts: Vec<(Val, u32)> = v.iter().map(|p| { let mut x = self.x(p, fr); if !x.tag { x.raw = None; } (x, p.line) }).collect();
+                let mut raw = Raw::default();
+                for (x, (p, _)) in v.iter().zip(&parts) {
+                    if p.fact.is_some() || p.open() { continue; }
+                    if p.washed & HTML != 0 { raw.escapes = true; continue; }
+                    if p.fixed || p.raw.is_some() { continue; }
+                    match path(x) { Some(n) if !n.ends_with(')') && n.len() < 60 => if !raw.names.contains(&n) { raw.names.push(n) }, _ => raw.unclear = true }
+                }
+                let mut j = self.join(parts, ln, fr);
+                if raw != Raw::default() { j.raw = both(&j.raw, &Some(Rc::new(raw))); }
+                j
+            }
             K::Math(op, a, b) => { let (p, q) = (self.x(a, fr), self.x(b, fr)); if let (Some(Fact::N(p)), Some(Fact::N(q))) = (&p.fact, &q.fact) { let r = match op { '-' => p - q, '*' => p * q, '/' => (p / q).trunc(), '%' => p % q, _ => return Val::number() }; return Val::of(Fact::N(r)); } if *op == '?' && (p.str().is_some() || q.str().is_some()) { return p.or(&q); } if *op == '/' && (q.str().is_some() || p.open() || q.open() || p.class.as_deref() == Some("Path")) { let c = p.class.clone(); return Val { class: c, ..p.or(&q).plain() }; } Val::number() }
             K::Cmp(op, a, b) => {
                 let (p, q) = (self.x(a, fr), self.x(b, fr));
@@ -906,6 +937,11 @@ impl<'a> Engine<'a> {
                 if let Some(at) = fr.env.vars.get(n.as_str()).and_then(|v| v.func) { return Some((at, true)); }
                 let v = self.names.get(n.as_str());
                 if let Some(at) = v.and_then(|v| v.iter().find(|a| a.0 == fr.m && (self.f(**a).class.is_empty() || matches!(l, Lang::Java | Lang::Cs | Lang::Ruby) && *self.f(**a).class == *fr.class) && !self.f(**a).inner)) { return Some((*at, true)); }
+                // Older browser code wraps everything in one function, so its helpers are all "inside" it.
+                if matches!(l, Lang::Js | Lang::Py) && !fr.env.vars.get(n.as_str()).is_some_and(|v| v.open()) {
+                    let mut here = v.into_iter().flatten().filter(|a| a.0 == fr.m && self.f(**a).class.is_empty());
+                    if let (Some(at), None) = (here.next(), here.next()) { return Some((*at, true)); }
+                }
                 if let Some(i) = self.mods[fr.m as usize].imports.iter().find(|i| i.local == *n) {
                     let to = self.module(fr.m, &i.from)?;
                     let want = if matches!(i.name.as_str(), "default" | "*") { None } else { Some(i.name.as_str()) };
@@ -1065,7 +1101,7 @@ impl<'a> Engine<'a> {
         }
         let mut from_fn = None;
         for (_, at) in &fns {
-            let mut given = Vec::new();
+            let mut given: Vec<Val> = Vec::new();
             let r = recv.clone().unwrap_or(Val::new());
             if re!(r"^(then|map|forEach|filter|reduce|each|flatMap|find|some|every|tap|each_with_index|collect|select|sort|for_each|subscribe|ifPresent|transform|catch|finally|inject|each_with_object|reject|sortBy|array_map|array_walk|array_filter|usort)$").is_match(name) { let mut v = if r.open() || r.fields.is_some() { r.flat() } else { vals.iter().map(|v| v.1.flat()).fold(Val::new(), |a, b| a.or(&b)) }; v.fact = None; v.class = None; v.func = None; if name == "reduce" { given.push(v.clone()); } given.push(v); }
             else if matches!(name, "addEventListener" | "on" | "once") && vals.first().and_then(|v| v.1.str()).is_some_and(|s| s == "message" && matches!(on.as_str(), "" | "window" | "self" | "globalThis" | "top") || re!(r"(?i)(^|\.)(socket|ws|sock|client|connection|conn|io|wss)$").is_match(&on)) && !matches!(vals[0].1.str(), Some("connection" | "connect" | "close" | "disconnect" | "error" | "open" | "listening" | "end")) {
@@ -1073,6 +1109,8 @@ impl<'a> Engine<'a> {
             }
             else if name == "on" && recv.as_ref().is_some_and(|r| r.src.is_some()) || re!(r"^_?req(uest)?$").is_match(&on) && name == "on" { given.push(Val { src: Some(Rc::new(Trail { server: true, steps: vec![Step { file: fr.m, line: ln, what: "reads the request body".into() }] })), safe: 0, ..Val::new() }); }
             if l == Lang::Php && (on == "Route" || on == "app" || on == "this.app") && matches!(name, "get" | "post" | "put" | "delete" | "patch" | "any" | "match") { if let Some(r) = vals.first().and_then(|v| v.1.str()).map(String::from) { for p in &self.f(*at).params { given.push(if r.contains(&format!("{{{}", p.name)) && p.ty != "int" { Val { src: Some(Rc::new(Trail { server: true, steps: vec![Step { file: fr.m, line: ln, what: format!("reads {} from the address", p.name) }] })), safe: 0, ..Val::new() } } else { Val { class: Some(p.ty.as_str().into()), ..Val::new() } }); } } }
+            // list.map((x, i) => ...): the second one counts.
+            if l == Lang::Js && given.len() <= 1 && matches!(name, "map" | "forEach" | "filter" | "flatMap" | "some" | "every" | "find") { if given.is_empty() { given.push(Val::new()); } given.push(Val::number()); }
             if self.busy.insert(*at) { from_fn = Some(self.inline(*at, fr, given)); self.busy.remove(at); }
         }
         let arg = |i: usize| -> Val { vals.iter().filter(|v| v.0.is_none() || matches!(l, Lang::Cs)).nth(i).map(|v| v.1.clone()).unwrap_or(Val::fixed()) };
@@ -1115,7 +1153,8 @@ impl<'a> Engine<'a> {
             }
         }
         if let Some((at, _)) = found {
-            if self.f(at).inner { let v = vals.into_iter().map(|v| v.1).collect(); return self.inline(at, fr, v); }
+            // Deep down, what a helper does in general is good enough, and it is worked out only once.
+            if self.f(at).inner && (fr.depth < 4 || self.busy.contains(&at) && !self.memo.contains_key(&at)) { let v = vals.into_iter().map(|v| v.1).collect(); return self.inline(at, fr, v); }
             if !self.busy.contains(&at) || self.memo.contains_key(&at) {
                 let shown = if on.is_empty() || on == "this" { name.to_string() } else { format!("{}.{name}", on.rsplit('.').next().unwrap_or("")) };
                 return self.apply(at, vals, recv, ln, &shown, fr);
@@ -1179,6 +1218,10 @@ impl<'a> Engine<'a> {
                 }
             }
             if passes(name) && all.open() && !database(&on) { let mut v = all.plain(); if !re!(r"(?i)^(path|os|url|urllib|json|querystring|qs|util|buffer|string|strings|files|paths|file|base64|_|lodash|array|object|arrays|list|collections|optional|uri|filepath|bytes|io|ioutil|encoding|html|cgi|urlparse|six|codecs|re|posixpath|copy|itertools|stringutils|decoder|encoder|parser|mapper|cookie|yaml|iconv|integer|response|new|\w*\(\))").is_match(on.rsplit('.').next().unwrap_or("")) { v.weak = true; } if name == "sub" && args.len() >= 3 { v = narrow(v, args); } if name == "join" || name == "Join" || name == "resolve" || name == "Combine" { if !arg(0).open() { v = v.clean(URL | REDIR); } } return v; }
+            // An escaping function is one whatever it is given.
+            if !r.open() && r.fact.is_none() && !r.fixed && matches!(name, "replace" | "replaceAll" | "gsub") && matches!(l, Lang::Js | Lang::Ruby) { let mut v = narrow(r.clone().plain(), args); if v.washed & HTML != 0 { v.raw = None; } return v; }
+            // Putting a list back together, or tidying a text, adds nothing of a visitor's.
+            if !r.open() && !all.open() && (r.fixed || r.washed != 0 || r.raw.is_some()) && r.fact.is_none() && matches!(name, "join" | "trim" | "toString" | "reverse" | "slice" | "sort" | "filter" | "flat" | "concat" | "strip") { let mut v = r.clone().plain(); if name == "join" && !vals.is_empty() { v = v.or(&all).plain(); } return v; }
             if let Some(v) = from_fn { if matches!(name, "map" | "then" | "flatMap" | "collect" | "reduce") { return v.plain(); } }
             if passes(name) && all.fixed && !vals.is_empty() && (r.fixed || self.mods[fr.m as usize].imports.iter().any(|i| i.local == on.split('.').next().unwrap_or("")) && !database(&on)) { return Val { class: if name == "Path" { Some("Path".into()) } else { None }, ..Val::fixed() }; }
             if l == Lang::Py && name.starts_with(|c: char| c.is_ascii_uppercase()) { return Val { class: Some(name.into()), fixed: all.fixed, weak: false, ..all.plain() }; }
