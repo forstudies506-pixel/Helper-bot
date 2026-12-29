@@ -88,7 +88,7 @@ function drawCompare(root, data, opts = {}) {
   } else fast.append(el('p', 'ba-say', 'There is no page here that is big enough to compare. Speed has not changed.'));
 
   /* ---- does it still work ---- */
-  const c = data.check || { checks: [], undone: [] }, work = el('section', 'ba-panel ba-work', el('h3', null, 'Does everything still work?'));
+  const nothing = t && !t.rounds, c = data.check || { checks: [], undone: [] }, work = el('section', 'ba-panel ba-work', el('h3', null, 'Does everything still work?'));
   const ticks = [];
   ((t && t.suites) || []).forEach((x) => ticks.push(`Your own tests (${x.name}): ${x.before.passed} passed before, ${x.after.passed} after${x.before.failed ? `. ${x.before.failed} failed before as well` : ''}`));
   if (t && t.pages && t.pages.length) ticks.push(`Your app started, and ${count(t.pages.length, 'address answers', 'addresses answer')} the same as before`);
@@ -102,7 +102,7 @@ function drawCompare(root, data, opts = {}) {
     if (!t) work.append(el('p', 'ba-note', opts.site ? 'This reads the repaired code but doesn’t run it. We never run your code on our server. To run your own tests before and after as well, use the command line version on your computer: ' : 'This reads the repaired code but doesn’t run it. '));
     if (!t && opts.site) { const how = el('a', null, 'How to do that'); how.href = 'https://github.com/forstudies506-pixel/Helper-bot#the-command-line'; how.target = '_blank'; how.rel = 'noopener noreferrer'; work.lastChild.append(el('code', null, 'helperbot harden . --apply --test'), '. ', how); }
   }
-  if (t && t.notes.length) work.append(el('ul', 'ba-notes', ...t.notes.map((n) => el('li', null, n.replace(/`/g, '')))));
+  if (t && t.notes.length && !nothing) work.append(el('ul', 'ba-notes', ...t.notes.map((n) => el('li', null, n.replace(/`/g, '')))));
 
   root.replaceChildren(el('div', 'ba-grid', safe, fast, work), tip);
   const go = () => rows.forEach((r, i) => r.run(Math.min(i, 10) * 90));

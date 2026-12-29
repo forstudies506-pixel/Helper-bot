@@ -214,7 +214,7 @@ fn cmd_harden(args: &[String]) -> i32 {
         let run = |broke: &std::collections::BTreeMap<String, String>| harden::run_without(&project, Some(&out), in_place, profile, host, &leaks, None, broke);
         let mut result = run(&Default::default());
         if let (true, Ok(r)) = (test, &mut result) {
-            println!("Your own code runs in this test, in two copies in a temporary folder. The project itself is not touched.");
+            if !r.applied.is_empty() { println!("Your own code runs in this test, in two copies in a temporary folder. The project itself is not touched."); }
             match until_it_works(&project, r, &run) { Ok(t) => tried = Some(t), Err(e) => { eprintln!("{e}"); return 1; } }
         }
         match result {
@@ -255,7 +255,7 @@ fn cmd_harden(args: &[String]) -> i32 {
                 }
                 if let Some(t) = &tried {
                     show_trial(t);
-                    if let Ok(old) = std::fs::read_to_string(&r.report) { let _ = std::fs::write(&r.report, old + &helperbot::trial::to_markdown(t)); }
+                    if let (true, Ok(old)) = (t.rounds > 0, std::fs::read_to_string(&r.report)) { let _ = std::fs::write(&r.report, old + &helperbot::trial::to_markdown(t)); }
                     let page = helperbot::graph::page(std::path::Path::new(&r.target).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default().as_str(), &helperbot::graph::compare(&r, Some(t)));
                     let at = std::path::Path::new(&r.target).join(harden::OUT).join("before-and-after.html");
                     if std::fs::write(&at, page).is_ok() { println!("Graphs: {}", at.display()); }
@@ -276,6 +276,10 @@ type Run<'a> = &'a dyn Fn(&std::collections::BTreeMap<String, String>) -> Result
 
 /// Test the repaired copy for real. While something is broken: find the repair that did it, take it back, start over.
 fn until_it_works(project: &str, r: &mut harden::HardenResult, run: Run) -> Result<helperbot::trial::Trial, String> {
+    if r.applied.is_empty() {
+        println!("Nothing in your code was changed, so there is nothing that could have broken and nothing to test.");
+        return Ok(helperbot::trial::Trial { notes: vec!["Nothing in your code was changed, so your tests were not needed.".into()], ..Default::default() });
+    }
     let lab = helperbot::trial::Lab::new(project).map_err(|e| format!("could not make a copy to test in: {e}"))?;
     let say = |s: &str| println!("  {s} ...");
     let mut broke = std::collections::BTreeMap::new();
@@ -297,6 +301,7 @@ fn until_it_works(project: &str, r: &mut harden::HardenResult, run: Run) -> Resu
 }
 
 fn show_trial(t: &helperbot::trial::Trial) {
+    if t.rounds == 0 { return; }
     println!("\nYour own tests and your app, before and after ({} round{}):", t.rounds, if t.rounds == 1 { "" } else { "s" });
     for s in &t.suites { println!("  {:34} {} passed, {} failed  ->  {} passed, {} failed", s.name, s.before.passed, s.before.failed, s.after.passed, s.after.failed); }
     for p in t.pages.iter().take(24) { println!("  {:34} {} {:>9} bytes {:>7.1} ms  ->  {} {:>9} bytes {:>7.1} ms{}", p.path.chars().take(34).collect::<String>(), p.status.0, p.bytes.0, p.ms.0, p.status.1, p.bytes.1, p.ms.1, if p.locked { "  (locked now, on purpose)" } else { "" }); }
