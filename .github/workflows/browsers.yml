@@ -1,0 +1,17 @@
+# Clicks through the app in Firefox, Safari's engine and Chrome.
+name: Browsers
+on:
+  push:
+    branches: [main, browsers]
+    paths: ["rust/web/static/**", "rust/tests/browsers.py", ".github/workflows/browsers.yml"]
+permissions:
+  contents: read
+jobs:
+  browsers:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: cd rust && cargo build --release
+      - run: pip install playwright && playwright install --with-deps firefox webkit chromium
+      - run: python3 rust/tests/browsers.py "$PWD/rust/target/release/helperbot"
