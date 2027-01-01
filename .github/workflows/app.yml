@@ -85,7 +85,9 @@ jobs:
           mkdir fresh && ditto -x -k out/Helper-Bot-Mac.zip fresh
           cat > opened.sh <<'S'
           #!/bin/bash
-          exec open -n --env HELPERBOT_HOME="$HELPERBOT_HOME" --env HELPERBOT_NO_BROWSER=1 "$1"
+          # "open" alone returns before the app has started. A second start that came after "quit" would start it again.
+          open -n -W --env HELPERBOT_HOME="$HELPERBOT_HOME" --env HELPERBOT_NO_BROWSER=1 "$1" & p=$!
+          for i in $(seq 120); do kill -0 $p 2>/dev/null || exit 0; sleep 0.5; done
           S
           python3 rust/tests/app_smoke.py bash opened.sh "$PWD/fresh/Helper Bot.app"
       - name: Tests
