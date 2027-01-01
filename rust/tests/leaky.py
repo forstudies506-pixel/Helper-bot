@@ -155,6 +155,7 @@ fine("list of contributors", "AUTHORS", "\n".join(f"{p['name']} <{p['email']}>" 
 fine("table that is protected", "supabase/migrations/003_notes.sql", "create table notes (id bigint primary key, user_id uuid, body text);\nalter table notes enable row level security;\ncreate policy \"own\" on notes for select using (auth.uid() = user_id);")
 fine("Firestore that is protected", "ok/firestore.rules", "service cloud.firestore {\n  match /databases/{database}/documents {\n    match /notes/{id} {\n      allow read, write: if request.auth != null && request.auth.uid == resource.data.owner;\n    }\n  }\n}")
 fine("AI tool without a key", "ok/.mcp.json", json.dumps({"mcpServers": {"db": {"command": "npx", "env": {"API_KEY": "${API_KEY}"}}}}, indent=2))
+fine("table of key beginnings", "src/ok/hints.py", "STARTS = (" + ", ".join(f'("{a}", "SEC-{n}")' for a, n in [("AQ.", "GEMINI"), ("xai-", "GROK"), ("sk-", "OPENAI"), ("pplx-", "PERPLEXITY"), ("gsk_", "GROQ"), ("nvapi-", "NVIDIA"), ("r8_", "REPLICATE"), ("hf_", "HUGGINGFACE")]) + ")")
 fine("password rule", "src/ok/rule.ts", "export const passwordPattern = /^(?=.*[A-Z])(?=.*[0-9]).{8,}$/; const tokenType = 'Bearer'; const passwordMinLength = 12;")
 fine("translated", "locales/de.yml", "login:\n  password: Passwort\n  token: Zugangscode\n  secret: Geheimnis")
 fine("workflow", ".github/workflows/ci.yml", "env:\n  API_TOKEN: ${{ secrets.API_TOKEN }}\n  password: ${{ secrets.PW }}")

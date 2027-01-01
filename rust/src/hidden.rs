@@ -95,36 +95,47 @@ fn from_numbers(line: &str) -> Option<String> {
 
 pub struct Joined { pub text: String, pub line: usize, /** Where one piece ends and the next begins. */ pub seams: Vec<usize> }
 
-/// Strings that stand next to each other with only a plus, a comma or a new line between them.
+/// Strings that the code puts together: with a plus or only a new line between them, or a list that is joined.
 pub fn pieces(text: &str) -> Vec<Joined> {
+    if text.len() > 2_000_000 { return vec![]; }
+    let mut out = side_by_side(text, false);
+    if text.contains("join") || text.contains("concat") { out.extend(side_by_side(text, true)); }
+    out
+}
+
+fn side_by_side(text: &str, lists: bool) -> Vec<Joined> {
     let b = text.as_bytes();
     let mut out = Vec::new();
-    if b.len() > 2_000_000 { return out; }
     let mut now = Joined { text: String::new(), line: 0, seams: vec![] };
     let (mut i, mut line, mut gap) = (0, 1usize, usize::MAX);
-    let mut close = |now: &mut Joined| { if !now.seams.is_empty() && now.text.len() >= 20 { out.push(std::mem::replace(now, Joined { text: String::new(), line: 0, seams: vec![] })); } else { now.text.clear(); now.seams.clear(); } };
+    let (mut first, mut last) = (0, 0);
+    // A list of words is just a list, unless something nearby joins it.
+    let joined = |first: usize, last: usize| !lists || { let (a, z) = (first.saturating_sub(40), (last + 40).min(b.len())); b[a..first].windows(4).chain(b[last..z].windows(4)).any(|w| w == b"join" || w == b"conc") };
+    let mut close = |now: &mut Joined, first: usize, last: usize| { if !now.seams.is_empty() && now.text.len() >= 20 && joined(first, last) { out.push(std::mem::replace(now, Joined { text: String::new(), line: 0, seams: vec![] })); } else { now.text.clear(); now.seams.clear(); } };
     while i < b.len() {
         match b[i] {
             q @ (b'"' | b'\'' | b'`') => {
                 let mut j = i + 1;
                 while j < b.len() && b[j] != q && b[j] != b'\n' && j - i < 400 { j += if b[j] == b'\\' { 2 } else { 1 }; }
                 if j < b.len() && b[j] == q {
-                    if gap > 160 || now.text.len() > 4000 { close(&mut now); }
-                    if now.text.is_empty() && now.seams.is_empty() { now.line = line; } else { now.seams.push(now.text.len()); }
+                    if gap > 160 || now.text.len() > 4000 { close(&mut now, first, last); }
+                    if now.text.is_empty() && now.seams.is_empty() { now.line = line; first = i; } else { now.seams.push(now.text.len()); }
                     now.text.push_str(text.get(i + 1..j).unwrap_or(""));
                     i = j + 1;
+                    last = i;
                     gap = 0;
                     continue;
                 }
                 gap = usize::MAX;
             }
             b'\n' => { line += 1; gap = gap.saturating_add(1); }
+            b',' | b'(' | b')' if !lists => gap = usize::MAX,
             b' ' | b'\t' | b'\r' | b'+' | b',' | b'.' | b'&' | b'(' | b')' | b'\\' => gap = gap.saturating_add(1),
             _ => gap = usize::MAX,
         }
         i += 1;
     }
-    close(&mut now);
+    close(&mut now, first, last);
     out
 }
 
@@ -141,7 +152,7 @@ mod tests {
         has(r#"x = "\x74\x68\x69\x73\x20\x69\x73\x20\x69\x74""#, "this is it");
         has(r#"k = "neddih si siht"[::-1]"#, "this is hidden");
         assert!(on_line("const sha = '9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08';").is_empty());
-        let p = pieces("KEY = (\n  'abcdefghij'\n  'klmnopqrst'\n)\nx = ['one', 2, 'two']; it's fine; y = \"12345678901\" + \"2345678901\";");
+        let p = pieces("KEY = (\n  'abcdefghij'\n  'klmnopqrst'\n)\nx = ['one', 2, 'two']; it's fine; y = \"12345678901\" + \"2345678901\"; z = [(\"AQ.\", \"one-two-three-four\"), (\"sk-\", \"five\")]");
         assert_eq!(p.iter().map(|x| (x.text.as_str(), x.line)).collect::<Vec<_>>(), [("abcdefghijklmnopqrst", 2), ("123456789012345678901", 5)]);
     }
 }

@@ -104,7 +104,7 @@ with the lines to add. They are never changed automatically, because closing a d
 What it can't do: recognise a password that looks like an ordinary word, a key format nobody has described, or data
 in pictures and PDF files. A clean result is a good sign, not a proof.
 
-`tests/leaky.py` builds a project with 97 planted leaks and 26 harmless look-alikes, and checks that every leak is
+`tests/leaky.py` builds a project with 97 planted leaks and 27 harmless look-alikes, and checks that every leak is
 found without a false alarm. It was written along with the finder, so it guards against steps back rather than
 measuring accuracy. On real projects with labels made by people (CredData), on 81 repositories kept apart until the
 end: 19% more real credentials found than before this was added, with 37% fewer wrong alarms.
