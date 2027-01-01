@@ -99,7 +99,9 @@ fn find_leaks(project: &str) -> (Vec<secrets::Leak>, secrets::History) {
     let mut l = secrets::Leaks::default();
     secrets::scan_files(project, scan::gitignored_env(project), &mut l);
     let h = secrets::scan_history(project, std::time::Duration::from_secs(300), &mut l);
-    (l.finish(), h)
+    let mut found = l.finish();
+    secrets::without_private(&mut found, &secrets::ignored(project));
+    (found, h)
 }
 
 /// Exits 1 when something is exposed, so it can be used as a check before a push.
@@ -118,15 +120,17 @@ fn cmd_leaks(args: &[String]) -> i32 {
         for l in &found {
             println!("[{:8}] {}  {}", l.severity.to_uppercase(), l.name, l.preview);
             for p in &l.places {
-                println!("             {}:{}{}", p.file, p.line, if p.commit.is_empty() { String::new() } else { format!("  (commit {}, {})", p.commit, p.date) });
+                println!("             {}:{}{}", p.file, p.line, if p.commit.is_empty() { String::new() } else { format!("  (commit {}, {}{})", p.commit, p.date, if p.branch.is_empty() { String::new() } else { format!(", branch {}", p.branch) }) });
             }
             println!("             {}", if l.in_files { "In the current files." } else { "Deleted from the files, still in git history." });
+            if !l.hidden.is_empty() { println!("             It was {}.", l.hidden); }
             if l.likely_fake { println!("             Probably not a real key, but check."); }
             println!("             {} {}", l.revoke, l.revoke_url);
         }
-        println!("\n{} exposed credential(s). Git history: {} commits read{}.", found.len(), h.commits, if h.commits > 0 && !h.complete { ", not all of it" } else { "" });
+        let n = |k: &str| found.iter().filter(|l| l.kind == k).count();
+        println!("\n{} exposed credential(s), {} place(s) with personal data. Git history: {} commits on {} branch(es) read{}.", n("key"), n("data"), h.commits, h.branches, if h.commits > 0 && !h.complete { ", not all of it" } else { "" });
     }
-    i32::from(!found.is_empty())
+    i32::from(found.iter().any(|l| l.kind != "public"))
 }
 
 fn cmd_threats(args: &[String]) -> i32 {

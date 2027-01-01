@@ -77,6 +77,9 @@ pub struct Finding {
     pub status: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub suggested: Option<String>,
+    /// Lines written for this very project that its owner can add, such as the rules for an open table.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub add: Option<String>,
     #[serde(default)]
     pub mitigated_by: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -164,6 +167,7 @@ pub fn finding(
         preset_groups: None,
         status: String::new(),
         suggested: None,
+        add: None,
         mitigated_by: Vec::new(),
         fixed_by: None,
         aside: false,

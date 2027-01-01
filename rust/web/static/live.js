@@ -141,10 +141,10 @@ const Show = (() => {
     async leaks(me, d) {
       page(me, false);
       const read = `every file${d.commits ? ` and ${plural(d.commits, 'commit')}` : ''}`;
-      if (!d.items.length) { await list(me, 'every file', [['No keys found in your files' + (d.commits ? ' or git history' : ''), 'clear']], 200); now(null, `Checked ${read}. Nothing is exposed.`); return wait(me, 1300); }
+      if (!d.items.length) { await list(me, 'every file', [['No keys or personal data in your files' + (d.commits ? ' or git history' : ''), 'clear']], 200); now(null, `Checked ${read}. Nothing is exposed.`); return wait(me, 1300); }
       now(null, `Reading ${read}.`);
       for (const it of d.items.slice(0, 3)) await look(me, it);
-      now(null, `${plural(d.total, 'key')} exposed.`);
+      now(null, `${plural(d.total, 'thing')} exposed.`);
     },
     async profile(me) {
       const det = me.detection || {}, top = (det.ranked || [])[0];

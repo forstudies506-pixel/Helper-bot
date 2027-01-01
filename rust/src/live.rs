@@ -57,14 +57,14 @@ pub fn fetched(root: &Path, page: bool) -> Value {
 }
 
 pub fn leaks(root: &Path, found: &[Leak], commits: usize) -> Value {
-    let real: Vec<&Leak> = found.iter().filter(|l| !l.likely_fake && !l.sample_only).collect();
+    let real: Vec<&Leak> = found.iter().filter(|l| !l.likely_fake && !l.sample_only && l.kind != "public").collect();
     let mut order = real.clone();
     order.sort_by_key(|l| !l.in_files);
     // One per file, so the window doesn't show the same lines twice.
     let mut seen = std::collections::HashSet::new();
     let items: Vec<Value> = order.iter().filter(|l| seen.insert(l.places.first().map(|p| &p.file))).take(4).map(|l| {
         let at = l.places.first();
-        let mut v = at.filter(|_| l.in_files).and_then(|p| peek(root, &p.file, p.line)).unwrap_or_else(|| json!({"file": at.map(|p| p.file.clone()), "lines": [l.preview], "hit": 1, "from": 1}));
+        let mut v = at.filter(|_| l.in_files && l.kind == "key" && l.hidden.is_empty()).and_then(|p| peek(root, &p.file, p.line)).unwrap_or_else(|| json!({"file": at.map(|p| p.file.clone()), "lines": [l.preview], "hit": 1, "from": 1}));
         v["note"] = json!(if l.in_files { l.name.clone() } else { format!("{}, still in git history", l.name) });
         v
     }).collect();

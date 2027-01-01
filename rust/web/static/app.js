@@ -448,7 +448,7 @@ document.addEventListener('click', (e) => {
   addEventListener('pointerleave', () => { glow.classList.remove('on'); });
 })();
 
-/* ---- exposed keys ---- */
+/* ---- exposed keys and data ---- */
 function where(p) { return (p.file || 'project') + (p.line ? ':' + p.line : ''); }
 function plural(n, one, many) { return n + ' ' + (n === 1 ? one : many || one + 's'); }
 
@@ -465,32 +465,59 @@ function shortList(ul, more, items, n, draw) {
 
 function renderLeaks(d) {
   const leaks = d.leaks || [], h = d.history || {};
-  $('leaks-n').textContent = leaks.length || '';
+  // An invented key in a test isn't worth counting, and neither is a key that visitors are meant to have.
+  $('leaks-n').textContent = leaks.filter((l) => l.kind !== 'public' && !(l.likely_fake && l.sample_only)).length || '';
   const looked = h.why ? `Checked every file. ${h.why}` : h.commits
-    ? `Checked every file and ${plural(h.commits, 'commit')} on this branch${h.complete ? '' : ' (older history was not read)'}.`
+    ? `Checked every file and ${plural(h.commits, 'commit')} on ${h.branches > 1 ? `${h.branches} branches` : 'this branch'}${h.complete ? '' : ' (older history was not read)'}.`
     : 'Checked every file. The git history was too large to read.';
-  const doubted = leaks.filter((l) => l.likely_fake).length;
-  $('leaks-sub').textContent = leaks.length
-    ? looked + (doubted ? ` Our own model thinks ${doubted} ${doubted === 1 ? 'is' : 'are'} probably not real, so ${doubted === 1 ? 'it is' : 'they are'} further down.` : '') + ' Replace each key where it was issued first: deleting it here does not undo the leak. Keys are masked and were never tried.'
-    : looked + ' Nothing found. An unusual key format could still slip through.';
+  const doubted = leaks.filter((l) => l.likely_fake).length, real = leaks.filter((l) => l.kind !== 'public');
+  const keys = real.some((l) => l.kind !== 'data'), data = real.some((l) => l.kind === 'data');
+  $('leaks-sub').textContent = [looked,
+    leaks.length ? '' : 'Nothing found. An unusual key format could still slip through.',
+    doubted ? `Our own model thinks ${doubted} ${doubted === 1 ? 'is' : 'are'} probably not real, so ${doubted === 1 ? 'it is' : 'they are'} further down.` : '',
+    keys ? 'Replace each key where it was issued first: deleting it here does not undo the leak. Keys are masked and were never tried.' : '',
+    data ? 'Personal data was only counted, not copied. We can’t tell real people from invented ones.' : '',
+  ].filter(Boolean).join(' ');
   shortList($('leaks-list'), $('leaks-more'), leaks, 6, (l) => {
     const li = el('li', l.severity);
     const cap = el('div', 'cap');
-    cap.append(el('span', 'sev', l.severity), el('span', 'ttl', l.name), el('span', 'tag', l.in_files ? 'In your files' : 'Only in git history'));
-    if (l.likely_fake) cap.append(el('span', 'tag', 'Probably not a real key'));
-    else if (l.sample_only) cap.append(el('span', 'tag', 'Test or docs, may be fake'));
-    li.append(cap, el('code', 'mask', l.preview));
+    cap.append(el('span', 'sev', l.severity), el('span', 'ttl', l.name));
+    const tag = (t) => cap.append(el('span', 'tag', t));
+    tag(l.in_files ? 'In your files' : 'Only in git history');
+    if (l.hidden) tag('Hidden');
+    if (l.kind === 'public') tag('Meant to be public');
+    else if (l.likely_fake) tag('Probably not a real key');
+    else if (l.sample_only) tag('Test or docs, may be fake');
+    li.append(cap, el(l.kind === 'data' ? 'div' : 'code', l.kind === 'data' ? 'held' : 'mask', l.preview));
     const p = l.places[0], extra = l.place_count - 1;
-    li.append(el('div', 'where', where(p) + (p.commit ? ` · commit ${p.commit}, ${p.date}` : '') + (extra > 0 ? ` · and ${plural(extra, 'other place')}` : '')));
-    const how = el('div', 'how', l.revoke + ' ');
+    li.append(el('div', 'where', where(p) + (p.commit ? ` · commit ${p.commit}, ${p.date}` : '') + (p.branch ? ` · branch ${p.branch}` : '') + (extra > 0 ? ` · and ${plural(extra, 'other place')}` : '')));
+    const how = el('div', 'how', (l.hidden ? `It was ${l.hidden}. ` : '') + l.revoke + ' ');
     if (/^https:\/\//.test(l.revoke_url)) {
-      const a = el('a', null, 'Open the page to replace it');
+      const a = el('a', null, l.kind === 'public' ? 'Open the page to limit it' : 'Open the page to replace it');
       a.href = l.revoke_url; a.target = '_blank'; a.rel = 'noopener noreferrer';
       how.append(a);
     }
     li.append(how);
     return li;
   });
+  // Data that anyone can reach without a key has its own place in the list of problems.
+  const open = (d.issues || []).filter((i) => i.open && !i.solved);
+  $('leaks-open').classList.toggle('hidden', !open.length);
+  $('leaks-open').textContent = open.length ? `Open without any key: ${open.slice(0, 4).map((i) => `${i.title} (#${i.n})`).join('; ')}${open.length > 4 ? `; and ${open.length - 4} more` : ''}.` : '';
+  renderClean(d, real);
+}
+
+// Deleting a file leaves it in every older version. These are the steps to take it out of those too.
+function renderClean(d, real) {
+  const box = $('leaks-clean');
+  // A name that the command line could read as something else stays out of the commands.
+  const files = [...new Set(real.filter((l) => !l.likely_fake && !l.sample_only).flatMap((l) => l.places.filter((p) => l.kind === 'data' || (/(^|\/)\.env(\.[\w.]+)?$/.test(p.file) && !/example|sample|template|dist$/.test(p.file))).map((p) => p.file.split(': ')[0])))].filter((f) => /^[\w./ @+-]+$/.test(f) && !f.startsWith('-'));
+  box.classList.toggle('hidden', !files.length || !(d.history && d.history.commits));
+  const url = /^https:\/\/github\.com\//.test(d.url || '') ? d.url.replace(/\.git$/, '') + '.git' : 'YOUR-PROJECT-LINK';
+  box.replaceChildren(el('summary', null, 'How to take these files out of older versions'),
+    el('p', null, 'Anyone can still open older versions of your project. Git’s own tool can rewrite them without these files. If your app needs one of them, first keep a copy somewhere private.'),
+    el('pre', 'sug', ['pip install git-filter-repo', `git clone ${url} cleaned`, 'cd cleaned', `git filter-repo --invert-paths ${files.map((f) => `--path "${f}"`).join(' ')}`, `git remote add origin ${url}`, 'git push --force --all', 'git push --force --tags'].join('\n')),
+    el('p', null, 'Everyone who works on the project has to download it again afterwards. Copies that others already made stay as they are, so still replace every key that was in these files.'));
 }
 
 /* ---- saved projects: the visitor's own browser, or their own server if it has a data folder ---- */

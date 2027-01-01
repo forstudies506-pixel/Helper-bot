@@ -56,9 +56,11 @@ pub fn pick(r: &Value, question: &str, history: &[Value]) -> Option<Topic> {
     } else if says(&["first", "start", "priorit", "importa", "worst", "critica", "urgent", "begin", "next"]) {
         picked = issues.iter().take(3).filter_map(|f| f["n"].as_u64()).collect();
     } else {
-        if says(&["key", "leak", "secret", "token", "exposed", "passwor", "credent", "rotate"]) {
+        if says(&["key", "leak", "secret", "token", "exposed", "passwor", "credent", "rotate", "personal"]) {
             for l in list(r, "leaks").iter().take(5) {
-                extra += &format!("Exposed credential: {} in {}, {}. What to do: {}\n", s(l, "name"), place(&l["places"][0]), if l["in_files"] == true { "in the current files" } else { "only in git history" }, s(l, "revoke"));
+                if l["kind"] == "public" { continue; }
+                let hidden = if s(l, "hidden").is_empty() { String::new() } else { format!(" It was {}.", s(l, "hidden")) };
+                extra += &format!("{}: {} in {}, {}.{hidden} What to do: {}\n", if l["kind"] == "data" { "Exposed data" } else { "Exposed credential" }, s(l, "name"), place(&l["places"][0]), if l["in_files"] == true { "in the current files" } else { "only in git history" }, s(l, "revoke"));
             }
         }
         let mut hits: Vec<(usize, u64)> = issues.iter().filter_map(|f| {

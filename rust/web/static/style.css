@@ -401,6 +401,8 @@ h1 em{font-style:italic;color:inherit;font-weight:600;font-variation-settings:"S
 .leaks .ttl,.saved .ttl{font-weight:600;font-size:15px;overflow-wrap:anywhere}
 .tag{font-size:12.5px;color:var(--ink-soft);background:var(--ivory);border-radius:6px;padding:1px 8px}
 .mask{display:inline-block;margin:7px 0 2px;font-size:13px;overflow-wrap:anywhere}
+.held{margin:6px 0 2px;font-size:14px;color:var(--ink);overflow-wrap:anywhere}
+.leaks .howto,#leaks-open{margin:14px 0 0}
 .leaks .where,.todo .where,.saved .where{font-family:var(--mono);font-size:12px;color:var(--ink-faint);overflow-wrap:anywhere}
 .leaks .how{font-size:14px;color:var(--ink-soft);max-width:72ch;margin-top:4px}
 .leaks a{color:var(--link)}
@@ -546,6 +548,7 @@ h1 em{font-style:italic;color:inherit;font-weight:600;font-variation-settings:"S
 .howto{margin:4px 0 0 28px;font-size:14px;color:var(--ink-soft)}
 .howto summary{cursor:pointer;width:max-content;color:var(--link);font-size:13.5px;font-weight:600;padding:3px 0}
 .howto p{margin:6px 0;max-width:66ch;overflow-wrap:anywhere}
+code,pre,.sug,.mask,.where{font-variant-ligatures:none}
 .sug{margin:8px 0;padding:9px 11px;border-radius:8px;background:rgba(255,138,61,.1);color:var(--ink);font-family:var(--mono);font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere}
 
 section.how{padding:60px 0 20px;max-width:1080px}

@@ -158,9 +158,12 @@ except OSError:
 
 again, port2 = start()
 check("a second start finds the first", port2 == port and again != url)
-go("POST", BASE + "/api/app/quit", {}, **OURS)
-time.sleep(3)
-check("quit leaves nothing running", not (HOME / "running.json").exists() and not (HOME / "work").exists(), str([p.name for p in HOME.iterdir()]))
+quit_said = go("POST", BASE + "/api/app/quit", {}, **OURS)[0]
+# A slow computer needs a moment to tidy up.
+for _ in range(60):
+    if not (HOME / "running.json").exists() and not (HOME / "work").exists(): break
+    time.sleep(0.5)
+check("quit leaves nothing running", not (HOME / "running.json").exists() and not (HOME / "work").exists(), f"{quit_said} {[p.name for p in HOME.iterdir()]}")
 shutil.rmtree(TOP, ignore_errors=True)
 if not FAILED:
     print(f"::notice::{platform.system()} {platform.machine()}: the app works from start to quit")

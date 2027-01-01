@@ -648,7 +648,7 @@ pub fn still_reads(rel: &str, old: &str, new: &str) -> bool {
 }
 
 fn outside(rule: &str) -> bool {
-    rule.starts_with("SEC-") || rule.starts_with("GITLEAKS") || rule == "EXPOSED-FILE" || rule == "DEP-VULN" || rule == "NPM-AUDIT"
+    rule.starts_with("SEC-") || rule.starts_with("DATA-") || rule.starts_with("GITLEAKS") || rule == "EXPOSED-FILE" || rule == "DEP-VULN" || rule == "NPM-AUDIT"
 }
 
 // ---------------- result types ----------------
@@ -1253,6 +1253,7 @@ pub fn project_deps(root: &str) -> HashSet<String> {
 
 /// What the fixed line could look like.
 pub fn example(f: &Finding) -> Option<String> {
+    if f.add.is_some() { return f.add.clone(); }
     // Their own line, with only the address changed.
     if f.rule == "PY-BIND-ALL" && f.snippet.contains("0.0.0.0") { return Some(f.snippet.trim().replace("0.0.0.0", "127.0.0.1")); }
     examples().into_iter().find(|(k, _)| *k == f.rule).map(|(_, v)| v.to_string())
@@ -1485,6 +1486,8 @@ fn render_report(c: &ReportCtx) -> String {
                 l.push(format!("- **Upgrade:** {} → {}, then run your tests.", f.title, f.fix));
             } else if f.rule == "EXPOSED-FILE" {
                 l.push(format!("- **Remove from git:** `{}` ({}). `git rm --cached {}` stops tracking it (your copy stays); it is still in old commits, so clean history with git filter-repo and rotate anything it contained.", f.file, f.title.to_lowercase(), f.file));
+            } else if f.rule.starts_with("DATA-") {
+                l.push(format!("- **Take out:** {} at `{}`. {}", f.title, f.loc(), f.fix));
             } else {
                 l.push(format!("- **Rotate:** {} at `{}`. {}", f.title, f.loc(), f.fix));
             }

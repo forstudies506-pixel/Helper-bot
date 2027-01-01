@@ -3,11 +3,20 @@
 #![allow(dead_code, unused_imports)]
 #[path = "../../src/assistant.rs"] mod assistant;
 #[path = "../../src/ground.rs"] mod ground;
+#[path = "../../src/hidden.rs"] mod hidden;
+#[path = "../../src/people.rs"] mod people;
 #[path = "../../src/scope.rs"] mod scope;
 #[path = "../../src/model.rs"] mod model;
 #[path = "../../src/secrets.rs"] mod secrets;
 #[path = "../../src/util.rs"] mod util;
 #[path = "../../src/verdict.rs"] mod verdict;
+/// A browser is never handed a packed file, so the code that opens them stays out.
+mod unpack {
+    pub const MOST: u64 = 0;
+    pub fn might(_: &str) -> bool { false }
+    pub fn can(_: &str, _: &[u8]) -> bool { false }
+    pub fn texts(_: &str, _: &[u8]) -> Vec<(String, String)> { vec![] }
+}
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 

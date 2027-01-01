@@ -180,7 +180,7 @@ fn compiled() -> Compiled {
             (r, rx)
         })
         .collect();
-    let rule_count = code.len() + secret.len() + infra::INFRA_RULE_COUNT;
+    let rule_count = code.len() + secret.len() + infra::INFRA_RULE_COUNT + crate::doors::RULES;
     let mut exts: Vec<&str> = code.iter().flat_map(|c| c.0.exts.iter().copied()).collect();
     exts.sort_unstable();
     exts.dedup();
@@ -274,12 +274,15 @@ fn scan_file(rel: &str, text: &str, env_ignored: bool, c: &Compiled) -> Vec<Find
             // AWS's published sample key: nothing to report in a comment, and never a live one in code.
             let sample_key = rule.id == "SEC-AWS" && caps.get(0).is_some_and(|m| m.as_str().ends_with("EXAMPLE"));
             if sample_key && !is_code.get(i).copied().unwrap_or(true) { continue; }
-            if rule.id == "SEC-PRIVKEY" && crate::secrets::only_mentions_a_key(line) { continue; }
+            if rule.id == "SEC-PRIVKEY" && !crate::secrets::key_follows(&lines[i..(i + 8).min(lines.len())].join("\n")[caps.get(0).map_or(0, |m| m.end())..]) { continue; }
+            // Firebase gives its key to every visitor. The key finder lists it as such.
+            if rule.id == "SEC-GOOGLE" && crate::secrets::firebase(text) { continue; }
             let mut severity = if sample_key { "medium" } else { rule.severity };
             if rule.id == "SEC-GENERIC" {
                 if let Some(v) = caps.get(5) {
                     if crate::secrets::looks_fake(rel, line, v.start(), v.end()) { severity = "medium"; }
-                    if c.placeholder.is_match(v.as_str()).unwrap_or(false) || crate::secrets::not_a_value(v.as_str()) || crate::secrets::a_plain_word(caps.get(1).map_or("", |n| n.as_str()), v.as_str()) {
+                    if v.as_str().starts_with("AIza") && crate::secrets::firebase(text) { continue; }
+                    if c.placeholder.is_match(v.as_str()).unwrap_or(false) || crate::secrets::not_a_value(v.as_str()) || crate::secrets::public_by_design(caps.get(1).map_or("", |n| n.as_str()), v.as_str()) || crate::secrets::a_plain_word(caps.get(1).map_or("", |n| n.as_str()), v.as_str()) {
                         continue;
                     }
                 }
@@ -308,6 +311,7 @@ fn scan_file(rel: &str, text: &str, env_ignored: bool, c: &Compiled) -> Vec<Find
                 }
                 if caps.get(3).is_some_and(|m| crate::util::is_match(r"(?i)^(change.?(me|this|it)|your[-_]|example|placeholder|xxx|<)", m.as_str())) { continue; }
                 let n = caps.get(1).map(|m| m.as_str()).unwrap_or("");
+                if crate::secrets::public_by_design(n, caps.get(3).map_or("", |m| m.as_str().trim_matches(['"', '\'']))) { continue; }
                 let title = format!("Secret {n} in a .env file that git will commit");
                 let snippet = caps
                     .get(3)
@@ -593,6 +597,7 @@ pub fn again(root: &str, texts: &HashMap<String, String>, new: &std::collections
     let scope = crate::scope::Scope::of(&files);
     findings.extend(project_checks(root, &files, texts, env_ignored, &scope));
     findings.extend(infra::infra_checks(root, &fresh, texts));
+    findings.extend(crate::doors::checks(root, &files, texts));
     findings.extend(crate::malware::checks(&fresh, texts));
     let routes = crate::threats::find_entry_points(&files, texts);
     findings.extend(crate::threats::extra_checks(&files, texts, &routes, &scope));
@@ -604,7 +609,7 @@ pub fn again(root: &str, texts: &HashMap<String, String>, new: &std::collections
 }
 
 /// Rules whose answer can change when files are added next to a file, rather than in it.
-pub fn looks_around(rule: &str) -> bool { ["PRJ-", "TH-", "EXPOSED-FILE", "SEC-ENV-COMMITTED"].iter().any(|p| rule.starts_with(p)) }
+pub fn looks_around(rule: &str) -> bool { ["PRJ-", "TH-", "OPEN-", "EXPOSED-FILE", "SEC-ENV-COMMITTED"].iter().any(|p| rule.starts_with(p)) }
 
 pub fn scan(root: &str) -> ScanResult {
     let root = crate::util::real(root)
@@ -622,6 +627,7 @@ pub fn scan(root: &str) -> ScanResult {
     findings.extend(project_checks(&root, &files, &texts, env_ignored, &scope));
     findings.extend(dep_checks(&root, &files));
     findings.extend(infra::infra_checks(&root, &files, &texts));
+    findings.extend(crate::doors::checks(&root, &files, &texts));
     findings.extend(crate::malware::checks(&files, &texts));
     let routes = crate::threats::find_entry_points(&files, &texts);
     let open = crate::threats::extra_checks(&files, &texts, &routes, &scope);
@@ -636,6 +642,8 @@ pub fn scan(root: &str) -> ScanResult {
     // A key file whose contents were recognised is already reported with its line; don't list it twice.
     let read: std::collections::HashSet<String> = findings.iter().filter(|f| f.rule.starts_with("SEC-") && f.line > 0).map(|f| f.file.clone()).collect();
     findings.retain(|f| !(f.title == infra::KEY_FILE && read.contains(&f.file)));
+    let private = crate::secrets::ignored(&root);
+    if !private.is_empty() { findings.retain(|f| !((f.rule.starts_with("SEC-") || f.rule.starts_with("DATA-") || f.rule == "EXPOSED-FILE") && private.contains(f.file.split(": ").next().unwrap_or(&f.file)))); }
     // A rule masks only its own match; a line can hold a second credential.
     for f in findings.iter_mut() {
         f.snippet = crate::secrets::redact(&f.snippet);

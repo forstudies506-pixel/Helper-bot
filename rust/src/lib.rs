@@ -2,19 +2,23 @@
 pub mod accuracy;
 pub mod app;
 pub mod assistant;
+pub mod doors;
 pub mod fixers;
 pub mod graph;
 pub mod guard;
 pub mod harden;
 pub mod live;
 pub mod headers;
+pub mod hidden;
 pub mod infra;
 pub mod malware;
 pub mod model;
+pub mod people;
 pub mod profile;
 pub mod pysql;
 pub mod rules;
 pub mod trace;
+pub mod unpack;
 pub mod trial;
 pub mod scan;
 pub mod scope;
@@ -33,6 +37,9 @@ pub mod web;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 fn now() -> i64 { SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) as i64 }
+
+/// Seconds since 1970.
+pub fn today_seconds() -> i64 { now() }
 
 /// The date as many days from now, as "YYYY-MM-DD" (UTC).
 pub fn day(ahead: i64) -> String { date(now().div_euclid(86400) + ahead) }

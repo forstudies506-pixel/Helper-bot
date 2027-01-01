@@ -138,16 +138,25 @@ pub fn guide(r: &Value, question: &str) -> String {
     if let Some(n) = after("#").or_else(|| after("issue ")).or_else(|| after("finding ")).or_else(|| after("number ")) {
         return issues.iter().find(|f| f["n"] == n).map(explain).unwrap_or_else(|| format!("There is no #{n}. The list goes from #1 to #{}.", issues.len()));
     }
-    if has(&["key", "keys", "leak", "leaked", "secret", "token", "tokens", "exposed", "password", "credential", "rotate"]) {
-        if leaks.is_empty() { return "The scan found no exposed keys. It can only recognise known key formats and values that look like passwords, so an unusual one could still be there.".into(); }
-        let mut t = format!("{} exposed credential{}. For each one: replace it at the provider first, then store the new value in an environment variable.\n", leaks.len(), if leaks.len() == 1 { "" } else { "s" });
+    if has(&["key", "keys", "leak", "leaked", "secret", "token", "tokens", "exposed", "password", "credential", "rotate", "personal", "customer", "customers", "hidden"]) {
+        let open: Vec<&Value> = issues.iter().filter(|f| f["open"] == true && f["solved"] != true).collect();
+        let doors = if open.is_empty() { String::new() } else { format!("\n\nData is also open without any key:\n{}", open.iter().take(4).map(|f| format!("- {}", line_of(f))).collect::<Vec<_>>().join("\n")) };
+        // Keys that visitors are meant to have are no leak.
+        let leaks: Vec<&Value> = leaks.iter().filter(|l| l["kind"] != "public").collect();
+        if leaks.is_empty() { return format!("The scan found no exposed keys or personal data. It can only recognise known key formats and values that look like passwords, so an unusual one could still be there.{doors}"); }
+        let data = leaks.iter().filter(|l| l["kind"] == "data").count();
+        let keys = leaks.len() - data;
+        let mut t = match (keys, data) {
+            (0, n) => format!("{n} file{} with personal data. Take {} out of the project and its history.\n", if n == 1 { "" } else { "s" }, if n == 1 { "it" } else { "them" }),
+            (k, n) => format!("{k} exposed credential{}{}. For each key: replace it at the provider first, then store the new value in an environment variable.\n", if k == 1 { "" } else { "s" }, match n { 0 => String::new(), 1 => " and 1 file with personal data".into(), n => format!(" and {n} files with personal data") }),
+        };
         for l in leaks.iter().take(6) {
-            t += &format!("\n- {} `{}` in `{}`{}\n  {}", s(l, "name"), s(l, "preview"), place(&l["places"][0]), if l["in_files"] == true { "" } else { ", deleted from the files but still in git history" }, s(l, "revoke"));
+            t += &format!("\n- {} `{}` in `{}`{}{}\n  {}", s(l, "name"), s(l, "preview"), place(&l["places"][0]), if s(l, "hidden").is_empty() { String::new() } else { format!(", {}", s(l, "hidden")) }, if l["in_files"] == true { "" } else { ", deleted from the files but still in git history" }, s(l, "revoke"));
         }
         let doubted = leaks.iter().filter(|l| l["likely_fake"] == true).count();
         if doubted > 0 { t += &format!("\n\n{doubted} of them {} probably not real, going by what the value looks like. Check before you ignore any.", if doubted == 1 { "is" } else { "are" }); }
-        if leaks.len() > 6 { t += &format!("\n\n{} more are in the Exposed keys list.", leaks.len() - 6); }
-        return t;
+        if leaks.len() > 6 { t += &format!("\n\n{} more are in the list of exposed keys and data.", leaks.len() - 6); }
+        return t + &doors;
     }
     if let Some(t) = repaired(r, &q) { return t; }
     let look = &r["second_look"];
@@ -169,7 +178,7 @@ pub fn guide(r: &Value, question: &str) -> String {
         let top: Vec<&Value> = issues.iter().filter(|f| f["solved"] != true).take(3).collect();
         let done = issues.iter().filter(|f| f["solved"] == true).count();
         if top.is_empty() && leaks.is_empty() { return "Nothing is left for you: everything the scan found is repaired in the copy. Use that copy, and scan again after big changes.".into(); }
-        let urgent = leaks.iter().filter(|l| s(l, "severity") == "critical" || s(l, "severity") == "high").count();
+        let urgent = leaks.iter().filter(|l| l["kind"] != "data").filter(|l| s(l, "severity") == "critical" || s(l, "severity") == "high").count();
         let head = if urgent > 0 { format!("Replace the {urgent} exposed credential{} first: anyone can be using them right now. Then:\n\n", if urgent == 1 { "" } else { "s" }) } else { "Start with these:\n\n".into() };
         let head = if done > 0 { format!("Use the repaired copy: it already takes care of {done} of the {} problems. {head}", issues.len()) } else { head };
         return format!("{head}{}\n\nAsk about any of them by number for the exact fix.", top.iter().map(|f| format!("- {}", line_of(f))).collect::<Vec<_>>().join("\n"));
@@ -179,7 +188,7 @@ pub fn guide(r: &Value, question: &str) -> String {
         let after = &r["compare"]["safety"]["after"];
         return format!("Your code scores {} out of 100.{} What pulls it down most is {}.", sc["before"], if after.is_u64() && *after != sc["before"] { format!(" The repaired copy scores {after}.") } else { String::new() }, line_of(&issues[0]));
     }
-    "That isn't something this scan can answer. I can tell you what to fix first, which keys are exposed, how to switch on the added files, whether the repairs broke anything, how your score is made up, or explain any finding by number, like #1.".into()
+    "That isn't something this scan can answer. I can tell you what to fix first, which keys or data are exposed, how to switch on the added files, whether the repairs broke anything, how your score is made up, or explain any finding by number, like #1.".into()
 }
 
 #[cfg(test)]

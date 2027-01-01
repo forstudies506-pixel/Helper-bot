@@ -119,7 +119,7 @@ pub fn probability(x: &[f32; N]) -> f64 {
 /// True when the value looks like a test value or placeholder. Only asked about loosely matched
 /// passwords and database addresses: a provider's own key format is better evidence than any guess.
 pub fn looks_fake(c: &Candidate) -> bool {
-    matches!(c.rule, "SEC-GENERIC" | "SEC-DB-URL") && probability(&features(c)) < MODEL.cut
+    matches!(c.rule, "SEC-GENERIC" | "SEC-DB-URL" | "SEC-URL-LOGIN") && probability(&features(c)) < MODEL.cut
 }
 
 #[cfg(test)]

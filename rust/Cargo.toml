@@ -1,6 +1,6 @@
 [package]
 name = "helperbot"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2021"
 description = "Finds security problems in a project and hardens it by adding files only, never changing existing code."
 license = "MIT"

@@ -13,7 +13,7 @@ def ded(d):
         k=(c['repo'],c['fingerprint'])
         if k not in s: s.add(k);o.append(c)
     return o
-J={'SEC-GENERIC','SEC-ENV-COMMITTED','SEC-DB-URL'}
+J={'SEC-GENERIC','SEC-ENV-COMMITTED','SEC-DB-URL','SEC-URL-LOGIN'}
 D=ded([c for c in pickle.load(open(M+'data.pkl','rb')) if c['rule'] in J and not c['test']]); W=ded(pickle.load(open(M+'wide.pkl','rb')))
 arr=lambda d:(np.array([c['x'] for c in d],np.float32),np.array([c['y']=='T' for c in d]).astype(int),np.array([c['repo'] for c in d]))
 def wt(r,p=.5):

@@ -242,30 +242,30 @@ fn du(path: &Path) -> (u64, usize) {
 /// Fetch recent history too, since that is where deleted keys survive. If that is too big or too
 /// slow, fall back to the latest files alone rather than failing.
 fn clone(spec: &Spec, dest: &Path, lim: &Limits) -> Result<(String, String), String> {
-    // All of the history if it fits, else the latest part of it, else the files alone.
+    // All of the history of every branch if it fits, else of this branch, else the latest part of it, else the files alone.
     let most = env_usize("HELPERBOT_HISTORY", 1_000_000).max(1);
-    for depth in [most, 500] {
+    for (depth, every_branch) in [(most, true), (most, false), (500, false)] {
         if depth <= 1 || depth > most { continue; }
-        match clone_at(spec, dest, lim, depth) {
+        match clone_at(spec, dest, lim, depth, every_branch) {
             Err(CloneError::TooBig(_)) => { let _ = std::fs::remove_dir_all(dest); }
             Err(CloneError::Other(e)) => return Err(e),
             Ok(v) => return Ok(v),
         }
     }
-    clone_at(spec, dest, lim, 1).map_err(|e| match e { CloneError::TooBig(m) | CloneError::Other(m) => m })
+    clone_at(spec, dest, lim, 1, false).map_err(|e| match e { CloneError::TooBig(m) | CloneError::Other(m) => m })
 }
 
 enum CloneError { TooBig(String), Other(String) }
 impl From<String> for CloneError { fn from(s: String) -> Self { CloneError::Other(s) } }
 impl From<&str> for CloneError { fn from(s: &str) -> Self { CloneError::Other(s.into()) } }
 
-fn clone_at(spec: &Spec, dest: &Path, lim: &Limits, depth: usize) -> Result<(String, String), CloneError> {
+fn clone_at(spec: &Spec, dest: &Path, lim: &Limits, depth: usize, every_branch: bool) -> Result<(String, String), CloneError> {
     use CloneError::TooBig;
     let depth_arg = depth.to_string();
     // The limit is on the project's own files; its history may take as much again.
     let on_disk = lim.max_repo_mb * 1024 * 1024 * if depth > 1 { 2 } else { 1 };
     let mut cmd = program("git");
-    cmd.args(["-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "-c", if cfg!(windows) { "core.hooksPath=NUL" } else { "core.hooksPath=/dev/null" }, "-c", "core.autocrlf=false", "-c", "credential.helper=", "clone", "--depth", &depth_arg, "--single-branch", "--no-tags", "--quiet"]);
+    cmd.args(["-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "-c", if cfg!(windows) { "core.hooksPath=NUL" } else { "core.hooksPath=/dev/null" }, "-c", "core.autocrlf=false", "-c", "credential.helper=", "clone", "--depth", &depth_arg, if every_branch { "--no-single-branch" } else { "--single-branch" }, "--no-tags", "--quiet"]);
     if let Some(ref r) = spec.reff {
         cmd.args(["--branch", r]);
     }
@@ -369,7 +369,7 @@ fn brief(f: &Finding) -> Value {
         "explain": f.explain, "fix": f.fix, "suggested": f.suggested.as_deref().map(secrets::redact),
         "snippet": f.snippet.chars().take(200).collect::<String>(),
         "mitigated_by": f.mitigated_by, "example": harden::example(f),
-        "rotate": f.rule.starts_with("SEC-") || f.rule.starts_with("GITLEAKS"), "tried": f.tried,
+        "rotate": f.rule.starts_with("SEC-") || f.rule.starts_with("GITLEAKS"), "tried": f.tried, "open": f.rule.starts_with("OPEN-"),
         "sure": if f.sure == "confirmed" || f.sure == "check" { f.sure.as_str() } else { "likely" }, "why": f.why,
         "route": f.route.iter().take(8).collect::<Vec<_>>(),
     })
@@ -514,7 +514,12 @@ fn run_detect(jobs: Jobs, id: String, spec: Spec) {
     if history.commits == 0 {
         history.why = if !git { Some("Git isn’t installed on this computer, so older versions of the files were not read. A key that was deleted later can still be in there.") } else if spec.folder.is_some() { Some("This folder has no git history to read.") } else { None };
     }
-    let leaks = found.finish();
+    let mut leaks = found.finish();
+    if let Some(f) = &spec.folder {
+        let private = secrets::ignored(&f.to_string_lossy());
+        secrets::without_private(&mut leaks, &private);
+        let _ = std::fs::write(src.with_file_name(secrets::PRIVATE_LIST), json!(private).to_string());
+    }
     let _ = std::fs::remove_dir_all(src.join(".git"));
     show("leaks", live::leaks(&src, &leaks, history.commits));
 

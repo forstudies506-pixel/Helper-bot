@@ -36,7 +36,7 @@ from start to quit on a real Windows, Mac and Linux computer, and lists its fing
 
 ## How a scan works
 
-1. **Copy** the project and look for **exposed keys** in the files and the git history.
+1. **Copy** the project and look for **exposed keys and personal data** in the files and the git history.
 2. **Map** every way in, and follow where visitors' values go.
 3. **Repair** what can be repaired safely, and add protection as new files: security headers, limits against
    overload, and files for your own server if you have one.
@@ -65,7 +65,7 @@ git clone https://github.com/forstudies506-pixel/Helper-bot
 cargo install --path Helper-bot/rust
 helperbot                                                          # opens the app
 helperbot scan     <project> [--json]                              # list findings
-helperbot leaks    <project> [--json]                              # exposed keys, in files and git history
+helperbot leaks    <project> [--json]                              # exposed keys and personal data, in files and git history
 helperbot threats  <project> [--out FILE]                          # ways in, ways out, places that run code
 helperbot harden   <project> [--out DIR]                           # a copy with protection added as new files
 helperbot harden   <project> --apply                               # a copy with the repairs made
@@ -77,13 +77,37 @@ helperbot accuracy <folder> <answers.csv> [--show]                 # found, miss
 
 The repaired copy, the report and the graphs are in `helperbot-harden-out`.
 
-## Exposed keys
+## Exposed keys and data
 
-`leaks` recognises about 35 kinds of credential (cloud, AI, payment, chat and git providers, database
-URLs, private keys) plus passwords and tokens in general, and exits with status 1 if it finds any.
-Values are masked everywhere and are never tried against the provider, so a listed key may already be
-dead. The website reads the whole history of the branch, or the latest 500
-commits if all of it is too big to download (`HELPERBOT_HISTORY` sets a limit).
+`leaks` looks for three things, and exits with status 1 if it finds any:
+
+- **Keys and passwords.** About 80 kinds of credential (AI, cloud, payment, hosting, chat and git services,
+  database addresses, private keys) plus passwords and tokens in general, also without quotes around them: in
+  settings files, requests, web addresses, notes and the files AI tools leave behind (`CLAUDE.md`, `.mcp.json`,
+  `.claude/settings.local.json`, saved chats).
+- **Hidden keys.** Written in base64, hex, numbers or escape codes, turned backwards, or cut into pieces that the
+  code puts together again. Also inside zip files, spreadsheets, documents and SQLite databases.
+- **Personal data.** Lists of customers, card numbers and identity or bank numbers in data files, logs and
+  databases. They are only counted; no name or number leaves the scanner. Whether the people are real can't be told.
+
+It reads the files as they are now and every older version, on **every branch**, including commit messages and
+files that were deleted. The website falls back to one branch, then to its latest 500 commits, if a project is too
+big to download (`HELPERBOT_HISTORY` sets a limit). Values are masked everywhere and are never tried against the
+provider, so a listed key may already be dead. Keys that visitors are meant to have (a Firebase web key, Supabase's
+publishable key) are not counted as leaks.
+
+Data can also be open without any key leaking. `scan` reports Supabase tables without row level security or with a
+rule that says `true`, Firebase rules that let everyone in, secrets whose name builds them into the web page
+(`NEXT_PUBLIC_`, `VITE_` and others), AI calls made from the visitor's browser, and published source maps. Each comes
+with the lines to add. They are never changed automatically, because closing a door can lock out the app's own users.
+
+What it can't do: recognise a password that looks like an ordinary word, a key format nobody has described, or data
+in pictures and PDF files. A clean result is a good sign, not a proof.
+
+`tests/leaky.py` builds a project with 97 planted leaks and 26 harmless look-alikes, and checks that every leak is
+found without a false alarm. It was written along with the finder, so it guards against steps back rather than
+measuring accuracy. On real projects with labels made by people (CredData), on 81 repositories kept apart until the
+end: 19% more real credentials found than before this was added, with 37% fewer wrong alarms.
 
 ### Real key or look-alike?
 
@@ -92,12 +116,12 @@ loosely matched passwords and database addresses. If it thinks a value isn't rea
 down the list and is labelled. It is never hidden, and provider key formats, private keys and `.env`
 files are never second-guessed. It runs locally: nothing is sent anywhere.
 
-On 81 repositories kept out of training (54 of them had something to judge, 351 candidates in all):
+On 81 repositories kept out of training (55 of them had something to judge, 248 candidates in all):
 
 | | Real keys kept at the top | False alarms moved down | Share at the top that is real |
 |---|---|---|---|
-| Without the model | 139 of 139 | 0 of 212 | 40% |
-| With the model | 135 of 139 (97%) | 173 of 212 (82%) | 78% |
+| Without the model | 158 of 158 | 0 of 90 | 64% |
+| With the model | 155 of 158 (98%) | 49 of 90 (54%) | 79% |
 
 "Real" means a person labelling the data thought it looked real; nobody tested whether it worked.
 Demo passwords that look like real ones still rank high. Labels come from Samsung's
