@@ -556,7 +556,7 @@ function renderLeaks(d) {
     data ? 'Personal data was only counted, not copied. We can’t tell real people from invented ones.' : '',
   ].filter(Boolean).join(' ');
   // Not everything could be read: say how the rest can be.
-  if (h.total && !h.complete) $('leaks-sub').append(' ', Git.ready && !Git.me ? button('Connect GitHub to read them all', 'linkish', () => connectGit(() => startScan(d.url))) : Git.me ? '' : button('Read them all on our server', 'linkish', () => { onServer = true; startScan(d.url); }));
+  if ((h.total || h.why) && h.complete === false && Mine.can() && !APP.on) $('leaks-sub').append(' ', Git.ready && !Git.me ? button('Connect GitHub to read them all', 'linkish', () => connectGit(() => startScan(d.url))) : Git.me ? '' : button('Read them all on our server', 'linkish', () => { onServer = true; startScan(d.url); }));
   const draw = (l) => {
     const li = el('li', l.severity);
     const cap = el('div', 'cap');

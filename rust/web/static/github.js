@@ -72,7 +72,7 @@ const Mine = (() => {
       if (!job || job.id !== id) throw Object.assign(new Error('This scan is over. Start it again.'), { status: 404 });
       if (what === 'profile') { job.status = 'running'; job.stage = 'map'; job.worker.postMessage(body); return { ok: true }; }
       const { status, stage, live, detection, result, download, download_applied, names, files: f, count, repo } = job;
-      return { id, repo, status, stage, stages: STAGES, live, count, ...(job.error ? { error: job.error.text, kind: job.error.kind } : {}), ...(status === 'awaiting_profile' ? { detection } : {}), ...(status === 'done' ? { result, download, download_applied, names, files: f } : {}) };
+      return { id, repo, status, stage, stages: STAGES, live, count, ...(job.error ? { error: job.error.text, kind: job.project && job.project.secret && job.error.kind !== 'signin' ? '' : job.error.kind } : {}), ...(status === 'awaiting_profile' ? { detection } : {}), ...(status === 'done' ? { result, download, download_applied, names, files: f } : {}) };
     },
     files,
   };

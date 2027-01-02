@@ -212,7 +212,7 @@ async function repairSafely(e, kept, profile, host) {
 
 /* ---- fetching from GitHub, straight to this computer ---- */
 const API = 'https://api.github.com', RAW = 'https://raw.githubusercontent.com';
-const LIMIT = { files: 20000, bytes: 150e6, one: 45e6 };
+const LIMIT = { files: 20000, bytes: 150e6 };
 const oops = (kind, message, more) => Object.assign(new Error(message), { told: true, kind, ...more });
 const pause = (ms) => new Promise((ok) => setTimeout(ok, ms));
 const enc = (path) => path.split('/').map(encodeURIComponent).join('/');
@@ -308,14 +308,11 @@ async function files(hub, p, disk, tell) {
     if (!data || (data.length !== f.size && !p.secret)) return keep(f.sha, await blob(hub, p, f.sha));
     keep(f.sha, data);
   };
-  // GitHub refuses single files above 100 MB anyway; what is this big is a video or a download, not code.
-  const big = list.filter((f) => f.size > LIMIT.one), rest = list.filter((f) => f.size <= LIMIT.one);
-  for (const f of big) keep(f.sha, new Uint8Array(0));
-  if (!p.secret) return many(rest, 16, one);
+  if (!p.secret) return many(list, 16, one);
   // Private files come in groups: a hundred small ones in one answer.
-  const groups = [], alone = rest.filter((f) => f.size > 200e3);
+  const groups = [], alone = list.filter((f) => f.size > 200e3);
   let g = null, n = 0;
-  for (const f of rest.filter((x) => x.size <= 200e3)) { if (!g || g.length >= 100 || n + f.size > 2e6) { groups.push((g = [])); n = 0; } g.push(f); n += f.size; }
+  for (const f of list.filter((x) => x.size <= 200e3)) { if (!g || g.length >= 100 || n + f.size > 2e6) { groups.push((g = [])); n = 0; } g.push(f); n += f.size; }
   await many(groups, 4, async (list) => {
     const v = await hub.json('/graphql', { body: { query: `query($o:String!,$n:String!){repository(owner:$o,name:$n){${list.map((f, i) => `f${i}:object(oid:"${f.sha}"){...on Blob{text isBinary isTruncated}}`).join(' ')}}}`, variables: { o: p.owner, n: p.repo } } });
     const repo = (v.data && v.data.repository) || {};
@@ -331,7 +328,7 @@ async function files(hub, p, disk, tell) {
 // Older versions, on every branch: where a key that was deleted can still be read.
 const DIFF = 'application/vnd.github.diff';
 async function history(hub, p, feed, old, tell) {
-  const home = p.home, line = (c) => ({ sha: c.sha, date: c.commit.committer.date.slice(0, 10), message: c.commit.message, merge: c.parents.length > 1 });
+  const home = p.home, line = (c) => ({ sha: c.sha, date: ((c.commit.committer || c.commit.author || {}).date || '').slice(0, 10), message: c.commit.message, merge: c.parents.length > 1 });
   const spare = hub.token ? 300 : 12, room = () => (hub.enough ? 0 : Math.max(0, hub.left - spare));
   let complete = true, list = [];
   const where = {}, seen = new Set();
@@ -380,7 +377,7 @@ async function history(hub, p, feed, old, tell) {
   // Zips, spreadsheets and databases that were deleted later. The ones that are still there were read with the other files.
   const today = new Set(p.files.map((f) => f.path));
   for (const [sha, date, file] of closed.filter((c) => !today.has(c[2])).slice(0, 200)) { let b = null; try { b = await raw(hub, p, sha, file); } catch { complete = false; } old({ sha, date, file }, b && b.length < 40e6 ? b : null); }
-  return { branches, complete, total };
+  return { branches, complete, total, ...(total ? {} : { why: 'GitHub doesn’t answer more questions from visitors this hour, so the older versions were not read.' }) };
 }
 // What one commit changed. GitHub gives big ones only file by file.
 async function changes(hub, home, c, had, key, cache) {
