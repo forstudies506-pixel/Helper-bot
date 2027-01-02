@@ -641,3 +641,37 @@ section.how{padding:60px 0 20px;max-width:1080px}
 .closed p{margin:0 auto;max-width:44ch;color:var(--ink-soft)}
 @media (max-width:560px){.todo li{flex-wrap:wrap}.todo .acts{flex-direction:row;gap:14px;width:100%;padding-left:28px;align-items:center}}
 .missing{padding-top:16vh;min-height:80vh}
+
+/* ---- what to do now ---- */
+.next{margin:0 0 34px;padding:26px 30px 28px;border:1px solid var(--glass-brd);border-radius:22px;background:var(--panel)}
+.next h3{font-family:var(--disp);font-weight:700;font-size:1.5rem;letter-spacing:-.02em;margin:0 0 6px}
+#next{list-style:none;margin:0;padding:0;counter-reset:n}
+#next>li{counter-increment:n;position:relative;padding:18px 0 18px 54px;border-top:1px solid var(--line)}
+#next>li.hidden{counter-increment:none}
+#next>li:first-child,#next>li.hidden+li{border-top-color:var(--line)}
+#next>li::before{content:counter(n);position:absolute;left:0;top:17px;width:34px;height:34px;border-radius:50%;display:grid;place-items:center;background:var(--accent);color:var(--accent-ink);font-weight:700;font-size:16px}
+.next-t{margin:0;font-weight:650;font-size:1.08rem;line-height:1.35}
+.next-why{margin:4px 0 0;color:var(--ink-soft);font-size:14.5px;max-width:66ch}
+#next .get{margin-top:12px}
+#next #next-keys .get,#next #next-todo .get{margin-top:2px}
+#next-none{margin:8px 0 0;color:var(--ink-soft)}
+.leaks .aside ul{margin-top:8px}
+/* ---- the visitor's GitHub ---- */
+.git{margin-top:26px;max-width:640px;font-size:14.5px}
+.git ul{list-style:none;margin:6px 0 0;padding:0}
+.git li{display:flex;flex-wrap:wrap;gap:2px 14px;align-items:baseline;justify-content:space-between;padding:8px 0;border-top:1px solid var(--line)}
+.git .ttl{font-size:15px;text-align:left;overflow-wrap:anywhere}
+.git .where{font-size:13px;color:var(--ink-faint)}
+.git-head{display:flex;align-items:baseline;justify-content:space-between;gap:14px}
+.git h2{font-family:var(--disp);font-weight:600;font-size:1.15rem;margin:0}
+.git input{width:100%;margin-top:8px;padding:11px 14px;border-radius:12px;font:inherit;font-size:15px;color:var(--ink)}
+.git .hint .linkish{padding:0;font-size:inherit}
+.primary.plain,.primary.plain:hover{background:none!important;box-shadow:inset 0 0 0 1.5px var(--accent-strong)!important;color:var(--ink)}
+.connect{border:1px solid var(--accent);border-radius:20px;padding:28px 30px 20px;max-width:min(440px,calc(100vw - 32px));background:var(--panel);color:var(--ink);box-shadow:0 30px 80px -20px var(--shade)}
+.connect::backdrop{background:rgba(10,6,3,.55)}
+.connect h2{font-family:var(--disp);font-size:1.5rem;margin:0 0 8px;letter-spacing:-.02em}
+.connect p{margin:0 0 14px}
+.connect .code{font-family:var(--mono);font-size:2rem;font-weight:700;letter-spacing:.08em;text-align:center;padding:14px;border-radius:14px;background:var(--ivory);user-select:all}
+.connect .primary{width:100%}
+.connect .hint{margin:14px 0 6px}
+@media (max-width:760px){.next{padding:20px 18px}#next>li{padding-left:46px}}

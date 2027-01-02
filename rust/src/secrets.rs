@@ -652,7 +652,8 @@ const MAX_LEAKS: usize = 300;
 
 pub fn sample_path(rel: &str) -> bool {
     let l = rel.to_lowercase();
-    l.split('/').any(|p| ["test", "tests", "__tests__", "spec", "specs", "fixtures", "fixture", "testdata", "examples", "example", "samples", "docs", "mocks", "__mocks__", "testes", "pruebas", "testing"].contains(&p) || p.starts_with("e2e"))
+    l.split('/').any(|p| ["test", "tests", "__tests__", "spec", "specs", "fixtures", "fixture", "testdata", "examples", "example", "samples", "docs", "docs_src", "mocks", "__mocks__", "testes", "pruebas", "testing"].contains(&p) || p.starts_with("e2e"))
+        || rel.split('/').rev().skip(1).any(|p| p.ends_with("Tests") || p.ends_with("Test")) // `MyAppTests`, the way Xcode names them
         || l.contains(".test.") || l.contains(".spec.") || l.contains("_test.") || basename(&l).starts_with("test_") || l.ends_with(".md")
 }
 

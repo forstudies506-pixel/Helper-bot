@@ -100,7 +100,7 @@ function drawCompare(root, data, opts = {}) {
     work.append(el('ul', 'ba-ticks', ...ticks.map((x) => el('li', null, x))));
     if (c.undone.length) work.append(el('h4', null, 'Taken back'), el('ul', 'ba-back', ...c.undone.slice(0, 12).map((u) => el('li', null, el('b', null, u.what.replace(/`/g, '')), ` in ${u.file}${u.line ? ` line ${u.line}` : ''}: ${u.why.replace(/`/g, '')}.`))));
     if (!t) {
-      const note = el('p', 'ba-note', opts.own ? 'So far this only reads the repaired code. To see your app really run, before and after, use the test below.' : 'This reads the repaired code but doesn’t run it: we never run your code on our server. The app does, on your own computer. ');
+      const note = el('p', 'ba-note', opts.own ? 'So far this only reads the repaired code. To see your app really run, before and after, use the test below.' : 'This reads the repaired code but doesn’t run it. The app does, on your own computer. ');
       if (!opts.own) { const a = el('a', null, 'Get the app'); a.href = opts.site ? '#app' : 'https://helperbot-xe08.onrender.com/#app'; note.append(a); }
       work.append(note);
     }

@@ -25,6 +25,8 @@ pub mod unpack;
 pub mod trial;
 pub mod scan;
 pub mod scope;
+#[cfg(feature = "host")]
+pub mod github;
 pub mod ground;
 pub mod secrets;
 pub mod sri;

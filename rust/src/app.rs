@@ -297,10 +297,11 @@ pub fn copy(from: &Path, to: &Path, max_files: usize, max_mb: u64) -> Result<(),
 }
 
 /// Without git on this computer, GitHub's zip of the project does. It has no history in it.
-pub fn fetch_zip(owner: &str, repo: &str, branch: Option<&str>, to: &Path, max_files: usize, max_mb: u64) -> Result<String, String> {
+pub fn fetch_zip(owner: &str, repo: &str, branch: Option<&str>, key: Option<&str>, to: &Path, max_files: usize, max_mb: u64) -> Result<String, String> {
     let gone = "That project couldn't be found. The link may be wrong, or it may be private. If it is yours, download it and choose its folder instead.";
-    let r = ureq::AgentBuilder::new().timeout(Duration::from_secs(600)).try_proxy_from_env(true).redirects(0).build()
-        .get(&format!("https://codeload.github.com/{owner}/{repo}/zip/{}", branch.map(|b| format!("refs/heads/{b}")).unwrap_or_else(|| "HEAD".into()))).call()
+    let ask = ureq::AgentBuilder::new().timeout(Duration::from_secs(600)).try_proxy_from_env(true).redirects(0).build()
+        .get(&format!("https://codeload.github.com/{owner}/{repo}/zip/{}", branch.map(|b| format!("refs/heads/{b}")).unwrap_or_else(|| "HEAD".into())));
+    let r = match key { Some(k) => ask.set("Authorization", &format!("token {k}")), None => ask }.call()
         .map_err(|e| match e { ureq::Error::Status(404, _) => gone.to_string(), ureq::Error::Status(c, _) => format!("GitHub refused the download (error {c}). Try again in a minute."), _ => "GitHub couldn't be reached. Check your internet connection and try again.".into() })?;
     let mut bytes = Vec::new();
     r.into_reader().take((max_mb << 20) + 1).read_to_end(&mut bytes).map_err(|e| format!("The download broke off: {e}. Try again."))?;

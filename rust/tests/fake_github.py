@@ -6,7 +6,7 @@ It answers what web/static/engine.js and github.js ask. `private.txt` in FOLDER 
 The person "sam" signs in with the code WDJB-MJHT; their token is "ghu_test". Pull requests are really made, as branches."""
 import base64, http.server, json, os, re, subprocess, sys, time, urllib.parse
 ROOT = sys.argv[2] if len(sys.argv) > 2 else '.'
-TOKEN = 'ghu_test'
+TOKEN, HEADS = 'ghu_test', {}
 STATE = {'left': 60, 'asked': 0, 'pulls': [], 'hits': {}, 'installed': True, 'slow': 0.0}
 
 def git(repo, *args, data=None, text=True, env=None):
@@ -59,7 +59,19 @@ class H(http.server.BaseHTTPRequestHandler):
         m = re.match(r'^/raw/([^/]+/[^/]+)/([0-9a-f]{40})/(.+)$', path)
         if m:
             if m[1] in private() or m[1] not in repos(): return self.send(404, b'404: Not Found', 'text/plain')
-            return self.send(200, git(m[1], 'cat-file', 'blob', f'{m[2]}:{m[3]}', text=False), 'text/plain; charset=utf-8')
+            # The newest version is also an ordinary file, which is quicker to read.
+            key = (m[1], m[2]); HEADS.setdefault(key, None) or HEADS.update({key: git(m[1], 'rev-parse', 'HEAD').strip() == m[2] and 'yes' or 'no'})
+            f = os.path.join(ROOT, m[1], m[3])
+            return self.send(200, open(f, 'rb').read() if HEADS[key] == 'yes' and os.path.isfile(f) else git(m[1], 'cat-file', 'blob', f'{m[2]}:{m[3]}', text=False), 'text/plain; charset=utf-8')
+        # git itself, for the app
+        m = re.match(r'^/([^/]+/[^/]+)\.git(/info/refs|/git-upload-pack)$', path)
+        if m:
+            if m[1] not in repos(): return self.send(404, b'')
+            if m[1] in private() and not who: return self.send(401, b'', more={'WWW-Authenticate': 'Basic realm="GitHub"'})
+            e = {**os.environ, 'GIT_PROJECT_ROOT': ROOT, 'GIT_HTTP_EXPORT_ALL': '1', 'PATH_INFO': f'/{m[1]}{m[2]}', 'QUERY_STRING': u.query, 'REQUEST_METHOD': self.command, 'CONTENT_TYPE': self.headers.get('Content-Type', ''), 'CONTENT_LENGTH': str(len(body or b'')), 'HTTP_CONTENT_ENCODING': self.headers.get('Content-Encoding', ''), 'GIT_PROTOCOL': self.headers.get('Git-Protocol', ''), 'GIT_CONFIG_COUNT': '1', 'GIT_CONFIG_KEY_0': 'safe.directory', 'GIT_CONFIG_VALUE_0': '*'}
+            out = subprocess.run(['git', 'http-backend'], input=body or b'', capture_output=True, env=e).stdout
+            head, data = out.split(b'\r\n\r\n', 1); heads = dict(l.split(': ', 1) for l in head.decode().split('\r\n'))
+            return self.send(int(heads.pop('Status', '200').split()[0]), data, heads.pop('Content-Type', 'text/plain'), heads)
         # api.github.com
         if who: STATE['asked'] += 1
         elif self.headers.get('Authorization'): return self.send(401, {'message': 'Bad credentials'})

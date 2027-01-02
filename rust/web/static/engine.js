@@ -186,9 +186,11 @@ function library(url) {
 }
 
 /* ---- from looking to the finished downloads ---- */
-async function look(e, q, feed) {
-  const first = e.step(1, q);
-  const page = first.page ? text.decode(e.disk.get('/w/page.html')) : '';
+async function look(e, q, feed, show = () => {}) {
+  const first = e.step(1, q), page = first.page ? text.decode(e.disk.get('/w/page.html')) : '';
+  show(page, first.clone);
+  await pause(0);
+  e.step(8);
   const history = await feed((chunk, branches) => { e.disk.put('/w/log', chunk); const { closed } = e.step(2, { branches }); e.disk.drop('/w/log'); return closed; }, (f, b) => { if (b) e.disk.put('/w/old', b); e.step(3, { ...f, had: !!b }); e.disk.drop('/w/old'); });
   return { page, ...e.step(4, { history }) };
 }
@@ -274,15 +276,18 @@ async function project(hub, q) {
   return { owner: about.owner.login, repo: about.name, full: about.full_name, main: about.default_branch, ref, sha, secret: about.private, mine: !!(about.permissions && about.permissions.push), home, files, size };
 }
 
-// One file as it was at some commit, or null if it can't be had.
-async function raw(hub, p, sha, path, tries = 0) {
+const blob = async (hub, p, sha) => new Uint8Array(await (await hub.ask(`${p.home}/git/blobs/${sha}`, { accept: 'application/vnd.github.raw+json' })).arrayBuffer());
+// One file as it was at some commit, or null if it can't be had. `id` is its content's own name at GitHub, if known.
+async function raw(hub, p, sha, path, id, tries = 0) {
   if (p.secret) { try { return new Uint8Array(await (await hub.ask(`${p.home}/contents/${enc(path)}?ref=${sha}`, { accept: 'application/vnd.github.raw+json' })).arrayBuffer()); } catch (e) { if (e.kind === 'missing') return null; throw e; } }
   let r = null;
   try { r = await fetch(`${RAW}/${p.owner}/${p.repo}/${sha}/${enc(path)}`, { credentials: 'omit', referrerPolicy: 'no-referrer' }); if (r.ok) return new Uint8Array(await r.arrayBuffer()); } catch { /* tried again below */ }
   if (r && r.status === 404) return null;
+  // Ad blockers stop files with names like `ads.js`. Asked for by what is in it, the file has no such name.
+  if (!r && tries > 0 && id) return blob(hub, p, id);
   if (tries > 5) throw oops('offline', 'GitHub stopped sending files. Wait a few minutes and try again.');
   await pause(r && +r.headers.get('retry-after') ? Math.min(60, +r.headers.get('retry-after')) * 1000 : 600 * 2 ** tries);
-  return raw(hub, p, sha, path, tries + 1);
+  return raw(hub, p, sha, path, id, tries + 1);
 }
 
 // All files, into memory. The same content in two places is fetched and kept once.
@@ -295,7 +300,12 @@ async function files(hub, p, disk, tell) {
     if (Date.now() - said > 250 || got === p.files.length) { said = Date.now(); tell('files', { got, of: p.files.length }); }
   };
   const list = [...by.values()].map((f) => f[0]).sort((a, b) => b.size - a.size);
-  const one = async (f) => keep(f.sha, p.secret ? new Uint8Array(await (await hub.ask(`${p.home}/git/blobs/${f.sha}`, { accept: 'application/vnd.github.raw+json' })).arrayBuffer()) : (await raw(hub, p, p.sha, f.path)) || new Uint8Array(0));
+  const one = async (f) => {
+    const data = p.secret ? await blob(hub, p, f.sha) : await raw(hub, p, p.sha, f.path, f.sha);
+    // A repaired copy with a file missing would be worse than none.
+    if (!data || (data.length !== f.size && !p.secret)) return keep(f.sha, await blob(hub, p, f.sha));
+    keep(f.sha, data);
+  };
   // GitHub refuses single files above 100 MB anyway; what is this big is a video or a download, not code.
   const big = list.filter((f) => f.size > LIMIT.one), rest = list.filter((f) => f.size <= LIMIT.one);
   for (const f of big) keep(f.sha, new Uint8Array(0));
@@ -395,9 +405,8 @@ async function serve(post, next, mod, on = {}) {
   post({ project: { repo: p.full, branch: p.ref, sha: p.sha, mine: p.mine, secret: p.secret } });
   await files(hub, p, disk, count);
   const e = await new Engine(await engine, disk, p.repo, tell, q.env || {}).start();
-  post({ stage: 'leaks' });
-  const r = await look(e, { name: p.repo, display: p.full, url: `https://github.com/${p.full}.git`, branch: p.ref, sha: p.sha }, (feed, old) => history(hub, p, feed, old, count));
-  post({ page: r.page, detection: r.detection });
+  const r = await look(e, { name: p.repo, display: p.full, url: `https://github.com/${p.full}.git`, branch: p.ref, sha: p.sha }, (feed, old) => history(hub, p, feed, old, count), (page, clone) => post({ page, live: ['clone', clone], stage: 'leaks' }));
+  post({ detection: r.detection });
   const choice = await next();
   const done = await repairSafely(e, r.kept, choice.profile, choice.host);
   const modes = Object.fromEntries(p.files.filter((f) => done.changes[f.path] !== undefined && f.mode === '100755').map((f) => [f.path, f.mode]));
@@ -409,7 +418,7 @@ if (typeof WorkerGlobalScope !== 'undefined' && globalThis instanceof WorkerGlob
   // `enough`: the visitor doesn't want to wait for the rest of the history.
   onmessage = ({ data }) => { if (data.enough) { if (on.hub) on.hub.enough = true; return; } const w = waiting.shift(); if (w) w(data); else got.push(data); };
   const next = () => (got.length ? Promise.resolve(got.shift()) : new Promise((ok) => waiting.push(ok)));
-  const mod = () => WebAssembly.compileStreaming(fetch('/static/engine.wasm'));
+  const mod = () => WebAssembly.compileStreaming(fetch('/static/engine.wasm' + location.search));
   serve(postMessage, next, mod, on).catch((e) => postMessage({ error: { text: e.told ? e.message : 'Something went wrong while working on this project. Nothing of yours was changed.', kind: e.kind || 'broke', detail: e.told ? '' : String(e).slice(0, 200) } }));
 }
 

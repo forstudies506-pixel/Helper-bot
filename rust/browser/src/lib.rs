@@ -44,10 +44,10 @@ fn run(which: i32, s: &mut State) -> Result<Value, String> {
             let name = word(&q, "name");
             s.p = Project { src: base.join("src").join(&name), base, display: word(&q, "display"), url: word(&q, "url"), branch: word(&q, "branch"), sha: word(&q, "sha"), name, ..Default::default() };
             let page = engine::own_page(&s.p);
-            tell("clone", live::fetched(&s.p.src, page.is_some()));
-            secrets::scan_files(&s.p.src.to_string_lossy(), false, &mut s.leaks);
-            Ok(json!({"page": page.is_some()}))
+            Ok(json!({"page": page.is_some(), "clone": live::fetched(&s.p.src, page.is_some())}))
         }
+        // Read every file for keys and personal data.
+        8 => { secrets::scan_files(&s.p.src.to_string_lossy(), false, &mut s.leaks); Ok(Value::Null) }
         // A piece of the history, in the words of `git log -p`, with the branches of commits that only live on another one.
         2 => {
             for (c, b) in q["branches"].as_object().into_iter().flatten() { secrets::on_branch(&mut s.leaks, c, b.as_str().unwrap_or("")); }

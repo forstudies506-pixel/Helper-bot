@@ -4,7 +4,7 @@
 //! proves nothing existing changed) -> zip. Jobs live in memory; their files are reaped after a TTL.
 use crate::engine::{self, Kept, Project, STAGES};
 use crate::util::{program, rx};
-use crate::{app, assistant, harden, live, secrets, store};
+use crate::{app, assistant, github, harden, live, secrets, store};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -26,6 +26,8 @@ const SCRIPTS: &[(&str, &str)] = &[
     ("/static/app.js", include_str!("../web/static/app.js")),
     ("/static/glass.js", include_str!("../web/static/glass.js")),
     ("/static/live.js", include_str!("../web/static/live.js")),
+    ("/static/github.js", include_str!("../web/static/github.js")),
+    ("/static/engine.js", include_str!("../web/static/engine.js")),
     ("/static/graph.js", include_str!("../web/static/graph.js")),
     ("/static/own.js", include_str!("../web/static/own.js")),
     ("/static/views.js", include_str!("../web/static/views.js")),
@@ -35,12 +37,15 @@ const SCRIPTS: &[(&str, &str)] = &[
 const FAVICON: &str = include_str!("../web/static/favicon.svg");
 /// Already gzipped, so they cost the server no work and no memory of its own.
 const WASM: &[(&str, &[u8])] = &[
+    ("/static/engine.wasm", include_bytes!("../web/vendor/engine.wasm.gz")),
     ("/static/device.wasm", include_bytes!("../web/vendor/device.wasm.gz")),
     ("/static/wllama.wasm", include_bytes!("../web/vendor/wllama.wasm.gz")),
     ("/static/wllama-compat.wasm", include_bytes!("../web/vendor/wllama-compat.wasm.gz")),
 ];
 
 const MISSING_HTML: &str = include_str!("../web/static/missing.html");
+/// An empty page that shows the visitor's own one, handed to it by ours. See `frame`.
+const FRAME_HTML: &str = include_str!("../web/static/frame.html");
 const FONTS: &[(&str, &[u8])] = &[
     ("/static/fraunces.woff2", include_bytes!("../web/vendor/fonts/fraunces.woff2")),
     ("/static/fraunces-italic.woff2", include_bytes!("../web/vendor/fonts/fraunces-italic.woff2")),
@@ -65,7 +70,7 @@ fn version() -> &'static str {
     static V: OnceLock<String> = OnceLock::new();
     V.get_or_init(|| {
         let mut h = Sha256::new();
-        for t in [INDEX_HTML, STYLE_CSS, GRAPH_CSS, FAVICON, MISSING_HTML].into_iter().chain(SCRIPTS.iter().map(|s| s.1)) { h.update(t.as_bytes()); }
+        for t in [INDEX_HTML, STYLE_CSS, GRAPH_CSS, FAVICON, MISSING_HTML, FRAME_HTML].into_iter().chain(SCRIPTS.iter().map(|s| s.1)) { h.update(t.as_bytes()); }
         for w in WASM { h.update(w.1); }
         h.finalize().iter().take(6).map(|b| format!("{b:02x}")).collect()
     })
@@ -171,13 +176,15 @@ struct Spec {
     url: String,
     display: String,
     folder: Option<PathBuf>,
+    /// The visitor's own key to GitHub, for a private project. Only the app takes one, and it is never written down.
+    key: Option<String>,
 }
 
 /// A folder on this computer. It is named after itself and the folder it is in, like owner/repo.
 fn own_folder(path: PathBuf) -> Spec {
     let word = |p: Option<&std::ffi::OsStr>, or: &str| { let t: String = p.map(|n| n.to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() || "._-".contains(c) { c } else { '-' }).take(80).collect()).unwrap_or_default(); if t.trim_matches(['.', '-']).is_empty() { or.into() } else { t } };
     let (repo, owner) = (word(path.file_name(), "project"), word(path.parent().and_then(|p| p.file_name()), "computer"));
-    Spec { display: format!("{owner}/{repo}"), url: format!("folder:{}", path.display()), owner, repo, reff: None, folder: Some(path) }
+    Spec { display: format!("{owner}/{repo}"), url: format!("folder:{}", path.display()), owner, repo, reff: None, folder: Some(path), key: None }
 }
 
 /// Take a link the way people copy it: with www, from a page deeper in the project, from the clone button, or just owner/project.
@@ -206,6 +213,7 @@ fn parse_url(raw: &str) -> Option<Spec> {
         repo,
         reff,
         folder: None,
+        key: None,
     })
 }
 
@@ -251,8 +259,12 @@ fn clone_at(spec: &Spec, dest: &Path, lim: &Limits, depth: usize, every_branch: 
     if let Some(ref r) = spec.reff {
         cmd.args(["--branch", r]);
     }
-    cmd.args(["--", &spec.url]).arg(dest);
+    // Only the tests have their own GitHub, without a certificate.
+    let site = github::site();
+    if site.starts_with("http:") { cmd.env("GIT_ALLOW_PROTOCOL", "http"); }
+    cmd.args(["--", &spec.url.replacen("https://github.com", &site, 1)]).arg(dest);
     cmd.env("GIT_TERMINAL_PROMPT", "0").env("GIT_LFS_SKIP_SMUDGE", "1").env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_ASKPASS", "true").env("SSH_ASKPASS", "true");
+    if let Some(k) = &spec.key { github::unlock(&mut cmd, k); }
     cmd.stdout(Stdio::null()).stderr(Stdio::piped());
     let mut child = cmd.spawn().map_err(|e| format!("could not start git: {e}"))?;
     let start = Instant::now();
@@ -357,7 +369,7 @@ fn run_detect(jobs: Jobs, id: String, spec: Spec) {
     let git = app::here().is_none() || crate::trial::installed("git");
     let got = match &spec.folder {
         Some(f) => app::copy(f, &src, lim.max_files, lim.max_repo_mb).map(|_| if git && f.join(".git").exists() { (git_out(f, &["rev-parse", "HEAD"]), git_out(f, &["rev-parse", "--abbrev-ref", "HEAD"])) } else { Default::default() }),
-        None if !git => app::fetch_zip(&spec.owner, &spec.repo, spec.reff.as_deref(), &src, lim.max_files, lim.max_repo_mb).map(|sha| (sha, spec.reff.clone().unwrap_or_default())),
+        None if !git => app::fetch_zip(&spec.owner, &spec.repo, spec.reff.as_deref(), spec.key.as_deref(), &src, lim.max_files, lim.max_repo_mb).map(|sha| (sha, spec.reff.clone().unwrap_or_default())),
         None => clone(&spec, &src, &lim),
     };
     let (sha, branch) = match got {
@@ -534,9 +546,10 @@ fn security_headers<R: Read>(mut resp: Response<R>) -> Response<R> {
     };
     static CSP: OnceLock<String> = OnceLock::new();
     add(&mut resp, b"Content-Security-Policy", CSP.get_or_init(|| {
-        // The page may fetch AI models from where they are published, and from nowhere else.
-        let mut from: Vec<String> = device_models().as_array().into_iter().flatten().filter_map(|m| m["url"].as_str())
-            .map(|u| u.split('/').take(3).collect::<Vec<_>>().join("/")).filter(|o| !o.contains([' ', ';', ','])).collect();
+        // The page may fetch AI models from where they are published, the visitor's project from GitHub, and public library
+        // files to work out their fingerprints. Nothing else.
+        let mut from: Vec<String> = ["https://api.github.com", "https://raw.githubusercontent.com"].into_iter().map(String::from).chain(crate::sri::HOSTS.iter().map(|h| format!("https://{h}"))).chain( device_models().as_array().into_iter().flatten().filter_map(|m| m["url"].as_str())
+            .map(|u| u.split('/').take(3).collect::<Vec<_>>().join("/")).filter(|o| !o.contains([' ', ';', ',']))).collect();
         from.dedup();
         if from.iter().any(|o| o == "https://huggingface.co") { from.push("https://*.hf.co".into()); }
         format!("default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; worker-src 'self' blob:; style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src 'self' blob: {}; frame-ancestors 'none'; base-uri 'none'; form-action 'self'", from.join(" "))
@@ -575,6 +588,7 @@ fn handle(req: tiny_http::Request, jobs: &Jobs, recent: &Recent, work: &Path, st
             let _ = req.respond(security_headers(r));
             return;
         }
+        if path == "/static/frame" { return frame(req); }
         // Named by what they are and never changed, so a browser may keep them for good.
         if let Some((_, body)) = FONTS.iter().find(|f| f.0 == path) { return bytes(req, "font/woff2", "public, max-age=31536000, immutable", body); }
         if path == "/share.png" { return bytes(req, "image/png", "public, max-age=86400", SHARE_PNG); }
@@ -587,7 +601,7 @@ fn handle(req: tiny_http::Request, jobs: &Jobs, recent: &Recent, work: &Path, st
         }
         if path == "/api/config" {
             let ai = assistant::Model::from_env().map(|m| m.describe());
-            return respond(req, json_resp(200, json!({"ai": ai, "device": device_models(), "storage": if store.is_some() { "server" } else { "browser" }, "google": google_client().filter(|_| app::here().is_none()), "version": version(), "app": app::here().map(|_| json!({"version": env!("CARGO_PKG_VERSION"), "os": std::env::consts::OS})), "download": downloads()})));
+            return respond(req, json_resp(200, json!({"ai": ai, "device": device_models(), "storage": if store.is_some() { "server" } else { "browser" }, "google": google_client().filter(|_| app::here().is_none()), "version": version(), "github": github::app().map(|a| json!({"app": a.1})), "app": app::here().map(|_| json!({"version": env!("CARGO_PKG_VERSION"), "os": std::env::consts::OS})), "download": downloads()})));
         }
         if path == "/healthz" {
             let _ = req.respond(Response::from_string("ok"));
@@ -600,12 +614,14 @@ fn handle(req: tiny_http::Request, jobs: &Jobs, recent: &Recent, work: &Path, st
             if let Some(jid) = id.strip_suffix("/download-applied") {
                 return download(req, jobs, jid, true);
             }
+            if let (Some(jid), true) = (id.strip_suffix("/changes"), app::here().is_some()) { return changes(req, jobs, jid); }
             if let Some(jid) = id.strip_suffix("/page") {
                 return own_page(req, jobs, jid);
             }
             return status(req, jobs, &id, url.split_once("?have=").map_or("", |x| x.1));
         }
     }
+    if method == Method::Post && path.starts_with("/api/github/") { return connect(req, recent, &path); }
     if method == Method::Post && path == "/api/jobs" {
         return create(req, jobs, recent, work);
     }
@@ -664,12 +680,14 @@ fn create(mut req: tiny_http::Request, jobs: &Jobs, recent: &Recent, work: &Path
     let lim = limits();
     let mut body = String::new();
     let _ = req.as_reader().take(16 * 1024).read_to_string(&mut body);
-    let url = serde_json::from_str::<Value>(&body).ok().and_then(|v| v.get("url").and_then(|u| u.as_str()).map(|s| s.to_string())).unwrap_or_default();
-    let spec = match (parse_url(&url), app::here()) {
+    let asked: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+    let url = asked["url"].as_str().unwrap_or("").to_string();
+    let mut spec = match (parse_url(&url), app::here()) {
         (Some(s), _) => s,
         (None, Some(_)) if !url.trim().is_empty() && !url.contains("://") => match app::folder(url.trim().trim_start_matches("folder:")) { Ok(p) => own_folder(p), Err(e) => return respond(req, json_resp(400, json!({"error": e}))) },
         (None, a) => return respond(req, json_resp(400, json!({"error": wrong_link(&url, a.is_some())}))),
     };
+    if app::here().is_some() { spec.key = github::key(&asked); }
     let ip = client_ip(&req);
     {
         let mut rec = lock(recent);
@@ -840,6 +858,49 @@ fn own_page(req: tiny_http::Request, jobs: &Jobs, id: &str) {
         r.add_header(Header::from_bytes(k.as_bytes(), v.as_bytes()).unwrap());
     }
     let _ = req.respond(r);
+}
+
+/// The same window, for a project that only this visitor's browser has: an empty page that takes the visitor's one from
+/// ours. One script may run in it, the line that does this; nothing in the visitor's page can.
+fn frame(req: tiny_http::Request) {
+    static RULES: OnceLock<String> = OnceLock::new();
+    let rules = RULES.get_or_init(|| {
+        let script = FRAME_HTML.split("<script>").nth(1).and_then(|t| t.split("</script>").next()).unwrap_or("");
+        format!("sandbox allow-scripts; default-src 'none'; script-src 'sha256-{}'; style-src 'unsafe-inline'; img-src data:; font-src data:; frame-ancestors 'self'; base-uri 'none'; form-action 'none'", crate::github::base64(&Sha256::digest(script.as_bytes())))
+    });
+    let mut r = Response::from_string(FRAME_HTML);
+    for (k, v) in [("Content-Type", "text/html; charset=utf-8"), ("Cache-Control", "no-cache"), ("X-Content-Type-Options", "nosniff"), ("X-Frame-Options", "SAMEORIGIN"), ("Content-Security-Policy", rules.as_str()),
+        ("Cross-Origin-Embedder-Policy", "credentialless"), ("Cross-Origin-Resource-Policy", "same-origin"), ("Referrer-Policy", "no-referrer")] { r.add_header(Header::from_bytes(k.as_bytes(), v.as_bytes()).unwrap()); }
+    let _ = req.respond(r);
+}
+
+/// The two questions of connecting GitHub that a browser can't ask by itself.
+fn connect(mut req: tiny_http::Request, recent: &Recent, path: &str) {
+    let mut body = String::new();
+    let _ = req.as_reader().take(1024).read_to_string(&mut body);
+    let v: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+    {
+        let mut rec = lock(recent);
+        let now = Instant::now();
+        let q = rec.entry(format!("github:{}", client_ip(&req))).or_default();
+        q.retain(|t| now.duration_since(*t) < Duration::from_secs(3600));
+        if q.len() >= 900 { return respond(req, json_resp(429, json!({"error": "Too many tries. Wait a little and start again."}))); }
+        q.push(now);
+    }
+    // GitHub can take a moment, and nobody else should have to wait for it.
+    let path = path.to_string();
+    std::thread::spawn(move || {
+        let r = match path.as_str() { "/api/github/code" => github::code(), "/api/github/token" => github::token(v["device_code"].as_str().unwrap_or("")), _ => Err("not found".into()) };
+        let mut resp = match r { Ok(v) => json_resp(200, v), Err(e) => json_resp(502, json!({"error": e})) };
+        resp.add_header(Header::from_bytes(&b"Cache-Control"[..], &b"no-store"[..]).unwrap());
+        respond(req, resp)
+    });
+}
+
+/// The repaired and added files of a finished job, for a pull request. The page sends them to GitHub, not we.
+fn changes(req: tiny_http::Request, jobs: &Jobs, id: &str) {
+    let v = lock(jobs).get(id).and_then(|j| j.kept.as_ref().map(|k| json!({"changes": engine::changes(k), "base": {"sha": j.project.sha, "branch": j.project.branch}})));
+    match v { Some(v) => respond(req, json_resp(200, v)), None => respond(req, json_resp(404, json!({"error": "This scan is over. Scan the project again."}))) }
 }
 
 fn status(req: tiny_http::Request, jobs: &Jobs, id: &str, have: &str) {

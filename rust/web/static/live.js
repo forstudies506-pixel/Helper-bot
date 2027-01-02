@@ -109,12 +109,13 @@ const Show = (() => {
   function page(me, on) {
     const w = $('win');
     if (on && me.page && !me.frame) {
-      const f = me.frame = el('iframe', 'own-page');
-      f.setAttribute('sandbox', '');
+      const f = me.frame = el('iframe', 'own-page'), own = Mine.page(me.id);
+      f.setAttribute('sandbox', own ? 'allow-scripts' : '');
       f.title = 'Your page';
       f.tabIndex = -1;
-      me.loaded = new Promise((ok) => f.addEventListener('load', () => { f.classList.add('in'); ok(); }));
-      f.src = `/api/jobs/${me.id}/page`;
+      // A page that only this browser has is handed to an empty frame that can do nothing but show it.
+      me.loaded = new Promise((ok) => f.addEventListener('load', () => { if (own) f.contentWindow.postMessage(own, '*'); setTimeout(() => { f.classList.add('in'); ok(); }, own ? 120 : 0); }, { once: true }));
+      f.src = own ? '/static/frame' : `/api/jobs/${me.id}/page`;
       body().prepend(f);
       fit();
     }
@@ -195,9 +196,12 @@ const Show = (() => {
       now(TITLES[id] || me.stages[i].label, BUSY[id]);
       if (id === 'clone') name('github.com/' + me.repo);
       $('win').classList.add('idle');
+      me.busy = id;
       // Wait for the server to finish this step.
       await until(me, () => (id === 'profile' ? me.job.status !== 'running' || me.at() > i : id === 'package' ? me.job.status === 'done' : me.live[id]));
       $('win').classList.remove('idle');
+      me.busy = '';
+      $('enough').classList.add('hidden');
       if (me.dead) return;
       await SCENES[id](me, me.live[id]);
       if (me.dead) return;
@@ -212,6 +216,7 @@ const Show = (() => {
   const until = (me, ready) => new Promise((ok) => { me.check = () => { if (me.dead || ready()) { me.check = null; ok(); } }; me.check(); });
 
   $('skip').addEventListener('click', () => run && hurry(run));
+  $('enough').addEventListener('click', () => { Mine.enough(); $('enough').classList.add('hidden'); });
   return {
     // h: { onAsk(detection), onDone(job) }
     start(id, repo, h) {
@@ -233,8 +238,10 @@ const Show = (() => {
       me.job = j;
       if (!me.stages) { me.stages = j.stages; build(j.stages); play(me).catch((e) => { console.error(e); if (!me.dead && me.job.status === 'done') { me.dead = true; me.onDone(me.job); } }); }
       if (j.status === 'done') { if (document.hidden) hurry(me); else $('skip').classList.toggle('hidden', me.skip || Prefs.calm()); }
+      // How far the fetching is, while there is nothing else to show.
+      if (me.busy && j.count) { now(null, j.count.text); $('enough').classList.toggle('hidden', !j.count.long); }
       if (me.check) me.check();
     },
-    stop() { if (run) { run.dead = true; hurry(run); if (run.check) run.check(); } run = null; $('skip').classList.add('hidden'); },
+    stop() { if (run) { run.dead = true; hurry(run); if (run.check) run.check(); } run = null; $('skip').classList.add('hidden'); $('enough').classList.add('hidden'); },
   };
 })();

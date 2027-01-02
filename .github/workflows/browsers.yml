@@ -3,7 +3,7 @@ name: Browsers
 on:
   push:
     branches: [main, browsers]
-    paths: ["rust/web/static/**", "rust/tests/browsers.py", ".github/workflows/browsers.yml"]
+    paths: ["rust/web/**", "rust/tests/*.py", "rust/tests/own_engine.js", ".github/workflows/browsers.yml"]
 permissions:
   contents: read
 jobs:
@@ -15,3 +15,5 @@ jobs:
       - run: cd rust && cargo build --release
       - run: pip install playwright && playwright install --with-deps firefox webkit chromium
       - run: python3 rust/tests/browsers.py "$PWD/rust/target/release/helperbot"
+      - run: python3 rust/tests/own_browser.py "$PWD/rust/target/release/helperbot"
+      - run: node rust/tests/own_engine.js "$PWD/rust/target/release/helperbot"

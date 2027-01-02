@@ -115,7 +115,7 @@ async function afterScan(job, d) {
   const cfg = await Saved.config();
   let gone = false;
   // With an AI on the server, its answers need the scan to stay there.
-  if (Prefs.get('dropCopy') && !cfg.ai && !APP.on) gone = await fetch('/api/jobs/' + job.id, { method: 'DELETE' }).then((r) => r.ok).catch(() => false);
+  if (Prefs.get('dropCopy') && !cfg.ai && !APP.on && !Mine.is(job.id)) gone = await fetch('/api/jobs/' + job.id, { method: 'DELETE' }).then((r) => r.ok).catch(() => false);
   if (desk !== mine) return;
   const n = $('from-saved');
   n.textContent = `Saved to ${Folder.dir.name}/${Folder.name(d.repo)} on this computer.${gone ? ' The copy on our server has been deleted.' : ''}`;
@@ -254,7 +254,10 @@ async function settingsList() {
     const before = await Saved.signedOut().catch(() => []), mine = new Set((await Saved.all().catch(() => [])).map((r) => r.repo)), more = before.filter((r) => !mine.has(r.repo));
     if (more.length) account.push([`${plural(more.length, 'project')} from before you signed in`, more.slice(0, 3).map((r) => r.repo).join(', ') + (more.length > 3 ? '…' : ''), button('Add to my account', 'primary', async () => { for (const r of more) await Saved.put(await Saved.signedOutFull(r)); renderSaved(); renderSettings(); })]);
   } else account.push(['Sign in with your Google account', 'Keeps your projects apart from other people’s on a shared computer. Google tells this browser your name and email. We never receive or store them.', button('Continue with Google', 'primary', () => Account.signIn(cfg.google))]);
-  const mine = APP.on ? [['Repairs', await putRows().catch(() => [])]] : cfg.google || me ? [['Account', account]] : [];
+  const hub = Git.me, git = !Git.ready ? [] : [['GitHub', [hub
+    ? [`Connected as ${hub.login}`, `The access stays in this browser and ends by itself ${new Intl.RelativeTimeFormat(undefined, { numeric: 'auto' }).format(Math.max(1, Math.round((hub.until - Date.now()) / 3600000)), 'hour')}.`, button('Disconnect', 'linkish', () => Git.disconnect()), (() => { const a = el('a', null, 'Choose which projects it may see'); a.href = Git.give(); a.target = '_blank'; a.rel = 'noopener'; return a; })()]
+    : ['Connect your GitHub', 'Pick from your own projects, private ones too, and get the repairs as a pull request.', button('Connect', 'primary', () => connectGit())]]]];
+  const mine = [...git, ...(APP.on ? [['Repairs', await putRows().catch(() => [])]] : cfg.google || me ? [['Account', account]] : [])];
   return [
     ...mine,
     ['Look', [
@@ -297,7 +300,7 @@ async function settingsList() {
       ['Keep my projects', cfg.storage === 'server' ? 'Saved in this server’s own database.' : 'In this browser, and in your folder if you chose one under Projects. Never with us.', flip('keep', () => drawFolder())],
       ['Keep my chats', 'With each project.', flip('keepChats')],
       ['Save downloads to my folder', 'The repaired copy goes straight there after each scan.', flip('zips')],
-      ...(APP.on ? [] : [['Delete our copy straight away', 'As soon as your files are in your folder. Otherwise it is deleted after about an hour.', flip('dropCopy')]]),
+      ...(APP.on || Mine.can() ? [] : [['Delete our copy straight away', 'As soon as your files are in your folder. Otherwise it is deleted after about an hour.', flip('dropCopy')]]),
       ['Backup', 'One file with all of your projects.', button('Download', 'linkish', exportAll), button('Add from a backup', 'linkish', importAll)],
       ['Delete everything here', 'Projects, chats and settings in this browser. Files in your own folder stay.', button('Delete', 'linkish danger', async (e) => {
         const b = e.currentTarget;
@@ -305,6 +308,7 @@ async function settingsList() {
         await Saved.wipe();
         Prefs.reset();
         Account.signOut();
+        Git.disconnect();
         location.hash = '#scan';
         location.reload();
       })],
@@ -396,7 +400,17 @@ if (Account.problem) say('settings-note', Account.problem);
 // The opening scene waits for this.
 window.helperbotReady = (async () => {
   const cfg = await Saved.config();
-  if (cfg.app) beTheApp(); else if (cfg.download) drawGetApp(cfg);
+  Git.setup(cfg.github, () => { drawGit(); renderSettings(); });
+  if (cfg.app) beTheApp(); else {
+    if (cfg.download) drawGetApp(cfg);
+    if (Mine.can()) {
+      urlInput.addEventListener('focus', () => Mine.warm(), { once: true });
+      $('hint').textContent = 'Free, no account. All the work happens on this device: your project comes straight from GitHub, and we don’t get to see it.';
+      $('how-keep-t').textContent = 'Nobody else sees your code.';
+      $('how-keep').textContent = 'All the work happens in your own browser. Nothing of your project is sent to us.';
+    }
+  }
+  drawGit();
   await Promise.all([drawAccount(), renderSettings()]);
   await renderSaved();
   Folder.init().then(renderSaved);

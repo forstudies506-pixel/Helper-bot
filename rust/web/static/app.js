@@ -8,6 +8,8 @@ const APP = { on: false }; // filled in when this page is the app on someone's o
 const GONE = () => (APP.on ? 'Helper Bot isn’t answering. If it was closed, open it again from its icon.' : 'The connection was lost. Check your internet and try again.');
 // One place that talks to the server, so every failure is said in words that help.
 async function api(path, body, method) {
+  // Scans in this browser answer for themselves (github.js).
+  if (path.startsWith('/api/jobs/own-')) return Mine.answer(path, body);
   let r;
   try { r = await fetch(path, body === undefined && !method ? undefined : { method: method || 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) }); } catch { throw new Error(GONE()); }
   const v = await r.json().catch(() => null);
@@ -15,9 +17,13 @@ async function api(path, body, method) {
   return v;
 }
 
+// Set for one scan, when the visitor chose our server over their own browser.
+let onServer = false;
 form.addEventListener('submit', async (e) => {
   e.preventDefault();
-  const url = urlInput.value.trim();
+  const url = urlInput.value.trim(), far = onServer;
+  onServer = false;
+  Mine.stop();
   runSec.classList.remove('hidden');
   resultSec.classList.add('hidden');
   Show.stop();
@@ -32,7 +38,9 @@ form.addEventListener('submit', async (e) => {
   const near = () => runSec.scrollIntoView({ behavior: Prefs.calm() ? 'auto' : 'smooth', block: 'center' });
   near();
   try {
-    const data = await api('/api/jobs', { url });
+    const link = APP.on ? null : readLink(url);
+    if (!APP.on && !link) throw new Error(wrongLink(url));
+    const data = !APP.on && !far && Mine.can() ? Mine.start(link) : await api('/api/jobs', { url, ...(APP.on && Git.token ? { token: Git.token } : {}) });
     watch(data.id, data.repo);
     go.disabled = false; // someone who picked the wrong project can start another one
     near();
@@ -43,11 +51,13 @@ form.addEventListener('submit', async (e) => {
   }
 });
 
-// `again` is what to try once more, when trying again can help.
-function showError(msg, again) {
-  const e = $('run-error');
+// `again` is what to try once more, when trying again can help. `kind` says what else could.
+function showError(msg, again, kind) {
+  const e = $('run-error'), also = (t, run) => { const b = el('button', 'linkish', t); b.type = 'button'; b.onclick = run; e.append(' ', b); };
   e.replaceChildren(msg);
-  if (/\bapp\b/.test(msg) && !APP.on) { const a = el('a', null, 'Get the app'); a.href = '#app'; e.append(' ', a); }
+  if (Git.ready && (['missing', 'limit', 'signin'].includes(kind) || (APP.on && /private/.test(msg)))) { if (Git.me && kind === 'missing') { const a = el('a', null, 'Choose what it may see'); a.href = Git.give(); a.target = '_blank'; a.rel = 'noopener'; e.append(' ', a); } else if (!Git.me || kind === 'signin') also('Connect GitHub', () => connectGit(again)); }
+  if (!APP.on && ['limit', 'broke', 'offline'].includes(kind)) also('Use our server instead', () => { onServer = true; form.requestSubmit(); });
+  if (/\bThe app\b|\bthe app\b/.test(msg) && !APP.on) { const a = el('a', null, 'Get the app'); a.href = '#app'; e.append(' ', a); }
   if (again) { const b = el('button', 'linkish', 'Try again'); b.type = 'button'; b.onclick = again; e.append(' ', b); }
   e.classList.remove('hidden');
 }
@@ -63,7 +73,7 @@ function watch(id, repo, saved) {
       renderProfileConfirm(id, { ...det, host });
       notifyDone('One question first', 'What kind of project is this?');
     },
-    onDone(j) { hideProfileConfirm(); $('show').classList.add('hidden'); renderResult(j, saved); go.disabled = false; if (!saved) resultSec.scrollIntoView({ behavior: Prefs.calm() ? 'auto' : 'smooth', block: 'start' }); },
+    onDone(j) { hideProfileConfirm(); $('show').classList.add('hidden'); if (j.files && Prefs.get('keep')) Saved.files.put(j.files).catch(() => {}); renderResult(j, saved); go.disabled = false; if (!saved) resultSec.scrollIntoView({ behavior: Prefs.calm() ? 'auto' : 'smooth', block: 'start' }); },
   });
   poll(id);
 }
@@ -76,7 +86,7 @@ async function poll(id) {
     const j = await api(`/api/jobs/${id}?have=${Show.have()}`);
     if (polling !== id) return;
     missed = 0;
-    if (j.status === 'error') { Show.stop(); $('show').classList.add('hidden'); Screen.set(null); go.disabled = false; return showError(j.error || 'Something went wrong.', retry); }
+    if (j.status === 'error') { Show.stop(); $('show').classList.add('hidden'); Screen.set(null); go.disabled = false; return showError(j.error || 'Something went wrong.', retry, j.kind); }
     Show.feed(j);
     // When the project type needs confirming, the answer starts this again.
     if (j.status === 'running') setTimeout(() => polling === id && poll(id), 500);
@@ -99,11 +109,12 @@ const Screen = {
     let v = null;
     try { v = JSON.parse(sessionStorage.getItem('helperbot-screen')); } catch { /* nothing to bring back */ }
     if (!v || typeof v.repo !== 'string') return;
-    const j = v.job ? await fetch(`/api/jobs/${encodeURIComponent(v.job)}?have=clone,leaks,map,harden,verify`).then((r) => (r.ok ? r.json() : null)).catch(() => null) : null;
+    const j = v.job && !Mine.is(v.job) ? await fetch(`/api/jobs/${encodeURIComponent(v.job)}?have=clone,leaks,map,harden,verify`).then((r) => (r.ok ? r.json() : null)).catch(() => null) : null;
     const rec = (await Saved.all().catch(() => [])).find((r) => r.repo === v.repo);
     if (j && (j.status === 'running' || j.status === 'awaiting_profile')) { urlInput.value = APP.on ? '' : 'https://github.com/' + v.repo; runSec.classList.remove('hidden'); return watch(v.job, v.repo); }
     if (j && j.status === 'done') return renderResult(j, (rec && (await Saved.full(rec))) || undefined);
     if (rec && rec.full) return openSaved(rec, true);
+    if (Mine.is(v.job)) urlInput.value = 'https://github.com/' + v.repo;
     Screen.set(null);
   },
 };
@@ -220,6 +231,7 @@ function renderResult(j, saved) {
 
   renderScore(d);
   renderGet(j, d);
+  renderNext(d);
   renderCompare(d);
   Real.draw(j, d);
   renderLeaks(d);
@@ -250,18 +262,19 @@ function renderGet(j, d) {
   dl.classList.toggle('hidden', !j.download);
   dl.classList.toggle('second-best', own);
   dl.textContent = whole ? 'Download the repaired copy' : 'Download with the added files';
-  if (j.download) { dl.href = whole ? j.download_applied : j.download; dl.setAttribute('download', ''); }
+  const names = j.names || ['', ''];
+  if (j.download) { dl.href = whole ? j.download_applied : j.download; dl.setAttribute('download', names[whole ? 1 : 0]); }
   dl.onclick = () => logWork('Downloaded the repaired copy');
   plain.classList.toggle('hidden', !(j.download && whole) || own);
-  if (j.download) { plain.href = j.download; plain.setAttribute('download', ''); }
+  if (j.download) { plain.href = j.download; plain.setAttribute('download', names[0]); }
+  renderSend(j, d, own);
   plain.onclick = () => logWork('Downloaded only the added files');
   put.classList.toggle('hidden', !own);
   put.disabled = false;
   put.textContent = ap.files.length ? 'Put the repairs into my folder' : `Put the added ${d.added.length === 1 ? 'file' : 'files'} into my folder`;
-  const what = `${ap.files.length ? `${plural(ap.files.length, 'file')} of yours changed, ` : ''}${plural(d.added.length, 'file')} added.`;
-  const set = ap.settings.length ? ` Before you start it, set ${ap.settings.join(', ')}.` : '';
+  const set = ap.settings.length ? `Before you start it, set ${ap.settings.join(', ')}.` : '';
   const note = $('get-note');
-  note.textContent = j.download || own ? `${what}${set}` : 'The download is gone. Scan the project again to get it.';
+  note.textContent = j.download || own ? set : 'The download is gone. Scan the project again to get it.';
   put.onclick = async () => {
     put.disabled = true;
     try {
@@ -271,10 +284,65 @@ function renderGet(j, d) {
         back.disabled = true;
         try { const u = await api('/api/app/undo', { id: r.id }); logWork('Took the repairs out of the folder'); note.textContent = taken(u); put.disabled = false; } catch (e) { back.disabled = false; note.append(' ' + e.message); }
       });
-      note.replaceChildren(`Done: ${plural(r.changed, 'file')} changed and ${r.added} added in ${r.folder}.${set} `, back);
+      note.replaceChildren(`Done: ${plural(r.changed, 'file')} changed and ${r.added} added in ${r.folder}. ${set} `, back);
     } catch (e) { note.textContent = e.message; put.disabled = false; }
   };
 }
+// The same repairs as a pull request on GitHub: a suggestion that only counts once its owner accepts it there.
+function renderSend(j, d, own) {
+  const b = $('send'), note = $('get-note'), f = j.files, here = /^https:\/\/github\.com\//.test(d.url || ''), some = d.added.length + ((d.applied || {}).files || []).length > 0;
+  // Someone else's project can't be written to. Before connecting, we can't know whose it is.
+  const can = Git.ready && here && some && !own && (f ? f.base.mine || !Git.me : APP.on && !!j.id);
+  b.classList.toggle('hidden', !can);
+  $('download').classList.toggle('second-best', can || own);
+  if (!can) return;
+  b.disabled = false;
+  b.textContent = 'Send the repairs to GitHub';
+  const fail = (e) => {
+    b.disabled = false;
+    note.replaceChildren(e.message, ' ');
+    if (e.access) { const a = el('a', null, 'Give it access'); a.href = Git.give(); a.target = '_blank'; a.rel = 'noopener'; note.append(a, ', then try again.'); }
+  };
+  const go = async () => {
+    b.disabled = true;
+    note.textContent = 'Sending…';
+    try {
+      const all = f || { repo: d.repo, ...(await api(`/api/jobs/${j.id}/changes`)) };
+      const r = await Git.send({ ...all, about: pullText(d) });
+      logWork(`Sent the repairs to GitHub as pull request #${r.number}`);
+      const a = el('a', null, `Look at it on GitHub`);
+      a.href = r.url; a.target = '_blank'; a.rel = 'noopener noreferrer';
+      note.replaceChildren(`Done. The repairs are waiting for you as pull request #${r.number}. `, a, ` and accept it there if you like it.${r.left.length ? ` ${plural(r.left.length, 'file')} that would run on GitHub itself could not be sent: ${r.left.join(', ')}. You find ${r.left.length === 1 ? 'it' : 'them'} in the download.` : ''}`);
+    } catch (e) { fail(e); }
+  };
+  b.onclick = () => {
+    if (!Git.me) return connectGit(go);
+    const yes = button('Yes, send them', 'linkish', go), no = button('Not now', 'linkish quiet', () => renderGet(j, d));
+    note.replaceChildren(`This makes a new branch and a pull request in ${d.repo}. Your project only changes when you accept it there. `, yes, ' ', no);
+  };
+}
+const pullText = (d) => {
+  const ap = d.applied || { files: [], settings: [] };
+  return [`Made with [Helper Bot](https://github.com/forstudies506-pixel/Helper-bot), a free security check.`, `Score: **${d.scores.before}** out of 100 before, **${d.compare ? d.compare.safety.after : d.scores.before}** with these changes.`,
+    ap.files.length ? `### Changed\n${ap.files.map((x) => `- \`${typeof x === 'string' ? x : x.file || x.path}\``).join('\n')}` : '', d.added.length ? `### Added\n${d.added.map((a) => `- \`${a.path}\`: ${a.title}`).join('\n')}` : '',
+    ap.settings && ap.settings.length ? `### Before you start it\nSet these where your project runs: ${ap.settings.map((s) => `\`${s}\``).join(', ')}` : '', 'Please try it out before you accept it.'].filter(Boolean).join('\n\n');
+};
+
+// Three steps at most, in the order that matters. Everything else on the page is there to look up.
+function renderNext(d) {
+  const keys = (d.leaks || []).filter((l) => l.kind === 'key' && matters(l)), people = (d.leaks || []).filter((l) => l.kind === 'data' && matters(l)), ap = d.applied || { files: [] };
+  const left = (d.issues || []).filter((i) => !i.solved && !i.rotate && i.cwe !== 'CWE-359').length, changed = ap.files.length + d.added.length;
+  const step = (id, on, title, why, to) => { const li = $(id); li.classList.toggle('hidden', !on); if (!on) return; li.querySelector('.next-t').textContent = title; li.querySelector('.next-why').textContent = why; if (to) li.querySelector('.linkish').onclick = () => $(to).scrollIntoView({ behavior: Prefs.calm() ? 'auto' : 'smooth', block: 'start' }); };
+  const n = keys.length, m = people.length;
+  step('next-keys', n + m, n ? `Replace ${n === 1 ? 'the exposed key' : `the ${n} exposed keys`}` : `Take out the personal data`,
+    n ? `Anyone who opens your project can copy ${n === 1 ? 'it' : 'them'}. Get ${n === 1 ? 'a new one' : 'new ones'} where ${n === 1 ? 'it was' : 'they were'} issued. Deleting ${n === 1 ? 'it' : 'them'} here isn’t enough.${m ? ` There is also personal data in ${plural(m, 'file')}.` : ''}` : `${plural(m, 'file')} with personal data can be opened by anyone who sees your project.`, 'leaks-h');
+  step('next-get', changed, 'Take the repaired copy', `${ap.files.length ? `${plural(ap.files.length, 'file')} repaired and ` : ''}${plural(d.added.length, 'file')} added. We checked that everything still works. Your own project is unchanged until you use it.`);
+  step('next-todo', left, `Decide on ${left === 1 ? 'the last one' : `the ${left} that are left`}`, 'These need you, because only you know how your project should work. Each one says what to do.', 'todo-h');
+  $('next-none').classList.toggle('hidden', !!(n + m + changed + left));
+}
+// An invented key in a test, or one that visitors are meant to have, needs no hurry.
+const matters = (l) => l.kind !== 'public' && !l.likely_fake && !l.sample_only && l.severity !== 'low';
+
 const taken = (u) => (u.kept.length ? `Your folder is back as it was, except ${u.kept.join(', ')}: you edited ${u.kept.length === 1 ? 'it' : 'them'} since, so ${u.kept.length === 1 ? 'it was' : 'they were'} left alone. The old ${u.kept.length === 1 ? 'version is' : 'versions are'} in ${u.backup}.` : 'Your folder is back as it was.');
 
 /* ---- the real test: only in the app, because it runs the project's own code ---- */
@@ -388,7 +456,8 @@ function renderScore(d) {
   countUp($('scoreNum'), sc.before, 1000);
   const vt = $('vtag'); vt.textContent = word; vt.style.background = col;
   const [was, left] = d.compare ? d.compare.safety.problems : [d.total, d.total];
-  $('verdict').textContent = !was ? 'No open problems found' : after > sc.before ? `${sc.before} today, ${after} after the repairs` : `${sc.before} out of 100`;
+  const keys = (d.leaks || []).filter((l) => l.kind === 'key' && matters(l)).length;
+  $('verdict').textContent = !was ? 'No open problems found' : after > sc.before ? `${sc.before} today, ${after} after the repairs` : keys ? `${plural(keys, 'key is', 'keys are')} out in the open` : `${plural(was, 'problem needs', 'problems need')} you`;
   $('verdict-sub').textContent = `${plural(d.files_checked, 'file')} checked. ` + (!was ? 'No scan finds everything, so scan again after big changes.'
     : left < was ? `${was - left} of ${plural(was, 'problem')} ${was - left === 1 ? 'is' : 'are'} repaired in the copy.${left ? ` The ${left === 1 ? 'one' : left} left ${left === 1 ? 'needs' : 'need'} you.${after === sc.before ? ` The score stays at ${after} until the most serious one is fixed.` : ''}` : ''}`
       : `${plural(was, 'problem')} found. ${was === 1 ? 'It needs' : 'They need'} a decision from you, so nothing was changed by itself.`);
@@ -466,19 +535,21 @@ function shortList(ul, more, items, n, draw) {
 function renderLeaks(d) {
   const leaks = d.leaks || [], h = d.history || {};
   // An invented key in a test isn't worth counting, and neither is a key that visitors are meant to have.
-  $('leaks-n').textContent = leaks.filter((l) => l.kind !== 'public' && !(l.likely_fake && l.sample_only)).length || '';
-  const looked = h.why ? `Checked every file. ${h.why}` : h.commits
+  const first = leaks.filter(matters), rest = leaks.filter((l) => !matters(l));
+  $('leaks-n').textContent = first.length || '';
+  const looked = h.why ? `Checked every file. ${h.why}` : h.total && !h.complete ? `Checked every file and ${h.commits.toLocaleString()} of ${h.total.toLocaleString()} older versions.` : h.commits
     ? `Checked every file and ${plural(h.commits, 'commit')} on ${h.branches > 1 ? `${h.branches} branches` : 'this branch'}${h.complete ? '' : ' (older history was not read)'}.`
     : 'Checked every file. The git history was too large to read.';
-  const doubted = leaks.filter((l) => l.likely_fake).length, real = leaks.filter((l) => l.kind !== 'public');
+  const real = leaks.filter((l) => l.kind !== 'public');
   const keys = real.some((l) => l.kind !== 'data'), data = real.some((l) => l.kind === 'data');
   $('leaks-sub').textContent = [looked,
-    leaks.length ? '' : 'Nothing found. An unusual key format could still slip through.',
-    doubted ? `Our own model thinks ${doubted} ${doubted === 1 ? 'is' : 'are'} probably not real, so ${doubted === 1 ? 'it is' : 'they are'} further down.` : '',
+    first.length ? '' : 'Nothing that looks real. An unusual key could still slip through.',
     keys ? 'Replace each key where it was issued first: deleting it here does not undo the leak. Keys are masked and were never tried.' : '',
     data ? 'Personal data was only counted, not copied. We can’t tell real people from invented ones.' : '',
   ].filter(Boolean).join(' ');
-  shortList($('leaks-list'), $('leaks-more'), leaks, 6, (l) => {
+  // Not everything could be read: say how the rest can be.
+  if (h.total && !h.complete) $('leaks-sub').append(' ', Git.ready && !Git.me ? button('Connect GitHub to read them all', 'linkish', () => connectGit(() => startScan(d.url))) : Git.me ? '' : button('Read them all on our server', 'linkish', () => { onServer = true; startScan(d.url); }));
+  const draw = (l) => {
     const li = el('li', l.severity);
     const cap = el('div', 'cap');
     cap.append(el('span', 'sev', l.severity), el('span', 'ttl', l.name));
@@ -499,7 +570,12 @@ function renderLeaks(d) {
     }
     li.append(how);
     return li;
-  });
+  };
+  shortList($('leaks-list'), $('leaks-more'), first, 6, draw);
+  const more = $('leaks-rest');
+  more.classList.toggle('hidden', !rest.length);
+  more.querySelector('summary').textContent = `${rest.length} more that ${rest.length === 1 ? 'is' : 'are'} probably harmless: test values, examples and public keys`;
+  more.querySelector('ul').replaceChildren(...rest.map(draw));
   // Data that anyone can reach without a key has its own place in the list of problems.
   const open = (d.issues || []).filter((i) => i.open && !i.solved);
   $('leaks-open').classList.toggle('hidden', !open.length);
@@ -547,11 +623,11 @@ const Saved = (() => {
     return v;
   };
   const open = (space = Account.space()) => new Promise((ok, no) => {
-    const q = indexedDB.open('helperbot' + space, 3);
+    const q = indexedDB.open('helperbot' + space, 4);
     // Lists read "records", which stay small. The full results of a scan are ten times the size and
     // rarely needed, so they sit in "results" until someone opens them.
     q.onupgradeneeded = (e) => {
-      for (const [n, k] of [['records', 'repo'], ['meta', 'key'], ['results', 'repo']]) if (!q.result.objectStoreNames.contains(n)) q.result.createObjectStore(n, { keyPath: k });
+      for (const [n, k] of [['records', 'repo'], ['meta', 'key'], ['results', 'repo'], ['files', 'repo']]) if (!q.result.objectStoreNames.contains(n)) q.result.createObjectStore(n, { keyPath: k });
       if (e.oldVersion && e.oldVersion < 3) {
         const recs = q.transaction.objectStore('records'), res = q.transaction.objectStore('results');
         recs.openCursor().onsuccess = (x) => { const c = x.target.result; if (!c) return; if (c.value.result) { res.put({ repo: c.value.repo, result: c.value.result }); c.update(small(c.value)); } c.continue(); };
@@ -586,7 +662,12 @@ const Saved = (() => {
       }
       Folder.write(r);
     },
-    async remove(repo) { await ready; return onServer() ? server('DELETE', { repo }) : local('readwrite', (s) => s.delete(repo)).then(() => tx('results', 'readwrite', (s) => s.delete(repo))); },
+    async remove(repo) { await ready; return onServer() ? server('DELETE', { repo }) : local('readwrite', (s) => s.delete(repo)).then(() => tx('results', 'readwrite', (s) => s.delete(repo))).then(() => tx('files', 'readwrite', (s) => s.delete(repo))); },
+    // The downloads of the last few scans, so they are still there tomorrow. They can be large, so older ones make room.
+    files: {
+      async put(f) { await ready; await tx('files', 'readwrite', (s) => s.put(f)); const all = await tx('files', 'readonly', (s) => s.getAllKeys()); if (all.length > 5) { const ages = await Promise.all(all.map((k) => tx('files', 'readonly', (s) => s.get(k)).then((x) => [x.at, k]))); for (const [, k] of ages.sort((a, b) => b[0] - a[0]).slice(5)) await tx('files', 'readwrite', (s) => s.delete(k)); } },
+      get: (repo) => tx('files', 'readonly', (s) => s.get(repo)).catch(() => null),
+    },
     async full(r) { if (r.result || !r.full) return r; const x = await tx('results', 'readonly', (s) => s.get(r.repo)); if (!x) return { ...r, full: false }; written.add(x.result); return { ...r, result: x.result }; },
     meta: { get: (key) => tx('meta', 'readonly', (s) => s.get(key)).then((x) => x && x.value), set: (key, value) => tx('meta', 'readwrite', (s) => s.put({ key, value })) },
     // Projects saved before signing in, so they can be brought along.
@@ -598,6 +679,7 @@ const Saved = (() => {
       db = null;
       await new Promise((done) => { const q = indexedDB.deleteDatabase('helperbot' + Account.space()); q.onsuccess = q.onerror = q.onblocked = done; });
       localStorage.removeItem('helperbot-owner' + Account.space());
+      if (window.caches) await caches.delete('helperbot-commits').catch(() => {});
     },
   };
 })();
@@ -632,7 +714,8 @@ async function openSaved(r, stay) {
   hideProfileConfirm();
   Screen.set({ repo: r.repo });
   runSec.classList.add('hidden');
-  try { renderResult({ result: r.result }, r); } catch (e) { resultSec.classList.add('hidden'); startScan(r.url); }
+  const f = await Saved.files.get(r.repo);
+  try { renderResult({ result: r.result, ...(f && f.zip && f.at >= r.at - 600000 ? Mine.files(f) : {}) }, r); } catch (e) { resultSec.classList.add('hidden'); startScan(r.url); }
 }
 
 // What the visitor has worked on. Shown under Projects.
@@ -654,7 +737,7 @@ async function openDesk(job, d, saved) {
   const gone = [...old.keys()].filter((k) => !now.has(k)).length;
   const stillThere = d.issues.filter((i) => old.has(i.id) && old.get(i.id).done).length;
   desk = {
-    jobId: job.id, busy: false, result: { repo: d.repo, issues: d.issues, leaks: d.leaks, scores: d.scores, added: d.added, profile: d.profile, compare: d.compare },
+    jobId: job.id, own: !job.id || Mine.is(job.id), busy: false, result: { repo: d.repo, issues: d.issues, leaks: d.leaks, scores: d.scores, added: d.added, profile: d.profile, compare: d.compare },
     rec: saved || {
       repo: d.repo, url: d.url, at: Date.now(), score: d.scores.before,
       // Ticks are cleared on a new scan: if a finding is still here, it isn't fixed yet.
@@ -667,7 +750,7 @@ async function openDesk(job, d, saved) {
     },
   };
   desk.since = saved ? '' : before ? [gone ? `${gone} fixed since your last scan.` : '', stillThere ? `${plural(stillThere, 'item')} you ticked ${stillThere === 1 ? 'is' : 'are'} still in the code.` : ''].filter(Boolean).join(' ') : '';
-  $('chat-sub').textContent = !cfg.ai ? 'Your questions stay on this device.'
+  $('chat-sub').textContent = !cfg.ai || desk.own ? 'Your questions stay on this device.'
     : cfg.ai.local ? `Answered by ${cfg.ai.model} on this server. Your findings stay here.`
     : `Answered by ${cfg.ai.model}. Your question and findings are sent to ${cfg.ai.host}, with keys masked.`;
   $('chat-ideas').replaceChildren(...['What should I fix first?', 'Are any keys exposed?', 'How do I switch on the added files?', 'Did the repairs break anything?'].map((q) => {
@@ -792,7 +875,7 @@ function renderChat(waiting) {
 
 // With no AI connected to the server, everything is answered here, so questions never leave this device.
 async function answer(mine, q, history) {
-  if (!(await Saved.config()).ai) {
+  if (!(await Saved.config()).ai || mine.own) {
     const d = await Local.load();
     if (d) return d.ask(mine.result, q, history, (a) => {
       if (desk !== mine) return;
@@ -800,7 +883,7 @@ async function answer(mine, q, history) {
       $('chat-log').scrollTop = $('chat-log').scrollHeight;
     });
   }
-  if (!mine.jobId) throw new Error('Scan again to ask about this project.');
+  if (!mine.jobId || mine.own) throw new Error('Scan again to ask about this project.');
   const r = await fetch(`/api/jobs/${mine.jobId}/ask`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ question: q, history }) });
   const a = await r.json();
   if (!r.ok) throw new Error(a.error);

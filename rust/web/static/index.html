@@ -66,8 +66,8 @@
   <section class="hero">
    <div class="hero-text">
     <h1>Your cybersecurity <em>companion.</em></h1>
-    <p class="lede" id="lede">Paste the link of a GitHub project. Helper Bot finds the security holes, repairs what it
-      safely can in a copy, checks that everything still works, and shows you before and after.</p>
+    <p class="lede" id="lede">Give it your GitHub project. It finds what an attacker could use, repairs what it safely can
+      in a copy, and tells you in plain words what is left to do.</p>
 
     <form id="form" class="launch" autocomplete="off" novalidate>
       <input id="url" class="glass" name="url" type="text" inputmode="url" spellcheck="false" autocapitalize="off"
@@ -76,6 +76,7 @@
     </form>
     <p id="folder-go" class="folder-line hidden"><button id="pick-folder" type="button" class="primary">Choose the folder of my project</button></p>
     <p id="hint" class="hint">Free, no account. Works with public projects; our copy is deleted within the hour. <a href="#app">Private project? Use the app.</a></p>
+    <div id="git" class="git hidden"></div>
    </div>
    <div class="orb" aria-hidden="true">
    <div class="orb-spin"><i class="turn"></i><i class="turn t2"></i><i class="turn t3"></i></div>
@@ -110,6 +111,7 @@
       <div class="now">
         <h3 id="now-title" aria-live="polite"></h3>
         <p id="now-sub"></p>
+        <button id="enough" type="button" class="linkish hidden">That’s enough, go on without the rest</button>
         <button id="skip" type="button" class="linkish hidden">Skip to results</button>
       </div>
       <div id="profile-confirm" class="profile-confirm hidden"></div>
@@ -135,14 +137,35 @@
         <span class="vtag" id="vtag">—</span>
         <h2 id="verdict"></h2>
         <p id="verdict-sub"></p>
-        <div class="get">
-          <button id="put" type="button" class="primary hidden">Put the repairs into my folder</button>
-          <a id="download" class="download" href="#">Download the repaired copy</a>
-          <a id="download-plain" class="linkish hidden" href="#">Only the added files, my code as it was</a>
-        </div>
-        <p id="get-note" class="get-note" role="status"></p>
       </div>
     </div>
+
+    <section class="next" aria-labelledby="next-h">
+      <h3 id="next-h">What to do now</h3>
+      <ol id="next">
+        <li id="next-keys">
+          <p class="next-t"></p>
+          <p class="next-why"></p>
+          <div class="get"><button type="button" class="linkish">Show me which</button></div>
+        </li>
+        <li id="next-get">
+          <p class="next-t"></p>
+          <p class="next-why"></p>
+          <div class="get">
+            <button id="put" type="button" class="primary hidden">Put the repairs into my folder</button>
+            <button id="send" type="button" class="primary hidden">Send the repairs to GitHub</button>
+            <a id="download" class="download" href="#">Download the repaired copy</a>
+          </div>
+          <p id="get-note" class="get-note" role="status"></p>
+        </li>
+        <li id="next-todo">
+          <p class="next-t"></p>
+          <p class="next-why"></p>
+          <div class="get"><button type="button" class="linkish">Show me</button></div>
+        </li>
+      </ol>
+      <p id="next-none" class="hidden">Nothing. Scan it again after big changes.</p>
+    </section>
 
     <section id="compare" class="compare hidden" aria-labelledby="compare-h">
       <div class="compare-top">
@@ -168,13 +191,14 @@
       <p id="leaks-sub" class="col-sub"></p>
       <ul id="leaks-list"></ul>
       <button id="leaks-more" type="button" class="linkish hidden"></button>
+      <details id="leaks-rest" class="aside hidden"><summary></summary><ul></ul></details>
       <p id="leaks-open" class="col-sub hidden"></p>
       <details id="leaks-clean" class="howto hidden"></details>
     </section>
 
     <section class="desk">
       <div class="todo">
-        <h3>What is left for you <span id="todo-n" class="count"></span></h3>
+        <h3 id="todo-h">What is left for you <span id="todo-n" class="count"></span></h3>
         <p id="todo-sub" class="col-sub"></p>
         <ul id="todo-list"></ul>
         <button id="todo-more" type="button" class="linkish hidden"></button>
@@ -211,6 +235,7 @@
       <details id="fold-added">
         <summary>Files we added <span id="added-n" class="count"></span></summary>
         <ul id="added" class="added"></ul>
+        <p><a id="download-plain" class="linkish hidden" href="#">Download my code as it was, with only these files added</a></p>
         <div id="added-notes"></div>
         <div id="switch" class="switch hidden">
           <h4>If you use only the added files</h4>
@@ -243,7 +268,7 @@
       <div><p><strong>Your own project isn’t touched.</strong> All the work happens in a copy, and you decide what to use.</p></div>
       <div><p><strong>Every repair is checked.</strong> If one would break something, it is taken back and everything is checked again.</p></div>
       <div><p><strong>No AI edits your code.</strong> Repairs come from fixed rules, so the same project always gets the same result.</p></div>
-      <div><p><strong>We don’t keep your code.</strong> <span id="how-keep">Our copy is deleted within the hour. With the app, it never leaves your computer.</span></p></div>
+      <div><p><strong id="how-keep-t">We don’t keep your code.</strong> <span id="how-keep">Our copy is deleted within the hour. With the app, it never leaves your computer.</span></p></div>
     </div>
   </section>
  </div>
@@ -280,7 +305,8 @@
   <div class="page-text" id="privacy-text">
    <h2>On this website</h2>
    <ul>
-    <li><strong>Your project.</strong> We copy the public project you link to, check the copy, and delete it. That happens within about an hour, or sooner if you saved the result to a folder.</li>
+    <li><strong>Your project.</strong> It goes from GitHub straight to your browser, and all the work happens there. We don’t get to see it. If your browser can’t do that, or if you choose “Use our server instead”, we copy the public project, check the copy, and delete it within about an hour.</li>
+    <li><strong>Your GitHub, if you connect it.</strong> GitHub gives your browser a key that works for eight hours at most. GitHub’s answer with that key passes through our server, because GitHub doesn’t let web pages ask for it directly. We don’t store it or write it down. After that your browser talks to GitHub by itself. “Disconnect” in <a href="#settings">Settings</a> removes the key from this browser, and you can take the access back at any time in your GitHub settings.</li>
     <li><strong>Your results.</strong> They are kept in your own browser, not with us. You can delete them in <a href="#settings">Settings</a>.</li>
     <li><strong>Keys we find.</strong> They are masked before they reach the page. We never try them out.</li>
     <li><strong>Your internet address.</strong> It is held in memory for an hour, to stop one visitor from using up the site. It is never written down by us.</li>
@@ -289,12 +315,12 @@
    <h2>Who else is involved</h2>
    <ul>
     <li><strong>Render</strong> runs the server for this site, and like any host it can keep technical logs of visits.</li>
-    <li><strong>GitHub</strong> sends us the project you link to.</li>
-    <li><strong>Public script libraries</strong> such as cdnjs and unpkg. If your page loads a file from one of them, we fetch that same public file to work out its fingerprint. The request says nothing about you or your project.</li>
+    <li><strong>GitHub</strong> sends your browser the project you link to, and sees that request like any visit to their site.</li>
+    <li><strong>Public script libraries</strong> such as cdnjs and unpkg. If your page loads a file from one of them, your browser fetches that same public file to work out its fingerprint. The request says nothing about your project.</li>
     <li><strong>Hugging Face</strong> only if you choose to download the optional AI. It then runs in your browser.</li>
    </ul>
    <h2>In the app</h2>
-   <p>Everything happens on your computer. It goes online for two things only: to fetch a project from GitHub if you paste a link, and to fetch public library files that your page loads, to work out their fingerprints. The real test also downloads the packages your project itself asks for. Your code is not sent anywhere.</p>
+   <p>Everything happens on your computer. It goes online for two things only: GitHub, if you paste a link or connect your account, and public library files that your page loads, to work out their fingerprints. The real test also downloads the packages your project itself asks for. Your code is not sent anywhere.</p>
    <h2>Questions</h2>
    <p>Ask on <a href="https://github.com/forstudies506-pixel/Helper-bot/issues" target="_blank" rel="noopener noreferrer">GitHub</a>. That page is public, so leave out anything private.</p>
   </div>
@@ -317,11 +343,20 @@
 </footer>
 
 <div id="closed" class="closed hidden" role="alertdialog" aria-modal="true" aria-labelledby="closed-h"><div><h2 id="closed-h" tabindex="-1">Helper Bot has closed</h2><p>You can close this tab. To use it again, open Helper Bot the way you did before.</p></div></div>
+<dialog id="connect" class="connect" aria-labelledby="connect-h">
+  <h2 id="connect-h">Connect your GitHub</h2>
+  <p>GitHub asks for this code, so it knows that it is really you:</p>
+  <p id="connect-code" class="code" aria-live="polite">…</p>
+  <button id="connect-go" type="button" class="primary" disabled>Copy the code and open GitHub</button>
+  <p id="connect-say" class="hint" role="status">Helper Bot can then see the projects you choose, and nothing else. The access stays in this browser and ends after 8 hours.</p>
+  <button id="connect-stop" type="button" class="linkish quiet">Cancel</button>
+</dialog>
 <div id="undo" class="update hidden" role="status"><span></span> <button type="button" class="linkish">Undo</button></div>
 <div id="update" class="update hidden" role="status"><span>Helper Bot has been updated.</span> <button type="button" class="linkish">Reload</button></div>
 <script src="/static/app.js"></script>
 <script src="/static/glass.js"></script>
 <script src="/static/live.js"></script>
+<script src="/static/github.js"></script>
 <script src="/static/graph.js"></script>
 <script src="/static/own.js"></script>
 <script src="/static/views.js"></script>
