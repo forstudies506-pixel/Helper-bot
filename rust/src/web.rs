@@ -150,7 +150,6 @@ struct Limits {
     at_once: usize,
     keep: usize,
 }
-static PLACES: gate::Places = gate::Places::new();
 fn limits() -> Limits {
     // On someone's own computer the only limits are those that catch a wrong folder.
     if app::here().is_some() { return Limits { max_repo_mb: 2000, max_files: 100_000, clone_timeout: 3600, job_ttl: u64::MAX, per_ip_per_hour: usize::MAX, max_queue: 4, at_once: 2, keep: 4 }; }
@@ -372,7 +371,6 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> { m.lock().unwrap_or_el
 /// Phase 1: fetch the repo and recognise its archetype, then pause for the user to confirm.
 fn run_detect(jobs: Jobs, id: String, spec: Spec) {
     let lim = limits();
-    let _place = PLACES.take(lim.at_once);
     let Some(base) = lock(&jobs).get(&id).map(|j| j.dir.clone()) else { return };
     let set_stage = |s: &str| {
         if let Some(j) = lock(&jobs).get_mut(&id) {
@@ -449,7 +447,6 @@ fn run_harden(jobs: Jobs, id: String, arch: crate::profile::Archetype, host: Opt
     let show = |s: &str, v: Value| {
         if let Some(j) = lock(&jobs).get_mut(&id) { j.live.insert(s.to_string(), v); }
     };
-    let _place = PLACES.take(limits().at_once);
     let kept = match engine::repair(&p, arch, host, &set_stage, &show) { Ok(k) => k, Err(e) => return fail_job(&jobs, &id, &p.base, e) };
     set_stage("package");
     if let Err(e) = finish(&jobs, &id, &kept, None) { return fail_job(&jobs, &id, &p.base, e); }
@@ -772,7 +769,7 @@ fn create(mut req: tiny_http::Request, jobs: &Jobs, recent: &Recent, work: &Path
     let jobs2 = jobs.clone();
     let id2 = id.clone();
     let _ = work;
-    std::thread::spawn(move || guarded(jobs2.clone(), id2.clone(), move || run_detect(jobs2, id2, spec)));
+    gate::work(lim.at_once, move || guarded(jobs2.clone(), id2.clone(), move || run_detect(jobs2, id2, spec)));
     respond(req, json_resp(202, json!({"id": id, "repo": display})));
 }
 
@@ -800,7 +797,7 @@ fn choose_profile(mut req: tiny_http::Request, jobs: &Jobs, id: &str) {
     }
     let jobs2 = jobs.clone();
     let id2 = id.to_string();
-    std::thread::spawn(move || guarded(jobs2.clone(), id2.clone(), move || run_harden(jobs2, id2, arch, host)));
+    gate::work(limits().at_once, move || guarded(jobs2.clone(), id2.clone(), move || run_harden(jobs2, id2, arch, host)));
     respond(req, json_resp(202, json!({"id": id, "profile": slug})));
 }
 
@@ -1017,6 +1014,7 @@ fn left_over(work: &Path, jobs: &Jobs, after: u64) {
 
 /// Answer whatever comes in, for good.
 pub fn run(server: Server, work: PathBuf, store: Option<Arc<store::Store>>) {
+    gate::save_memory();
     let jobs: Jobs = Arc::new(Mutex::new(HashMap::new()));
     let recent: Recent = Arc::new(Mutex::new(HashMap::new()));
     let gate: Arc<gate::Gate> = Default::default();

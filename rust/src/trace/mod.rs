@@ -12,7 +12,7 @@ mod lower;
 mod tests;
 
 use crate::model::{finding, severity_rank, Finding, Step, SEVERITY_ORDER};
-use crate::util::extension;
+use crate::util::{extension, with_room};
 use engine::{Engine, CLEANED, FIXED, PARAM, UNKNOWN, VISITOR};
 use know::Bad;
 use serde::Serialize;
@@ -110,13 +110,6 @@ pub fn names(text: &str, ext: &str) -> std::collections::BTreeSet<String> {
     }
     for c in crate::util::rx(r"(?m)^\s*(?:module\.)?exports\.(\w+)\s*=|^\s*export\s+(?:const|let|var)\s+(\w+)").captures_iter(text).flatten() { if let Some(m) = c.get(1).or(c.get(2)) { out.insert(m.as_str().to_string()); } }
     out
-}
-
-/// Deeply nested code needs a deep stack; this one is only used as far as it is touched. A browser gives every program
-/// one stack of its own, and there a crash is caught outside.
-fn with_room<T: Send>(f: impl FnOnce() -> T + Send) -> Option<T> {
-    if cfg!(target_arch = "wasm32") { return Some(f()); }
-    std::thread::scope(|s| std::thread::Builder::new().stack_size(128 << 20).spawn_scoped(s, f).ok().and_then(|h| h.join().ok()))
 }
 
 /// Lines where something a visitor sends provably does harm, in these files alone: (file, line, kind).

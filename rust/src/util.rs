@@ -148,3 +148,17 @@ pub fn dirname(rel: &str) -> &str {
         None => "",
     }
 }
+
+/// Deeply nested code needs a deep stack. It is only used as far as it is touched.
+pub const DEEP: usize = 128 << 20;
+thread_local! { static HAS_ROOM: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+/// For a thread that was started with a stack of that size.
+pub fn with_deep_stack<T>(f: impl FnOnce() -> T) -> T { HAS_ROOM.with(|d| d.set(true)); f() }
+
+/// Runs this with a deep stack, and answers nothing if it crashes. A browser gives every program one stack of its own, and
+/// there a crash is caught outside.
+pub fn with_room<T: Send>(f: impl FnOnce() -> T + Send) -> Option<T> {
+    if cfg!(target_arch = "wasm32") { return Some(f()); }
+    if HAS_ROOM.with(|d| d.get()) { return std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).ok(); }
+    std::thread::scope(|s| std::thread::Builder::new().stack_size(DEEP).spawn_scoped(s, f).ok().and_then(|h| h.join().ok()))
+}

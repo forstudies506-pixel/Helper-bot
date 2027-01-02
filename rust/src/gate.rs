@@ -2,7 +2,8 @@
 //! The limits on connections, slow visitors and oversized requests are one layer below, in vendor/tiny_http (`limits`).
 use std::collections::HashMap;
 use std::net::IpAddr;
-use std::sync::{Condvar, Mutex};
+use std::sync::mpsc::{channel, Sender};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tiny_http::Request;
 
@@ -74,21 +75,52 @@ pub fn read(req: &mut Request, most: usize) -> String {
     String::from_utf8_lossy(&all).into_owned()
 }
 
-/// Places to work in: so many scans at once, and the next ones wait their turn. Each needs memory, and a small server
-/// that does twenty at a time finishes none of them.
-pub struct Places { free: Mutex<usize>, freed: Condvar }
-pub struct Place<'a>(&'a Places);
-impl Places {
-    pub const fn new() -> Places { Places { free: Mutex::new(usize::MAX), freed: Condvar::new() } }
-    pub fn take(&self, all: usize) -> Place<'_> {
-        let mut n = self.free.lock().unwrap_or_else(|e| e.into_inner());
-        if *n == usize::MAX { *n = all.max(1); }
-        while *n == 0 { n = self.freed.wait(n).unwrap_or_else(|e| e.into_inner()); }
-        *n -= 1;
-        Place(self)
+/// Linux gives every thread memory of its own to draw from, up to eight times as many pools as there are processors, and
+/// each one stays as large as its largest scan was. Two of them are enough here.
+pub fn save_memory() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        extern "C" { fn mallopt(what: i32, value: i32) -> i32; }
+        const ARENA_MAX: i32 = -8;
+        // SAFETY: two numbers; called before the first other thread is started.
+        unsafe { mallopt(ARENA_MAX, 2); }
     }
 }
-impl Drop for Place<'_> { fn drop(&mut self) { *self.0.free.lock().unwrap_or_else(|e| e.into_inner()) += 1; self.0.freed.notify_one(); } }
+
+/// After a scan the program keeps the memory for the next one. That may be tomorrow, so it goes back to the system.
+fn give_back() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        extern "C" { fn malloc_trim(pad: usize) -> i32; }
+        // SAFETY: it takes a number, touches no memory that is in use, and may be called from any thread.
+        unsafe { malloc_trim(0); }
+    }
+}
+
+type Job = Box<dyn FnOnce() + Send>;
+static QUEUE: OnceLock<Mutex<Sender<Job>>> = OnceLock::new();
+
+/// Scans run on the same few threads for as long as the program runs, and the next ones wait their turn. Each scan needs
+/// memory, and a small server that does twenty at a time finishes none of them. The same threads, because every new one
+/// would get working memory of its own for each of our patterns, which adds up to hundreds of megabytes.
+pub fn work(threads: usize, job: impl FnOnce() + Send + 'static) {
+    let queue = QUEUE.get_or_init(|| {
+        let (send, next) = channel::<Job>();
+        let next = Arc::new(Mutex::new(next));
+        for _ in 0..threads.max(1) {
+            let next = next.clone();
+            let _ = std::thread::Builder::new().name("scan".into()).stack_size(crate::util::DEEP).spawn(move || crate::util::with_deep_stack(|| loop {
+                // The lock is only held while waiting for the next one.
+                let job = { next.lock().unwrap_or_else(|e| e.into_inner()).recv() };
+                let Ok(job) = job else { return };
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
+                give_back();
+            }));
+        }
+        Mutex::new(send)
+    });
+    let _ = queue.lock().unwrap_or_else(|e| e.into_inner()).send(Box::new(job));
+}
 
 #[cfg(test)]
 mod tests {
@@ -127,11 +159,18 @@ mod tests {
     }
 
     #[test]
-    fn only_so_many_work_at_once() {
-        static P: Places = Places::new();
-        static NOW: Mutex<(usize, usize)> = Mutex::new((0, 0));
-        let all: Vec<_> = (0..12).map(|_| std::thread::spawn(|| { let _p = P.take(3); { let mut n = NOW.lock().unwrap(); n.0 += 1; n.1 = n.1.max(n.0); } std::thread::sleep(Duration::from_millis(15)); NOW.lock().unwrap().0 -= 1; })).collect();
-        for t in all { t.join().unwrap(); }
-        assert_eq!(*NOW.lock().unwrap(), (0, 3));
+    fn only_so_many_work_at_once_and_a_crash_takes_no_place_away() {
+        static NOW: Mutex<(usize, usize, usize)> = Mutex::new((0, 0, 0));
+        for i in 0..14 {
+            work(3, move || {
+                if i < 4 { panic!("on purpose"); }
+                { let mut n = NOW.lock().unwrap(); n.0 += 1; n.1 = n.1.max(n.0); }
+                std::thread::sleep(Duration::from_millis(15));
+                let mut n = NOW.lock().unwrap(); n.0 -= 1; n.2 += 1;
+            });
+        }
+        let end = Instant::now() + Duration::from_secs(10);
+        while NOW.lock().unwrap().2 < 10 && Instant::now() < end { std::thread::sleep(Duration::from_millis(5)); }
+        assert_eq!(*NOW.lock().unwrap(), (0, 3, 10));
     }
 }
