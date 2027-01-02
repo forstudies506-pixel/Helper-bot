@@ -110,11 +110,18 @@ pub fn names(text: &str, ext: &str) -> std::collections::BTreeSet<String> {
     out
 }
 
+/// Deeply nested code needs a deep stack; this one is only used as far as it is touched. A browser gives every program
+/// one stack of its own, and there a crash is caught outside.
+fn with_room<T: Send>(f: impl FnOnce() -> T + Send) -> Option<T> {
+    if cfg!(target_arch = "wasm32") { return Some(f()); }
+    std::thread::scope(|s| std::thread::Builder::new().stack_size(128 << 20).spawn_scoped(s, f).ok().and_then(|h| h.join().ok()))
+}
+
 /// Lines where something a visitor sends provably does harm, in these files alone: (file, line, kind).
 pub fn reached(texts: &HashMap<String, String>) -> HashSet<(String, usize, String)> {
     let mut files: Vec<&String> = texts.keys().filter(|f| lower::lang_of(&extension(f)).is_some()).collect();
     files.sort();
-    let out = std::thread::scope(|s| std::thread::Builder::new().stack_size(128 << 20).spawn_scoped(s, || work(&files, texts, &HashMap::new(), Duration::from_secs(60))).ok().and_then(|h| h.join().ok()));
+    let out = with_room(|| work(&files, texts, &HashMap::new(), Duration::from_secs(60)));
     out.map(|o| o.hits.into_iter().filter(|h| !h.4).map(|h| (h.1, h.2, h.0.about().cwe.to_string())).collect()).unwrap_or_default()
 }
 
@@ -130,8 +137,7 @@ pub fn second_look(files: &[String], texts: &HashMap<String, String>, scope: &cr
     let mut marks: HashMap<String, Vec<(usize, usize, usize, usize)>> = HashMap::new();
     for (i, f) in findings.iter().enumerate() { if f.span.1 > f.span.0 && !may_sit_in_text(&f.rule) { marks.entry(f.file.clone()).or_default().push((i, f.line, f.span.0, f.span.1)); } }
     let limit = Duration::from_secs(std::env::var("HELPERBOT_TRACE_SECONDS").ok().and_then(|v| v.parse().ok()).unwrap_or(900));
-    // Deeply nested code needs a deep stack; this one is only used as far as it is touched.
-    let out = std::thread::scope(|s| std::thread::Builder::new().stack_size(128 << 20).spawn_scoped(s, || work(&own, texts, &marks, limit)).ok().and_then(|h| h.join().ok()));
+    let out = with_room(|| work(&own, texts, &marks, limit));
     let mut blind = Blind { cut_short: true, ..Blind::default() };
     let Some(out) = out else { return blind };
     blind.cut_short = out.late;

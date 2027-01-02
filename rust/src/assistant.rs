@@ -6,15 +6,18 @@
 //! It can only talk: it has no tools, changes no file, and its replies are shown as plain text.
 //! Credentials are masked before anything reaches a model or is saved.
 use crate::ground;
+#[cfg(feature = "host")]
 use crate::secrets::redact;
-use serde_json::{json, Value};
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(feature = "host")]
+use serde_json::json;
+use serde_json::Value;
+#[cfg(feature = "host")]
 use std::time::Duration;
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(feature = "host")]
 pub struct Model { url: String, name: String, key: String }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(feature = "host")]
 impl Model {
     pub fn from_env() -> Option<Model> {
         let get = |k: &str| std::env::var(k).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
@@ -46,7 +49,7 @@ fn place(f: &Value) -> String {
     match (s(f, "file"), f["line"].as_u64().unwrap_or(0)) { ("", _) => "the project".into(), (p, 0) => p.into(), (p, n) => format!("{p}:{n}") }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(feature = "host")]
 pub struct Answer { pub text: String, pub words: Option<String>, pub note: Option<String> }
 
 /// The scan's own answer: exact, instant, and always shown.
@@ -59,7 +62,7 @@ pub fn from_scan(r: &Value, question: &str, history: &[Value]) -> String {
 }
 
 /// `history` is earlier turns as {role, text}. `question` must already be redacted.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(feature = "host")]
 pub fn ask(model: Option<&Model>, result: &Value, history: &[Value], question: &str) -> Answer {
     let mut a = Answer { text: from_scan(result, question, history), words: None, note: None };
     let (model, topic) = match (model, ground::pick(result, question, history)) { (Some(m), Some(t)) if ground::may_explain(question) => (m, t), _ => return a };

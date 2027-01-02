@@ -8,6 +8,7 @@ license = "MIT"
 [[bin]]
 name = "helperbot"
 path = "src/main.rs"
+required-features = ["host"]
 
 # The app for Windows, built with --features window.
 [[bin]]
@@ -16,7 +17,10 @@ path = "src/window.rs"
 required-features = ["window"]
 
 [features]
-window = []
+default = ["host"]
+# Everything that only a real computer has: the website's server, the app, git, other programs. Left out in a browser.
+host = ["dep:tiny_http", "dep:rusqlite", "dep:ureq", "dep:getrandom"]
+window = ["host"]
 
 [lib]
 name = "helperbot"
@@ -30,14 +34,14 @@ sha2 = "0.10"
 base64 = "0.22"
 walkdir = "2"
 zip = { version = "2", default-features = false, features = ["deflate"] }
-tiny_http = "0.12"
+tiny_http = { version = "0.12", optional = true }
 similar = "2"
-rusqlite = { version = "0.44.0", features = ["bundled"] }
+rusqlite = { version = "0.44.0", features = ["bundled"], optional = true }
 regex = "1"
-ureq = { version = "2", features = ["json", "native-certs"] } # the certificates this computer trusts
+ureq = { version = "2", features = ["json", "native-certs"], optional = true } # the certificates this computer trusts
 aho-corasick = "1"
 flate2 = "1"
-getrandom = "0.3"
+getrandom = { version = "0.3", optional = true }
 tree-sitter = "0.27.3"
 tree-sitter-typescript = "0.23.2"
 tree-sitter-python = "0.25.0"

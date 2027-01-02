@@ -5,6 +5,7 @@ use crate::util::rx;
 use base64::Engine as _;
 use sha2::{Digest, Sha384};
 use std::collections::HashMap;
+#[cfg(feature = "host")]
 use std::io::Read;
 use std::sync::Mutex;
 
@@ -20,6 +21,13 @@ pub fn fits(url: &str) -> bool {
         && !(host == "cdn.jsdelivr.net" && path.contains(".min."))
 }
 
+/// In a browser the page's own way of fetching is put in here.
+#[cfg(not(feature = "host"))]
+pub static FETCH: std::sync::OnceLock<fn(&str) -> Option<Vec<u8>>> = std::sync::OnceLock::new();
+#[cfg(not(feature = "host"))]
+fn download(url: &str) -> Option<Vec<u8>> { FETCH.get()?(url).filter(|b| b.len() > 100 && b.len() <= 8_000_000) }
+
+#[cfg(feature = "host")]
 fn download(url: &str) -> Option<Vec<u8>> {
     if std::env::var("HELPERBOT_OFFLINE").is_ok_and(|v| v == "1") { return None; }
     let r = ureq::AgentBuilder::new().timeout(std::time::Duration::from_secs(20)).redirects(0).build().get(url).call().ok()?;

@@ -28,7 +28,12 @@ pub fn program(name: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
 
 /// The full path of something that exists. Windows writes those as `\\?\C:\...`, which most programs can't use.
 pub fn real(path: impl AsRef<std::path::Path>) -> std::io::Result<std::path::PathBuf> {
+    // A browser has no folders of its own, so every path there is already the whole one.
+    #[cfg(target_arch = "wasm32")]
+    return std::fs::metadata(&path).map(|_| path.as_ref().to_path_buf());
+    #[cfg(not(target_arch = "wasm32"))]
     let p = std::fs::canonicalize(path)?;
+    #[cfg(not(target_arch = "wasm32"))]
     Ok(match p.to_str().and_then(|s| s.strip_prefix(r"\\?\")) { Some(s) if !s.starts_with("UNC") => s.into(), _ => p })
 }
 

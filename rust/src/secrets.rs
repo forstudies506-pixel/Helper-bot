@@ -885,7 +885,8 @@ pub fn training_rows_at(root: &str, places: &[(String, usize, usize, usize)]) ->
     out
 }
 
-#[derive(Clone, Serialize, Default)]
+#[derive(Clone, Serialize, serde::Deserialize, Default)]
+#[serde(default)]
 pub struct History {
     /// Commits whose changes were read; 0 when there was no history to read.
     pub commits: usize,
@@ -895,7 +896,7 @@ pub struct History {
     pub complete: bool,
     /// Why there was no history to read, when that needs saying.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub why: Option<&'static str>,
+    pub why: Option<String>,
 }
 
 /// Git, for a repository nobody vouched for: external diff drivers, text converters and hooks are all off.
@@ -930,7 +931,88 @@ pub fn without_private(leaks: &mut Vec<Leak>, private: &std::collections::HashSe
     });
 }
 
-/// Read every line ever added, oldest commit first, so a leak is dated from when it began.
+/// Reads what `git log -p` writes, line by line: the changes of one commit after another, oldest first, so a leak is
+/// dated from when it began. In a browser the same text is put together from what GitHub answers.
+#[derive(Default)]
+pub struct Log {
+    pub commits: usize,
+    sha: String, date: String, file: Option<String>,
+    line: usize, in_hunk: bool, in_message: bool,
+    hunk: String, hunk_at: usize, people: Option<crate::people::People>,
+    /// Files nobody can read as text, looked at once the log is through: commit, date and name.
+    pub closed: Vec<(String, String, String)>,
+}
+
+impl Log {
+    /// What a block of added lines says together, once it is complete.
+    fn end_hunk(&mut self, leaks: &mut Leaks) {
+        if let (Some(f), false) = (&self.file, self.hunk.is_empty()) { leaks.across(f, &self.hunk, self.hunk_at, Some((&self.sha, &self.date))); }
+        self.hunk.clear();
+    }
+
+    pub fn end_file(&mut self, leaks: &mut Leaks) {
+        self.end_hunk(leaks);
+        if let (Some(f), Some(p)) = (&self.file, self.people.take()) { leaks.people(f, &p, Some((&self.sha, &self.date))); }
+        self.file = None;
+    }
+
+    /// A new commit starts with `\u{1}<id> <date>`, then its message up to `\u{2}`, then the changes.
+    pub fn read(&mut self, leaks: &mut Leaks, text: &str) {
+        if self.in_message {
+            let end = text.ends_with('\u{2}');
+            leaks.line("(commit message)", 0, text.trim_end_matches('\u{2}'), Some((&self.sha, &self.date)));
+            self.in_message = !end;
+        } else if let Some(head) = text.strip_prefix('\u{1}') {
+            self.end_file(leaks);
+            self.in_message = true;
+            let mut p = head.split(' ');
+            self.sha = p.next().unwrap_or("").into();
+            self.date = p.next().unwrap_or("").into();
+            self.commits += 1;
+            self.in_hunk = false;
+        } else if text.starts_with("diff --git ") {
+            self.in_hunk = false;
+            self.end_file(leaks);
+        } else if !self.in_hunk && text.starts_with("Binary files ") {
+            if let Some(f) = text.strip_suffix(" differ").and_then(|t| t.rsplit_once(" and ")).and_then(|(_, f)| f.trim_matches('"').strip_prefix("b/")) {
+                if (crate::unpack::might(f) || crate::people::old_file(f).is_some()) && self.closed.len() < 200 { self.closed.push((self.sha.clone(), self.date.clone(), f.into())); }
+            }
+        } else if !self.in_hunk && text.starts_with("+++ ") {
+            self.file = text[4..].trim_matches('"').trim_end_matches('\t').strip_prefix("b/").filter(|f| worth_reading(f)).map(|s| s.to_string());
+            self.people = self.file.as_deref().filter(|f| crate::people::worth_it(f)).map(|_| Default::default());
+        } else if text.starts_with("@@ ") {
+            self.end_hunk(leaks);
+            self.in_hunk = true;
+            self.line = text.split('+').nth(1).and_then(|s| s.split([',', ' ']).next()).and_then(|s| s.parse().ok()).unwrap_or(0);
+            self.hunk_at = self.line.saturating_sub(1);
+        } else if self.in_hunk && text.starts_with('+') {
+            if let Some(f) = &self.file {
+                leaks.line(f, self.line, &text[1..], Some((&self.sha, &self.date)));
+                if let Some(p) = &mut self.people { for c in chunks(&text[1..]) { p.line(self.line, c); } }
+                if self.hunk.len() < 1_000_000 { self.hunk.push_str(&text[1..]); self.hunk.push('\n'); }
+            }
+            self.line += 1;
+        } else if self.in_hunk && (text.starts_with(' ') || text.is_empty()) {
+            // An unchanged line, which GitHub adds around every change. It was read when it was new.
+            self.end_hunk(leaks);
+            self.line += 1;
+            self.hunk_at = self.line.saturating_sub(1);
+        }
+    }
+}
+
+/// A file from an older version that nobody can read as text. `bytes` is None if it couldn't be had.
+pub fn old_packed(leaks: &mut Leaks, file: &str, bytes: Option<&[u8]>, at: (&str, &str)) {
+    let before = leaks.map.len();
+    if let Some(b) = bytes.filter(|b| crate::unpack::can(file, b)) { leaks.packed(file, b, Some(at)); }
+    if let (Some(what), true) = (crate::people::old_file(file), leaks.map.len() == before) {
+        leaks.data(file, 0, "DATA-OLD-FILE", what, basename(file), if what == "Key file" { "high" } else { "medium" }, Some(at));
+    }
+}
+
+/// On which branch a commit is, if that isn't the one people see first.
+pub fn on_branch(leaks: &mut Leaks, commit: &str, branch: &str) { leaks.others.insert(commit.into(), branch.chars().take(60).collect()); }
+
 pub fn scan_history(root: &str, budget: Duration, leaks: &mut Leaks) -> History {
     let mut h = History::default();
     if !Path::new(root).join(".git").exists() { return h; }
@@ -943,7 +1025,7 @@ pub fn scan_history(root: &str, budget: Duration, leaks: &mut Leaks) -> History 
     let all = ["--exclude=refs/stash", "--all"];
     if let Ok(o) = git(&["log", "--source", "--format=%H %S", all[0], all[1], "--not", "HEAD"]).output() {
         for l in String::from_utf8_lossy(&o.stdout).lines() {
-            if let Some((c, r)) = l.split_once(' ') { leaks.others.insert(c.into(), ["refs/heads/", "refs/remotes/origin/", "refs/remotes/", "refs/tags/"].iter().find_map(|p| r.strip_prefix(p)).unwrap_or(r).chars().take(60).collect()); }
+            if let Some((c, r)) = l.split_once(' ') { on_branch(leaks, c, ["refs/heads/", "refs/remotes/origin/", "refs/remotes/", "refs/tags/"].iter().find_map(|p| r.strip_prefix(p)).unwrap_or(r)); }
         }
     }
     let child = git(&["log", all[0], all[1], "--reverse", "-p", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--diff-merges=off", "--src-prefix=a/", "--dst-prefix=b/", "--format=%x01%H %cs%n%B%x02"])
@@ -951,73 +1033,26 @@ pub fn scan_history(root: &str, budget: Duration, leaks: &mut Leaks) -> History 
     let mut child = match child { Ok(c) => c, Err(_) => return h };
     let mut reader = BufReader::with_capacity(1 << 16, child.stdout.take().unwrap());
     let start = Instant::now();
-    let (mut sha, mut date, mut file, mut lineno, mut read, mut in_hunk) = (String::new(), String::new(), None::<String>, 0usize, 0u64, false);
-    let (mut in_message, mut hunk, mut hunk_at, mut people) = (false, String::new(), 0usize, None::<crate::people::People>);
-    // Files nobody can read as text, looked at once the log is through.
-    let mut closed: Vec<(String, String, String)> = Vec::new();
-    // What a block of added lines says together, once it is complete.
-    macro_rules! end_hunk { () => { if !hunk.is_empty() { if let Some(f) = &file { leaks.across(f, &hunk, hunk_at, Some((&sha, &date))); } hunk.clear(); } } }
-    macro_rules! end_file { () => { end_hunk!(); if let (Some(f), Some(p)) = (&file, people.take()) { leaks.people(f, &p, Some((&sha, &date))); } file = None; } }
-    let mut buf = Vec::new();
-    let mut stopped = false;
+    let (mut log, mut read, mut buf, mut stopped) = (Log::default(), 0u64, Vec::new(), false);
     loop {
         buf.clear();
         match reader.read_until(b'\n', &mut buf) { Ok(0) => break, Ok(n) => read += n as u64, Err(_) => { stopped = true; break; } }
         if start.elapsed() > budget || read > 1_500_000_000 { stopped = true; break; }
-        let text = String::from_utf8_lossy(&buf);
-        let text = text.trim_end_matches(['\n', '\r']);
-        if in_message {
-            let end = text.ends_with('\u{2}');
-            leaks.line("(commit message)", 0, text.trim_end_matches('\u{2}'), Some((&sha, &date)));
-            in_message = !end;
-        } else if let Some(head) = text.strip_prefix('\u{1}') {
-            end_file!();
-            in_message = true;
-            let mut p = head.split(' ');
-            sha = p.next().unwrap_or("").into();
-            date = p.next().unwrap_or("").into();
-            h.commits += 1;
-            in_hunk = false;
-        } else if text.starts_with("diff --git ") {
-            in_hunk = false;
-            end_file!();
-        } else if !in_hunk && text.starts_with("Binary files ") {
-            if let Some(f) = text.strip_suffix(" differ").and_then(|t| t.rsplit_once(" and ")).and_then(|(_, f)| f.trim_matches('"').strip_prefix("b/")) {
-                if (crate::unpack::might(f) || crate::people::old_file(f).is_some()) && closed.len() < 200 { closed.push((sha.clone(), date.clone(), f.into())); }
-            }
-        } else if !in_hunk && text.starts_with("+++ ") {
-            file = text[4..].trim_matches('"').trim_end_matches('\t').strip_prefix("b/").filter(|f| worth_reading(f)).map(|s| s.to_string());
-            people = file.as_deref().filter(|f| crate::people::worth_it(f)).map(|_| Default::default());
-        } else if text.starts_with("@@ ") {
-            end_hunk!();
-            in_hunk = true;
-            lineno = text.split('+').nth(1).and_then(|s| s.split([',', ' ']).next()).and_then(|s| s.parse().ok()).unwrap_or(0);
-            hunk_at = lineno.saturating_sub(1);
-        } else if in_hunk && text.starts_with('+') {
-            if let Some(f) = &file {
-                leaks.line(f, lineno, &text[1..], Some((&sha, &date)));
-                if let Some(p) = &mut people { for c in chunks(&text[1..]) { p.line(lineno, c); } }
-                if hunk.len() < 1_000_000 { hunk.push_str(&text[1..]); hunk.push('\n'); }
-            }
-            lineno += 1;
-        }
+        log.read(leaks, String::from_utf8_lossy(&buf).trim_end_matches(['\n', '\r']));
     }
-    end_file!();
-    let _ = &file;
+    log.end_file(leaks);
+    h.commits = log.commits;
     drop(reader);
     if stopped { let _ = child.kill(); }
     let ok = child.wait().map(|s| s.success()).unwrap_or(false);
     h.complete = !stopped && !shallow && ok;
-    for (sha, date, f) in closed {
+    for (sha, date, f) in log.closed {
         if start.elapsed() > budget { h.complete = false; break; }
         if Path::new(root).join(&f).exists() { continue; }
-        let (spec, at) = (format!("{sha}:{f}"), Some((sha.as_str(), date.as_str())));
+        let spec = format!("{sha}:{f}");
         let size: u64 = git(&["cat-file", "-s", &spec]).output().ok().and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse().ok()).unwrap_or(u64::MAX);
-        let before = leaks.map.len();
-        if size <= crate::unpack::MOST && crate::unpack::might(&f) { if let Ok(o) = git(&["cat-file", "blob", &spec]).output() { if crate::unpack::can(&f, &o.stdout) { leaks.packed(&f, &o.stdout, at); } } }
-        if let (Some(what), true) = (crate::people::old_file(&f), leaks.map.len() == before) {
-            leaks.data(&f, 0, "DATA-OLD-FILE", what, basename(&f), if what == "Key file" { "high" } else { "medium" }, at);
-        }
+        let bytes = (size <= crate::unpack::MOST && crate::unpack::might(&f)).then(|| git(&["cat-file", "blob", &spec]).output().ok().map(|o| o.stdout)).flatten();
+        old_packed(leaks, &f, bytes.as_deref(), (&sha, &date));
     }
     h
 }

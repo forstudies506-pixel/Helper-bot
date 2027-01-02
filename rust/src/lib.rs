@@ -1,8 +1,10 @@
 //! Helper Bot: find security problems in a project and harden it by adding files only.
 pub mod accuracy;
+#[cfg(feature = "host")]
 pub mod app;
 pub mod assistant;
 pub mod doors;
+pub mod engine;
 pub mod fixers;
 pub mod graph;
 pub mod guard;
@@ -29,9 +31,11 @@ pub mod speed;
 pub mod stack;
 pub mod verdict;
 pub mod verify;
+#[cfg(feature = "host")]
 pub mod store;
 pub mod threats;
 pub mod util;
+#[cfg(feature = "host")]
 pub mod web;
 
 use std::time::{SystemTime, UNIX_EPOCH};

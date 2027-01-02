@@ -2,13 +2,13 @@
 //!
 //! One job = clone (shallow, https only, limits) -> map entry points -> harden (adds files only,
 //! proves nothing existing changed) -> zip. Jobs live in memory; their files are reaped after a TTL.
-use crate::model::Finding;
+use crate::engine::{self, Kept, Project, STAGES};
 use crate::util::{program, rx};
-use crate::{app, assistant, harden, live, secrets, store, threats};
+use crate::{app, assistant, harden, live, secrets, store};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::OnceLock;
@@ -139,16 +139,6 @@ fn limits() -> Limits {
     }
 }
 
-const STAGES: &[(&str, &str)] = &[
-    ("clone", "Fetch the repository"),
-    ("leaks", "Look for exposed keys, in files and git history"),
-    ("profile", "Recognise what kind of project it is"),
-    ("map", "Map entry points and vulnerabilities"),
-    ("harden", "Add protections as new files"),
-    ("verify", "Test that everything still works"),
-    ("package", "Package the zip"),
-];
-
 struct Job {
     repo: String,
     status: String, // running | awaiting_profile | done | error
@@ -160,24 +150,16 @@ struct Job {
     applied: Option<PathBuf>,
     result: Option<Value>,
     updated: Instant,
-    // carried between phase 1 (clone + detect) and phase 2 (harden + package)
-    repo_name: String,
-    url: String,
-    sha: String,
-    branch: String,
-    src: Option<PathBuf>,
+    /// Carried from recognising the project to repairing it, and on to the test.
+    project: Project,
     detection: Option<Value>,
-    leaks: Vec<secrets::Leak>,
-    history: secrets::History,
     /// What the visitor watches, one entry per finished step.
     live: serde_json::Map<String, Value>,
     page: Option<PathBuf>,
-    /// Only in the app: the folder this project came from, and what is needed to test the repairs and use them.
-    folder: Option<PathBuf>,
+    /// Only in the app: what is needed to test the repairs and use them.
     kept: Option<Kept>,
     trial: Option<Value>,
 }
-struct Kept { hr: harden::HardenResult, th: threats::ThreatResult, arch: crate::profile::Archetype, host: Option<crate::stack::Host> }
 type Jobs = Arc<Mutex<HashMap<String, Job>>>;
 type Recent = Arc<Mutex<HashMap<String, Vec<Instant>>>>;
 
@@ -334,122 +316,6 @@ fn git_out(dir: &Path, args: &[&str]) -> String {
         .unwrap_or_default()
 }
 
-/// `changed` replaces the contents of some files on their way into the zip; nothing on disk is edited.
-/// `leave_out` names what stays behind.
-fn make_zip(src: &str, zpath: &Path, top: &str, changed: &std::collections::BTreeMap<String, String>, leave_out: &dyn Fn(&str) -> bool) -> std::io::Result<()> {
-    let file = std::fs::File::create(zpath)?;
-    let mut zipw = zip::ZipWriter::new(file);
-    let opts: zip::write::FileOptions<()> = zip::write::FileOptions::default().compression_method(zip::CompressionMethod::Deflated);
-    let sp = Path::new(src);
-    let mut entries: Vec<_> = walkdir::WalkDir::new(src).sort_by_file_name().into_iter().flatten().collect();
-    entries.sort_by_key(|e| e.path().to_path_buf());
-    for e in entries {
-        if e.path_is_symlink() || !e.file_type().is_file() {
-            continue;
-        }
-        let rel = match e.path().strip_prefix(sp) {
-            Ok(r) => r.to_string_lossy().replace('\\', "/"),
-            Err(_) => continue,
-        };
-        if leave_out(&rel) { continue; }
-        let arc = format!("{top}/{rel}");
-        zipw.start_file(arc, opts)?;
-        match changed.get(&rel) {
-            Some(text) => zipw.write_all(text.as_bytes())?,
-            None => zipw.write_all(&std::fs::read(e.path())?)?,
-        }
-    }
-    zipw.finish()?;
-    Ok(())
-}
-
-fn brief(f: &Finding) -> Value {
-    json!({
-        "severity": f.severity, "title": f.title, "file": f.file, "line": f.line, "cwe": f.cwe,
-        "explain": f.explain, "fix": f.fix, "suggested": f.suggested.as_deref().map(secrets::redact),
-        "snippet": f.snippet.chars().take(200).collect::<String>(),
-        "mitigated_by": f.mitigated_by, "example": harden::example(f),
-        "rotate": f.rule.starts_with("SEC-") || f.rule.starts_with("GITLEAKS"), "tried": f.tried, "open": f.rule.starts_with("OPEN-"),
-        "sure": if f.sure == "confirmed" || f.sure == "check" { f.sure.as_str() } else { "likely" }, "why": f.why,
-        "route": f.route.iter().take(8).collect::<Vec<_>>(),
-    })
-}
-
-fn summarise(spec: &Spec, sha: &str, branch: &str, th: &threats::ThreatResult, hr: &harden::HardenResult, zip_bytes: u64, trial: Option<&crate::trial::Trial>) -> Value {
-    let order = |s: &str| match s { "critical" => 0, "high" => 1, "medium" => 2, "low" => 3, _ => 9 };
-    let mut fs = hr.findings.clone();
-    // What needs a look by hand comes after what we are sure or fairly sure of.
-    let rank = |s: &str| match s { "confirmed" => 0, "check" => 2, _ => 1 };
-    fs.sort_by(|a, b| (a.sure == "check").cmp(&(b.sure == "check")).then(order(&a.severity).cmp(&order(&b.severity))).then(rank(&a.sure).cmp(&rank(&b.sure))).then(a.file.cmp(&b.file)).then(a.line.cmp(&b.line)));
-    let by = |s: &str| -> Vec<Value> { fs.iter().filter(|f| f.status == s).map(brief).collect() };
-    let counts = &th.counts;
-    // Tests, docs and examples: how many of each kind and where, not a to-do list.
-    let mut kinds: HashMap<&str, Vec<&Finding>> = HashMap::new();
-    for f in fs.iter().filter(|f| f.status == "aside") { kinds.entry(f.title.as_str()).or_default().push(f); }
-    let mut kinds: Vec<_> = kinds.into_iter().collect();
-    kinds.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then(a.0.cmp(b.0)));
-    let aside = json!({"total": kinds.iter().map(|k| k.1.len()).sum::<usize>(), "kinds": kinds.iter().take(12).map(|(t, v)| json!({"title": t, "count": v.len(), "where": v.iter().take(3).map(|f| f.loc()).collect::<Vec<_>>()})).collect::<Vec<_>>()});
-    // One numbered to-do list for the page and the assistant. The id ignores the line number, so a
-    // finding keeps its identity when code above it moves.
-    let mut seen: HashMap<String, usize> = HashMap::new();
-    // What the repaired copy already takes care of comes last, so the list starts with what is left.
-    let mut open: Vec<&Finding> = fs.iter().filter(|f| f.status != "fixed" && f.status != "hygiene" && f.status != "aside" && f.status != "cleared" && f.rule != "PRJ-NO-CI").collect();
-    open.sort_by_key(|f| hr.solved(f));
-    let issues: Vec<Value> = open.into_iter().enumerate().map(|(i, f)| {
-        let base = format!("{}|{}|{}", f.rule, f.file, f.snippet);
-        let k = seen.entry(base.clone()).or_default();
-        *k += 1;
-        let id: String = Sha256::digest(format!("{base}|{k}").as_bytes()).iter().take(8).map(|b| format!("{b:02x}")).collect();
-        let mut v = brief(f);
-        v["n"] = json!(i + 1);
-        v["id"] = json!(id);
-        v["weight"] = json!(crate::model::weight(f));
-        v["solved"] = json!(hr.solved(f));
-        v
-    }).collect();
-    let weight = fs.iter().filter(|f| f.counts()).map(crate::model::weight).fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
-    // What the second look decided, including the alarms it dropped, so that decision can be checked.
-    let gone: Vec<&Finding> = fs.iter().filter(|f| f.status == "cleared").collect();
-    let sure = |s: &str| issues.iter().filter(|i| i["sure"] == s).count();
-    let second_look = json!({
-        "confirmed": sure("confirmed"), "likely": sure("likely"), "check": sure("check"), "cleared": gone.len(),
-        "ruled_out": gone.iter().take(40).map(|f| json!({"title": f.title, "file": f.file, "line": f.line, "why": f.cleared})).collect::<Vec<_>>(),
-        "blind": harden::blind_words(&hr.blind),
-        "by_hand": hr.blind.open.iter().map(|(f, l, w)| json!({"file": f, "line": l, "what": w})).collect::<Vec<_>>(),
-    });
-    let mut edited: Vec<&String> = hr.applied.keys().collect();
-    edited.sort();
-    json!({
-        "issues": issues,
-        "repo": spec.display,
-        "url": spec.url.trim_end_matches(".git"),
-        "ref": branch,
-        "commit": sha.chars().take(12).collect::<String>(),
-        "profile": { "slug": hr.arch_slug, "label": hr.arch_label, "measures": hr.measures, "stack": hr.detection.stack, "hosting": hr.detection.hosting, "why": hr.detection.ranked.iter().find(|c| c.archetype == hr.arch_slug).map(|c| c.signals.clone()).unwrap_or_default() },
-        "notes": hr.notes,
-        "applied": { "files": edited, "connected": hr.connected, "settings": hr.settings },
-        "files_checked": hr.checked,
-        "files_changed": hr.changed.len(),
-        "entry_points": th.entry_points.len(),
-        "buckets": { "way_in": th.groups["way_in"].len(), "way_out": th.groups["way_out"].len(), "run_code": th.groups["run_code"].len() },
-        "counts": { "critical": counts.critical, "high": counts.high, "medium": counts.medium, "low": counts.low },
-        "total": fs.iter().filter(|f| f.counts()).count(),
-        "second_look": second_look,
-        "weight": weight,
-        "aside": aside,
-        "scores": hr.scores,
-        "compare": crate::graph::compare(hr, trial),
-        "added": hr.added.iter().map(|a| json!({"path": a.path, "title": a.title, "switch_on": a.switch_on, "fill_in": a.fill_in})).collect::<Vec<_>>(),
-        "skipped": hr.skipped.iter().map(|(p, r)| json!({"path": p, "reason": r})).collect::<Vec<_>>(),
-        "introduced": hr.introduced.len(),
-        "fixed": by("fixed"), "switch_on": by("switch_on"), "code": by("code"), "outside": by("outside"), "hygiene": by("hygiene"),
-        "patch": hr.patch_rel,
-        "patch_guard_passed": hr.patch_guard_passed,
-        "report_md": hr.report_md,
-        "zip_bytes": zip_bytes,
-    })
-}
-
 fn fail_job(jobs: &Jobs, id: &str, base: &Path, msg: String) {
     if let Some(j) = lock(jobs).get_mut(id) {
         j.status = "error".into();
@@ -499,9 +365,9 @@ fn run_detect(jobs: Jobs, id: String, spec: Spec) {
         Err(e) => return fail_job(&jobs, &id, &base, e),
     };
     let src_str = src.to_string_lossy().into_owned();
+    let mut p = Project { name: spec.repo.clone(), display: spec.display.clone(), url: spec.url.clone(), branch, sha, base: base.clone(), src: src.clone(), folder: spec.folder.clone(), ..Default::default() };
 
-    // The page can be a couple of megabytes, so it waits on disk rather than in memory.
-    let page = live::page(&src).map(|h| (base.join("page.html"), h)).filter(|(p, h)| std::fs::write(p, h).is_ok()).map(|x| x.0);
+    let page = engine::own_page(&p);
     show("clone", live::fetched(&src, page.is_some()));
     if let Some(j) = lock(&jobs).get_mut(&id) { j.page = page; }
 
@@ -510,37 +376,24 @@ fn run_detect(jobs: Jobs, id: String, spec: Spec) {
     // In a fresh clone any .env was committed, whatever .gitignore says. In someone's own folder it may be private.
     secrets::scan_files(&src_str, spec.folder.is_some() && crate::scan::gitignored_env(&src_str), &mut found);
     let old = spec.folder.as_ref().map(|f| f.to_string_lossy().into_owned()).unwrap_or(src_str.clone());
-    let mut history = secrets::scan_history(&old, Duration::from_secs(env_usize("HELPERBOT_HISTORY_SECONDS", 1200) as u64), &mut found);
-    if history.commits == 0 {
-        history.why = if !git { Some("Git isn’t installed on this computer, so older versions of the files were not read. A key that was deleted later can still be in there.") } else if spec.folder.is_some() { Some("This folder has no git history to read.") } else { None };
+    p.history = secrets::scan_history(&old, Duration::from_secs(env_usize("HELPERBOT_HISTORY_SECONDS", 1200) as u64), &mut found);
+    if p.history.commits == 0 {
+        p.history.why = if !git { Some("Git isn’t installed on this computer, so older versions of the files were not read. A key that was deleted later can still be in there.".into()) } else if spec.folder.is_some() { Some("This folder has no git history to read.".into()) } else { None };
     }
-    let mut leaks = found.finish();
+    p.leaks = found.finish();
     if let Some(f) = &spec.folder {
         let private = secrets::ignored(&f.to_string_lossy());
-        secrets::without_private(&mut leaks, &private);
+        secrets::without_private(&mut p.leaks, &private);
         let _ = std::fs::write(src.with_file_name(secrets::PRIVATE_LIST), json!(private).to_string());
     }
     let _ = std::fs::remove_dir_all(src.join(".git"));
-    show("leaks", live::leaks(&src, &leaks, history.commits));
+    show("leaks", live::leaks(&src, &p.leaks, p.history.commits));
 
     set_stage("profile");
-    let det = crate::profile::detect_path(&src_str);
-    let det_json = json!({
-        "detected": det.chosen,
-        "label": det.label,
-        "confident": det.confident,
-        "options": crate::profile::ALL.iter().map(|a| json!({"slug": a.slug(), "label": a.label(), "summary": a.summary()})).collect::<Vec<_>>(),
-        "ranked": det.ranked,
-        "stack": det.stack, "hosting": det.hosting, "host": det.host,
-    });
-
+    let detection = engine::recognise(&p);
     if let Some(j) = lock(&jobs).get_mut(&id) {
-        j.sha = sha;
-        j.branch = branch;
-        j.src = Some(src);
-        j.detection = Some(det_json);
-        j.leaks = leaks;
-        j.history = history;
+        j.project = p;
+        j.detection = Some(detection);
         j.status = "awaiting_profile".into();
         j.stage = "profile".into();
         j.updated = Instant::now();
@@ -549,19 +402,7 @@ fn run_detect(jobs: Jobs, id: String, spec: Spec) {
 
 /// Phase 2: harden with the chosen archetype, verify nothing changed, and package the zip.
 fn run_harden(jobs: Jobs, id: String, arch: crate::profile::Archetype, host: Option<crate::stack::Host>) {
-    let (base, src, leaks) = {
-        let map = lock(&jobs);
-        let j = match map.get(&id) {
-            Some(j) => j,
-            None => return,
-        };
-        (j.dir.clone(), j.src.clone(), j.leaks.clone())
-    };
-    let src = match src {
-        Some(s) => s,
-        None => return fail_job(&jobs, &id, &base, "internal error: the fetched project was lost; please try again.".into()),
-    };
-    let src_str = src.to_string_lossy().into_owned();
+    let Some(p) = lock(&jobs).get(&id).map(|j| j.project.clone()) else { return };
     let set_stage = |s: &str| {
         if let Some(j) = lock(&jobs).get_mut(&id) {
             j.status = "running".into();
@@ -569,75 +410,30 @@ fn run_harden(jobs: Jobs, id: String, arch: crate::profile::Archetype, host: Opt
             j.updated = Instant::now();
         }
     };
-
     let show = |s: &str, v: Value| {
         if let Some(j) = lock(&jobs).get_mut(&id) { j.live.insert(s.to_string(), v); }
     };
-    set_stage("map");
-    let th = threats::analyse(&src_str);
-
-    show("map", live::map(&src, &th));
-
-    set_stage("harden");
-    let out = base.join("out");
-    let hr = match harden::run_full(&src_str, Some(&out.to_string_lossy()), false, Some(arch), host, &leaks, Some(&th.scan)) {
-        Ok(h) => h,
-        Err(e) => return fail_job(&jobs, &id, &base, e),
-    };
-
-    show("harden", live::harden(&src, &hr));
-
-    set_stage("verify");
-    if !hr.changed.is_empty() || !hr.original_untouched {
-        return fail_job(&jobs, &id, &base, "Safety check failed: an existing file changed, so nothing was produced.".into());
-    }
-    let original = harden::snapshot(&src_str);
-    let hardened = harden::snapshot(&hr.target);
-    if original.iter().any(|(k, v)| hardened.get(k) != Some(v)) {
-        return fail_job(&jobs, &id, &base, "Safety check failed: the hardened copy differs from the original.".into());
-    }
-
-    show("verify", live::verified(&original, &hr.check));
-
+    let kept = match engine::repair(&p, arch, host, &set_stage, &show) { Ok(k) => k, Err(e) => return fail_job(&jobs, &id, &p.base, e) };
     set_stage("package");
-    let kept = Kept { hr, th, arch, host };
-    if let Err(e) = finish(&jobs, &id, &kept, None) { return fail_job(&jobs, &id, &base, e); }
+    if let Err(e) = finish(&jobs, &id, &kept, None) { return fail_job(&jobs, &id, &p.base, e); }
     // The app keeps both copies, to test them and to put the repairs where they belong.
     let own = app::here().is_some();
-    if !own { for d in [base.join("src"), out] { let _ = std::fs::remove_dir_all(d); } }
+    if !own { for d in [p.base.join("src"), p.out()] { let _ = std::fs::remove_dir_all(d); } }
     if let Some(j) = lock(&jobs).get_mut(&id) {
-        if own { j.kept = Some(kept); } else { j.src = None; }
+        if own { j.kept = Some(kept); }
         j.status = "done".into();
         j.updated = Instant::now();
     }
 }
 
-/// Pack the downloads and write down the results, after the repairs and again after a test.
 fn finish(jobs: &Jobs, id: &str, k: &Kept, trial: Option<&crate::trial::Trial>) -> Result<(), String> {
-    let (base, spec, sha, branch, leaks, history) = {
-        let map = lock(jobs);
-        let j = map.get(id).ok_or("this scan is gone")?;
-        (j.dir.clone(), Spec { owner: String::new(), repo: j.repo_name.clone(), reff: None, url: j.url.clone(), display: j.repo.clone(), folder: j.folder.clone() }, j.sha.clone(), j.branch.clone(), j.leaks.clone(), j.history.clone())
-    };
-    let (hr, repo) = (&k.hr, &spec.repo);
-    let zname = format!("{repo}-helperbot.zip");
-    let zpath = base.join(&zname);
-    // Private settings that git ignores in someone's own folder don't belong in a file that gets passed on.
-    let private = spec.folder.is_some() && crate::scan::gitignored_env(&hr.target);
-    let leave_out = |f: &str| private && secrets::is_real_env(f);
-    make_zip(&hr.target, &zpath, &format!("{repo}-helperbot"), &Default::default(), &leave_out).map_err(|e| format!("could not package the zip: {e}"))?;
-    let applied = base.join("applied.zip");
-    let applied = (!hr.applied.is_empty() && make_zip(&hr.target, &applied, &format!("{repo}-helperbot-applied"), &hr.applied, &leave_out).is_ok()).then_some(applied);
-    let bytes = std::fs::metadata(&zpath).map(|m| m.len()).unwrap_or(0);
-    let mut summary = summarise(&spec, &sha, &branch, &k.th, hr, bytes, trial);
-    summary["leaks"] = json!(leaks);
-    summary["history"] = json!(history);
-    if let Some(f) = &spec.folder { summary["folder"] = json!(f.to_string_lossy()); }
+    let p = lock(jobs).get(id).map(|j| j.project.clone()).ok_or("this scan is gone")?;
+    let done = engine::pack(&p, k, trial)?;
     if let Some(j) = lock(jobs).get_mut(id) {
-        j.zip = Some(zpath);
-        j.zip_name = zname;
-        j.applied = applied;
-        j.result = Some(summary);
+        j.zip = Some(done.zip);
+        j.zip_name = done.zip_name;
+        j.applied = done.applied;
+        j.result = Some(done.summary);
         j.updated = Instant::now();
     }
     Ok(())
@@ -651,13 +447,13 @@ pub fn testing() -> bool { TESTING.load(Ordering::SeqCst) }
 
 /// Run the project and its tests, as it was and repaired. A repair that broke something is taken back.
 fn try_it(jobs: Jobs, id: String) {
-    let took = { let mut map = lock(&jobs); map.get_mut(&id).and_then(|j| Some((j.kept.take()?, j.src.clone()?, j.dir.join("out"), j.folder.clone(), j.leaks.clone()))) };
-    let Some((mut k, src, out, folder, leaks)) = took else { return };
+    let took = { let mut map = lock(&jobs); map.get_mut(&id).and_then(|j| Some((j.kept.take()?, j.project.clone()))) };
+    let Some((mut k, p)) = took else { return };
     let say = |s: &str| { if let Some(j) = lock(&jobs).get_mut(&id) { if let Some(t) = j.trial.as_mut().and_then(|t| t["steps"].as_array_mut()) { t.push(json!(s)); } j.updated = Instant::now(); } };
-    let (src_str, out_str) = (src.to_string_lossy().into_owned(), out.to_string_lossy().into_owned());
+    let (src_str, out_str) = (p.src.to_string_lossy().into_owned(), p.out().to_string_lossy().into_owned());
     let (arch, host, before) = (k.arch, k.host, k.hr.applied.clone());
-    let run = |broke: &std::collections::BTreeMap<String, String>| harden::run_without(&src_str, Some(&out_str), false, Some(arch), host, &leaks, None, broke);
-    let work = || crate::trial::until_it_works(&src_str, &mut k.hr, &run, true, folder.as_deref(), &say);
+    let run = |broke: &std::collections::BTreeMap<String, String>| harden::run_without(&src_str, Some(&out_str), false, Some(arch), host, &p.leaks, None, broke);
+    let work = || crate::trial::until_it_works(&src_str, &mut k.hr, &run, true, p.folder.as_deref(), &say);
     let said = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).unwrap_or_else(|_| Err("Something went wrong in Helper Bot during the test. Nothing of yours was changed.".into()));
     let mut end = json!({"state": "done"});
     let told = match said {
@@ -670,7 +466,7 @@ fn try_it(jobs: Jobs, id: String) {
                 k.hr.report_md += &md;
                 let _ = std::fs::write(&k.hr.report, &k.hr.report_md);
                 let at = Path::new(&k.hr.target).join(harden::OUT).join("before-and-after.html");
-                let _ = std::fs::write(at, crate::graph::page(src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default().as_str(), &crate::graph::compare(&k.hr, Some(&t))));
+                let _ = std::fs::write(at, crate::graph::page(&p.name, &crate::graph::compare(&k.hr, Some(&t))));
                 harden::settle_manifest(&k.hr.target, &["before-and-after.html", "REPORT.md"]);
             }
             finish(&jobs, &id, &k, Some(&t))
@@ -702,7 +498,7 @@ fn start_test(req: tiny_http::Request, jobs: &Jobs, id: &str) {
 
 fn put_back(req: tiny_http::Request, jobs: &Jobs, id: &str, home: &Path) {
     let map = lock(jobs);
-    let Some((k, folder, src)) = map.get(id).and_then(|j| Some((j.kept.as_ref()?, j.folder.clone()?, j.src.clone()?))) else { return respond(req, json_resp(404, json!({"error": "Scan the folder again first."}))) };
+    let Some((k, folder, src)) = map.get(id).and_then(|j| Some((j.kept.as_ref()?, j.project.folder.clone()?, j.project.src.clone()))) else { return respond(req, json_resp(404, json!({"error": "Scan the folder again first."}))) };
     let r = app::put(home, &folder, &src, Path::new(&k.hr.target), &k.hr.applied).map(|mut v| { v["settings"] = json!(k.hr.settings); v });
     match r { Ok(v) => respond(req, json_resp(200, v)), Err(e) => respond(req, json_resp(409, json!({"error": e}))) }
 }
@@ -906,17 +702,10 @@ fn create(mut req: tiny_http::Request, jobs: &Jobs, recent: &Recent, work: &Path
         applied: None,
         result: None,
         updated: Instant::now(),
-        repo_name: spec.repo.clone(),
-        url: spec.url.clone(),
-        sha: String::new(),
-        branch: String::new(),
-        src: None,
+        project: Default::default(),
         detection: None,
-        leaks: Vec::new(),
-        history: Default::default(),
         live: Default::default(),
         page: None,
-        folder: spec.folder.clone(),
         kept: None,
         trial: None,
     });
@@ -941,7 +730,7 @@ fn choose_profile(mut req: tiny_http::Request, jobs: &Jobs, id: &str) {
     {
         let mut map = lock(&jobs);
         match map.get_mut(id) {
-            Some(j) if j.status == "awaiting_profile" && j.src.is_some() => {
+            Some(j) if j.status == "awaiting_profile" => {
                 j.status = "running".into();
                 j.stage = "map".into();
                 j.updated = Instant::now();
@@ -1176,7 +965,7 @@ mod tests {
     fn a_crash_is_told_and_the_next_job_still_works() {
         let jobs: Jobs = Default::default();
         let dir = std::env::temp_dir().join(format!("hb-crash-{}", std::process::id()));
-        let job = |dir: &Path| Job { repo: "a/b".into(), status: "running".into(), stage: "map".into(), error: None, dir: dir.into(), zip: None, zip_name: String::new(), applied: None, result: None, updated: Instant::now(), repo_name: "b".into(), url: String::new(), sha: String::new(), branch: String::new(), src: None, detection: None, leaks: vec![], history: Default::default(), live: Default::default(), page: None, folder: None, kept: None, trial: None };
+        let job = |dir: &Path| Job { repo: "a/b".into(), status: "running".into(), stage: "map".into(), error: None, dir: dir.into(), zip: None, zip_name: String::new(), applied: None, result: None, updated: Instant::now(), project: Default::default(), detection: None, live: Default::default(), page: None, kept: None, trial: None };
         for id in ["one", "two"] { lock(&jobs).insert(id.into(), job(&dir)); }
         let inside = jobs.clone();
         // The worst case: it crashes while holding the list of jobs.

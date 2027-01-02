@@ -347,6 +347,8 @@ fn link(from: &Path, to: &Path) -> std::io::Result<()> {
         let ok = program("cmd").args(["/C", "mklink", "/J"]).arg(to).arg(from).stdout(Stdio::null()).stderr(Stdio::null()).status()?.success();
         return if ok { Ok(()) } else { Err(std::io::Error::other("could not link the installed packages")) };
     }
+    #[cfg(not(any(unix, windows)))]
+    { let _ = from; Err(std::io::ErrorKind::Unsupported.into()) }
 }
 
 impl Lab {
