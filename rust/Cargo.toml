@@ -57,6 +57,7 @@ winresource = "0.1"
 [profile.release]
 opt-level = 2
 
-# tiny_http 0.12.0 with one fix, in src/util/task_pool.rs: connections that arrive together could be left waiting.
+# tiny_http 0.12.0 with limits (`limits` in src/lib.rs) that keep one visitor from stopping it for everyone, and with one fix
+# in src/util/task_pool.rs: connections that arrive together could be left waiting. tests/stress.py attacks it.
 [patch.crates-io]
 tiny_http = { path = "vendor/tiny_http" }

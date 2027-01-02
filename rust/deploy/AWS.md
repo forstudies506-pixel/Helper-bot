@@ -41,8 +41,11 @@ Health check path: `GET /healthz`. Listen port: `8080`.
 | `HELPERBOT_CLONE_TIMEOUT` | 90 | Seconds a clone may take before it is killed. |
 | `HELPERBOT_JOB_TTL` | 3600 | Seconds a finished job's zip is kept before deletion. |
 | `HELPERBOT_RATE` | 12 | Repositories one IP may submit per hour. |
-| `HELPERBOT_MAX_QUEUE` | 20 | Jobs running at once before new ones get 503. |
-| `HELPERBOT_HTTP_THREADS` | 4 | HTTP worker threads. |
+| `HELPERBOT_MAX_QUEUE` | 20 | Jobs waiting or running before new ones get 503. |
+| `HELPERBOT_PARALLEL` | 2 | Jobs that work at the same time. Each needs memory, so raise it only with more of that. |
+| `HELPERBOT_KEEP` | 30 | Finished jobs whose downloads stay on the disk. Older ones make room first. |
+| `HELPERBOT_MAX_CONNECTIONS` | 1000 | Open connections in total. One address gets at most half of them. |
+| `HELPERBOT_CLOUDFLARE` | off | Set to 1 behind Cloudflare, so that each visitor is counted and not Cloudflare itself. |
 | `HELPERBOT_WORKDIR` | `$TMPDIR/helperbot-jobs` | Where clones and zips are written. |
 
 ## Notes on safety

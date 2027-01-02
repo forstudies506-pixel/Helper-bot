@@ -99,8 +99,8 @@ fn asset(req: tiny_http::Request, kind: &str, body: &'static str) {
     let tag = format!("\"{}\"", version());
     let same = req.headers().iter().any(|h| h.field.equiv("If-None-Match") && h.value.as_str().contains(&tag));
     let pinned = req.url().contains(&format!("?v={}", version()));
-    // On someone's own computer nothing travels, so there is nothing to make smaller.
-    let small = app::here().is_none() && req.headers().iter().any(|h| h.field.equiv("Accept-Encoding") && h.value.as_str().contains("gzip"));
+    // On someone's own computer nothing travels, so there is nothing to make smaller. Cloudflare packs better than this does.
+    let small = app::here().is_none() && !gate::cloudflare() && req.headers().iter().any(|h| h.field.equiv("Accept-Encoding") && h.value.as_str().contains("gzip"));
     let data: &'static [u8] = if same { &[] } else if small { squeezed(body) } else { body.as_bytes() };
     let mut r = Response::new(tiny_http::StatusCode(if same { 304 } else { 200 }), vec![], data, Some(data.len()), None);
     if small && !same { r.add_header(Header::from_bytes(&b"Content-Encoding"[..], &b"gzip"[..]).unwrap()); }

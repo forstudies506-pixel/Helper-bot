@@ -133,6 +133,8 @@ jobs:
       - run: python3 rust/tests/app_smoke.py "$PWD/rust/target/release/helperbot"
       - run: cd rust && cargo test --release -- --include-ignored
       - run: python3 rust/tests/leaky.py rust/target/release/helperbot
+      # Attacks a copy of the website that it starts itself: nobody else may notice.
+      - run: python3 rust/tests/stress.py rust/target/release/helperbot
       - run: |
           mkdir -p "out/Helper Bot" && install -m755 rust/target/release/helperbot "out/Helper Bot/helper-bot"
           tar -C out -czf out/Helper-Bot-Linux.tar.gz "Helper Bot"

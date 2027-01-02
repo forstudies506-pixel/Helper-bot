@@ -395,7 +395,7 @@ async function changes(hub, home, c, had, key, cache) {
     }
   }
   // Packed, they take about a fifth of the space.
-  if (cache && diff.length < 300e3 && --hub.store >= 0) cache.put(key, globalThis.CompressionStream ? new Response(new Response(diff).body.pipeThrough(new CompressionStream('gzip')), { headers: { 'x-packed': 'gzip' } }) : new Response(diff)).catch(() => {});
+  if (cache && diff.length < 1e6 && --hub.store >= 0) cache.put(key, globalThis.CompressionStream ? new Response(new Response(diff).body.pipeThrough(new CompressionStream('gzip')), { headers: { 'x-packed': 'gzip' } }) : new Response(diff)).catch(() => {});
   return diff;
 }
 

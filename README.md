@@ -77,6 +77,9 @@ there but empty, the button isn't shown.
    that would have broken something is taken back, and the checks start over.
 5. **Show** the score, the graphs, what is left for you and how to fix it, and a zip of the copy with a `REPORT.md`.
 
+Under “Every check your code went through” the results list each of these steps with what it looked at, and every kind of
+file that was **not** read, with the reason.
+
 The same project always gets the same result. No AI edits code; repairs come from fixed rules.
 
 ## Run your own website
@@ -88,6 +91,11 @@ cargo run --release -- serve --addr 127.0.0.1:8080
 
 A `Dockerfile` is included, and `rust/deploy/AWS.md` shows how to run it on AWS. The program holds the whole site.
 The website never runs a visitor's code.
+
+One visitor can't stop it for the others. Limits apply to open connections (at most half for one address), to slow and
+silent ones, to the size of a request and its headers, to requests per minute and visitor, to scans per hour, and to how
+many scans work at once. `tests/stress.py` attacks a copy of the site in eleven ways and checks that everyone else is still
+served. A flood from many thousands of computers has to be stopped before it arrives, for example by Cloudflare.
 
 ## The command line
 
@@ -119,7 +127,8 @@ The repaired copy, the report and the graphs are in `helperbot-harden-out`.
   settings files, requests, web addresses, notes and the files AI tools leave behind (`CLAUDE.md`, `.mcp.json`,
   `.claude/settings.local.json`, saved chats).
 - **Hidden keys.** Written in base64, hex, numbers or escape codes, turned backwards, or cut into pieces that the
-  code puts together again. Also inside zip files, spreadsheets, documents and SQLite databases.
+  code puts together again. Also inside zip, gz and tar files, spreadsheets, documents and SQLite databases,
+  in lock files, and in files of any size up to 200 MB.
 - **Personal data.** Lists of customers, card numbers and identity or bank numbers in data files, logs and
   databases. They are only counted; no name or number leaves the scanner. Whether the people are real can't be told.
 
@@ -264,12 +273,13 @@ has a static page, it is shown as a picture of itself: no scripts, no network, n
 
 Page files carry a version in their address, so browsers keep them until they change; the page itself is
 always checked. Lists use small records, and the full results of a scan are read from storage only when
-opened. A reload brings back what was on screen.
+opened. A reload brings back what was on screen. The downloads of the last five projects stay too, 300 MB at most, and older
+versions read from GitHub are kept packed. Settings show how much that is, with a button to free it up.
 
 ### What the server keeps
 
-- The repository you scan is public. The server makes a temporary copy to scan it, and deletes it after
-  about an hour, or as soon as the files are in your folder.
+- Usually nothing: the work happens in your browser. Browsers that are too old for that can use the server. It deletes its
+  copy of the code as soon as the zip is packed, and the zip after about an hour, or as soon as the files are in your folder.
 - To-do lists, chats, settings and accounts stay on your device. The server never receives your name or
   email. Running it yourself, `serve --data <folder>` keeps to-do lists and chats in a SQLite database on
   your machine instead, under a random key held in the browser.
@@ -367,7 +377,9 @@ The rule is enforced by the program, not promised by it:
 3. **No language model touches your files.** The assistant can only talk. Every added file comes from a fixed, tested template, so
    nothing can be hallucinated.
 4. The ready-made copy goes through the **self-check** above, and a repair that breaks something is taken back.
-5. A **diff guard** independently checks any suggested patch: it may only edit lines a finding
+5. **The finished zip is opened again** before you get it. Every file in it is compared with the fingerprints from step 2, and
+   the files we wrote are searched for the keys of your project. If anything is off, there is no download.
+6. A **diff guard** independently checks any suggested patch: it may only edit lines a finding
    points at (keeping ≥70% of the original line's code), never deletes unrelated code, and rejects
    dangerous additions (eval, shell calls, secrets, outbound URLs).
 
