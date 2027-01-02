@@ -3,7 +3,7 @@ name: Browsers
 on:
   push:
     branches: [main, browsers]
-    paths: ["rust/web/**", "rust/tests/*.py", "rust/tests/own_engine.js", ".github/workflows/browsers.yml"]
+    paths: ["rust/web/**", "rust/src/web.rs", "rust/src/gate.rs", "rust/tests/*.py", "rust/tests/own_engine.js", ".github/workflows/browsers.yml"]
 permissions:
   contents: read
 jobs:
