@@ -269,6 +269,7 @@ async function settingsList() {
       ['Tabs and switches', '', pick('glass', [['liquid', 'Frosted glass'], ['clear', 'Clear glass'], ['solid', 'Solid']])],
       ['Background', '', pick('backdrop', [['rich', 'Gradient and grain'], ['simple', 'Simple']])],
       ['Background grid', '', flip('grid')],
+      ['Results start with', '', pick('order', [['steps', 'What to do now'], ['score', 'Only the score']], () => arrange())],
       ['Before and after graphs', 'Shown with every result.', flip('graphs', () => renderCompare())],
       ['Open all details under the results', 'The added files, how sure we are, and the full report.', flip('details', (on) => document.querySelectorAll('.folds>details').forEach((x) => { x.open = on; }))],
     ]],
@@ -318,7 +319,7 @@ async function settingsList() {
 }
 
 // Any change to the look can be taken back in one click.
-const undoable = (name, key, was) => undoBar(`${name} changed.`, (e) => { if (key === 'theme') changeColours(was, e); else { Prefs.set(key, was); renderSettings(); } });
+const undoable = (name, key, was, then) => undoBar(`${name} changed.`, (e) => { if (key === 'theme') changeColours(was, e); else { Prefs.set(key, was); if (typeof then === 'function') then(was); renderSettings(); } });
 
 let undoTimer = 0;
 function undoBar(text, back) {
@@ -357,7 +358,7 @@ async function renderSettings() {
             let from = null;
             l.addEventListener('click', (e) => { if (e.clientX) from = { clientX: e.clientX, clientY: e.clientY }; });
             r.addEventListener('change', () => {
-              if (title === 'Look') undoable(name, c.key, Prefs.get(c.key), id);
+              if (title === 'Look') undoable(name, c.key, Prefs.get(c.key), c.then);
               slide(box, l);
               if (c.then === 'colours') return changeColours(value, { ...from, currentTarget: l });
               Prefs.set(c.key, value);
@@ -372,7 +373,7 @@ async function renderSettings() {
         const s = el('input', 'switch-in');
         s.type = 'checkbox'; s.id = id; s.setAttribute('role', 'switch'); s.setAttribute('aria-labelledby', label.id);
         s.checked = c.on ? Prefs.get(c.key) === c.on : Prefs.get(c.key);
-        s.addEventListener('change', () => { if (title === 'Look') undoable(name, c.key, Prefs.get(c.key), id); Prefs.set(c.key, c.on ? (s.checked ? c.on : c.off) : s.checked); if (c.then) c.then(s.checked); });
+        s.addEventListener('change', () => { if (title === 'Look') undoable(name, c.key, Prefs.get(c.key), c.then); Prefs.set(c.key, c.on ? (s.checked ? c.on : c.off) : s.checked); if (c.then) c.then(s.checked); });
         side.append(s);
         knob(s);
       });

@@ -4,17 +4,20 @@ Helper Bot finds the security holes in your project, repairs what it safely can 
 everything still works, and shows you before and after. Your own files are never changed unless you ask for it,
 and then one click takes the changes out again.
 
-**[Use it in your browser](https://helperbot-xe08.onrender.com)** for public GitHub projects, or
+**[Use it in your browser](https://helperbot-xe08.onrender.com)** for projects on GitHub, or
 **[get the app](https://github.com/forstudies506-pixel/Helper-bot/releases/latest)** for Windows, Mac and Linux.
 Both are free, and there is no account.
 
 | | Website | App |
 |---|---|---|
 | Public projects on GitHub | yes | yes |
-| Private projects, from a folder on your computer | | yes |
+| Private projects on GitHub, once you connect your account | yes | yes |
+| Projects in a folder on your computer | | yes |
+| Sends the repairs to GitHub as a pull request | yes | yes |
 | Runs your app and its own tests, before and after | | yes |
 | Puts the repairs into your folder, and takes them out again | | yes |
-| Where your code goes | a copy on our server, deleted within the hour | nowhere |
+| Where the work is done | in your own browser | on your own computer |
+| Where your code goes | nowhere else | nowhere else |
 
 ## The app
 
@@ -33,6 +36,35 @@ from start to quit on a real Windows, Mac and Linux computer, and lists its fing
   back as it was; files you edited in between are left alone.
 - It is a small web server that only this computer can reach. Each start makes a new secret, so other websites and
   programs can't use it (`rust/src/app.rs`). It ends by itself a little after you close the tab.
+
+## The website does the work in your browser
+
+The whole engine is also built for browsers (WebAssembly, `rust/browser`). A scan fetches the project from GitHub straight
+to your computer, with every older version of its files, and everything happens there: finding, repairing, checking and
+packing. Our server sends the page and the engine, and never sees the project. The results and downloads are kept in your
+browser. It gives the same answers as the app; on 47 sample projects every result was identical.
+
+It is made for small computers too. The largest sample project (33 MB) needed at most 632 MB in the browser tab, and that
+is given back as soon as the work is done. Projects above 150 MB or 20,000 files are for the app.
+
+Browsers that can't do this, and visitors who choose it, can still have a public project scanned on our server. That copy
+is deleted within the hour.
+
+## Connecting GitHub
+
+*Connect my GitHub* lets you pick from your own projects, private ones too, reads the whole history without GitHub's limit
+of 60 questions an hour, and can send the repairs back as a pull request. Nothing in your project changes until you accept
+it on GitHub.
+
+GitHub shows a short code, you type it in there, and your browser gets a key that works for eight hours at most. Only
+GitHub's two answers during that step pass through our server (`rust/src/github.rs`), because GitHub doesn't give them to
+web pages directly. They are not stored or logged. After that the browser talks to GitHub by itself. In the app, the same
+step happens on your own computer.
+
+If you run your own copy, register a [GitHub App](https://github.com/settings/apps/new) with read and write access to
+*Contents*, *Pull requests* and *Workflows*, no webhook, and *Enable Device Flow* ticked. Then start the server with
+`HELPERBOT_GITHUB_APP=<client id>:<name in its address>`. Both are public; there is no secret to keep. Without it the
+button isn't shown.
 
 ## How a scan works
 
@@ -91,8 +123,8 @@ The repaired copy, the report and the graphs are in `helperbot-harden-out`.
   databases. They are only counted; no name or number leaves the scanner. Whether the people are real can't be told.
 
 It reads the files as they are now and every older version, on **every branch**, including commit messages and
-files that were deleted. The website falls back to one branch, then to its latest 500 commits, if a project is too
-big to download (`HELPERBOT_HISTORY` sets a limit). Values are masked everywhere and are never tried against the
+files that were deleted. Without a connected account the website reads as many older versions as GitHub allows a visitor,
+and says how many that were. Values are masked everywhere and are never tried against the
 provider, so a listed key may already be dead. Keys that visitors are meant to have (a Firebase web key, Supabase's
 publishable key) are not counted as leaks.
 
@@ -101,31 +133,32 @@ rule that says `true`, Firebase rules that let everyone in, secrets whose name b
 (`NEXT_PUBLIC_`, `VITE_` and others), AI calls made from the visitor's browser, and published source maps. Each comes
 with the lines to add. They are never changed automatically, because closing a door can lock out the app's own users.
 
-What it can't do: recognise a password that looks like an ordinary word, a key format nobody has described, or data
-in pictures and PDF files. A clean result is a good sign, not a proof.
+What it can't do: read pictures and PDF files, be sure about a password that is an ordinary word, or find every one. A
+clean result is a good sign, not a proof.
 
 `tests/leaky.py` builds a project with 97 planted leaks and 27 harmless look-alikes, and checks that every leak is
 found without a false alarm. It was written along with the finder, so it guards against steps back rather than
-measuring accuracy. On real projects with labels made by people (CredData), on 81 repositories kept apart until the
-end: 19% more real credentials found than before this was added, with 37% fewer wrong alarms.
+measuring accuracy.
 
-### Real key or look-alike?
+### How accurate is it?
 
-A small model we trained ourselves (200 decision trees, about 160 KB, built into the program) judges
-loosely matched passwords and database addresses. If it thinks a value isn't real, that finding moves
-down the list and is labelled. It is never hidden, and provider key formats, private keys and `.env`
-files are never second-guessed. It runs locally: nothing is sent anywhere.
+Keys in the format of a known service are found by exact rules. For everything else a small model we trained ourselves
+(300 decision trees, 100 KB, built into the program) rates each value that has a telling name: how likely is it that a
+person would call this a real credential? It runs on your computer, and nothing is sent anywhere.
 
-On 81 repositories kept out of training (55 of them had something to judge, 248 candidates in all):
+Tested once, on 81 projects that were kept apart until the end, with labels made by people
+([CredData](https://github.com/Samsung/CredData)):
 
-| | Real keys kept at the top | False alarms moved down | Share at the top that is real |
-|---|---|---|---|
-| Without the model | 158 of 158 | 0 of 90 | 64% |
-| With the model | 155 of 158 (98%) | 49 of 90 (54%) | 79% |
+| | Version 1.1 | Now |
+|---|---|---|
+| Real passwords, keys and tokens found | 592 of 1,522 (39%) | 1,079 of 1,522 (71%) |
+| Of the values people had judged, how many it reports are real | 79% | 76% |
+| The same without those it marks as unlikely itself | 81% | 81% |
 
-"Real" means a person labelling the data thought it looked real; nobody tested whether it worked.
-Demo passwords that look like real ones still rank high. Labels come from Samsung's
-[CredData](https://github.com/Samsung/CredData); `rust/training/` rebuilds the model.
+No finder can reach 100% here, because the labels don't agree with each other: `password = "secret123"` counts as real in
+one file and as fake in the next. Plain id numbers, nonces and salts count as real there too; Helper Bot leaves them out on
+purpose, because they open nothing. "Real" means that a person thought so; nobody tried the keys out.
+`rust/training/` rebuilds the model and repeats the test.
 
 ## The assistant
 

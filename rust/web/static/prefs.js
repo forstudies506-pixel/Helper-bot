@@ -4,7 +4,7 @@
 const Prefs = (() => {
   const KEY = 'helperbot-prefs';
   const DEFAULTS = {
-    theme: 'ember', textSize: 'normal', headings: 'serif', motion: 'full', opening: 'always', backdrop: 'rich', glass: 'liquid', grid: true, graphs: true,
+    theme: 'ember', textSize: 'normal', headings: 'serif', motion: 'full', opening: 'always', backdrop: 'rich', glass: 'liquid', grid: true, graphs: true, order: 'steps',
     host: 'detect', confirm: 'ask', hideLow: false, notify: false,
     details: false,
     chat: true, model: 'auto', autoAI: false,

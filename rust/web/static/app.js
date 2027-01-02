@@ -232,6 +232,7 @@ function renderResult(j, saved) {
   renderScore(d);
   renderGet(j, d);
   renderNext(d);
+  arrange();
   renderCompare(d);
   Real.draw(j, d);
   renderLeaks(d);
@@ -327,6 +328,13 @@ const pullText = (d) => {
     ap.files.length ? `### Changed\n${ap.files.map((x) => `- \`${typeof x === 'string' ? x : x.file || x.path}\``).join('\n')}` : '', d.added.length ? `### Added\n${d.added.map((a) => `- \`${a.path}\`: ${a.title}`).join('\n')}` : '',
     ap.settings && ap.settings.length ? `### Before you start it\nSet these where your project runs: ${ap.settings.map((s) => `\`${s}\``).join(', ')}` : '', 'Please try it out before you accept it.'].filter(Boolean).join('\n\n');
 };
+
+// The results as they were before the steps: the buttons stand beside the score.
+function arrange() {
+  const steps = Prefs.get('order') !== 'score', home = steps ? $('next-get') : document.querySelector('.climb');
+  home.append($('download').parentElement, $('get-note'));
+  document.querySelector('.next').classList.toggle('hidden', !steps);
+}
 
 // Three steps at most, in the order that matters. Everything else on the page is there to look up.
 function renderNext(d) {
