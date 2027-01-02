@@ -644,7 +644,7 @@ pub fn reread(v: &serde_json::Value) -> Vec<Leak> {
     }).collect()
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Leaks { map: HashMap<String, Leak>, order: Vec<String>, others: HashMap<String, String>, unpacked: usize, /** Lines still to come of a key or certificate that is being read. */ block: u32 }
 
 const MAX_PLACES: usize = 5;
@@ -713,6 +713,36 @@ impl Leaks {
             for (i, l) in text.lines().enumerate() { for c in chunks(l) { p.line(i + 1, c); } }
             self.people(rel, &p, commit);
         }
+    }
+
+    /// A file too large to hold in memory, such as a copy of a database: a few megabytes at a time, cut between two lines.
+    fn large(&mut self, rel: &str, at: &Path) -> std::io::Result<()> {
+        use std::io::Read;
+        const PIECE: usize = 4 << 20;
+        // A key that stands across a cut in one endless line is found because the next piece starts a little earlier.
+        const AGAIN: usize = 4096;
+        let mut from = std::fs::File::open(at)?;
+        let (mut piece, mut before, mut people) = (Vec::with_capacity(PIECE + AGAIN), 0, crate::people::People::default());
+        let who = crate::people::worth_it(rel);
+        self.block = 0;
+        loop {
+            let held = piece.len();
+            let n = (&mut from).take((PIECE + AGAIN).saturating_sub(held) as u64).read_to_end(&mut piece)?;
+            if before == 0 && held == 0 && as_text(&piece).is_none() { return Ok(()); }
+            let end = if n == 0 { piece.len() } else { piece.iter().rposition(|b| *b == b'\n').map_or(piece.len(), |i| i + 1) };
+            let whole = end < piece.len() || piece.ends_with(b"\n");
+            let text = String::from_utf8_lossy(&piece[..end]).into_owned();
+            for (i, line) in text.lines().enumerate() {
+                self.line(rel, before + i + 1, line, None);
+                if who { for c in chunks(line) { people.line(before + i + 1, c); } }
+            }
+            self.across(rel, &text, before, None);
+            if n == 0 { break; }
+            before += text.matches('\n').count();
+            piece.drain(..if whole { end } else { end.saturating_sub(AGAIN) });
+        }
+        if who { self.people(rel, &people, None); }
+        Ok(())
     }
 
     /// Keys that only show when lines are read together. `before` is how many lines stand above `text`.
@@ -863,7 +893,7 @@ fn chunks(line: &str) -> Vec<&str> {
     }
 }
 
-const SKIP_EXT: &[&str] = &[".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".pdf", ".zip", ".gz", ".mp4", ".mp3", ".woff", ".woff2", ".ttf", ".otf", ".svg", ".wasm", ".lock"];
+const SKIP_EXT: &[&str] = &[".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".pdf", ".zip", ".gz", ".mp4", ".mp3", ".woff", ".woff2", ".ttf", ".otf", ".svg", ".wasm", ".lock", ".avif", ".bmp", ".heic", ".psd", ".eot", ".mov", ".m4v", ".webm", ".wav", ".ogg"];
 const SKIP_NAME: &[&str] = &["package-lock.json", "yarn.lock", "pnpm-lock.yaml", "poetry.lock", "Cargo.lock", "composer.lock", "go.sum"];
 
 fn worth_reading(rel: &str) -> bool {
@@ -874,9 +904,50 @@ fn worth_reading(rel: &str) -> bool {
 /// files and config of any extension, because that is where keys end up.
 /// `env_is_private` skips .env files (a working folder whose .gitignore keeps them out of git).
 pub fn scan_files(root: &str, env_is_private: bool, leaks: &mut Leaks) {
-    each_file(root, env_is_private, |rel, bytes| {
-        if crate::unpack::can(rel, bytes) { leaks.packed(rel, bytes, None); } else if let Some(t) = as_text(bytes) { leaks.file(rel, &t, None); }
-    });
+    for (rel, at, size) in openable(root, env_is_private) {
+        if is_lock(&rel) { if let Ok(b) = std::fs::read(&at) { leaks.file(&rel, &only_sign_ins(&String::from_utf8_lossy(&b)), None); } continue; }
+        if size > WHOLE && !crate::unpack::might(&rel) { let _ = leaks.large(&rel, &at); continue; }
+        let Ok(b) = std::fs::read(&at) else { continue };
+        if crate::unpack::can(&rel, &b) { leaks.packed(&rel, &b, None); } else if let Some(t) = as_text(&b) { leaks.file(&rel, &t, None); }
+    }
+}
+
+/// Files up to this size are read in one go, larger ones a piece at a time. GitHub takes none over 100 MB.
+const WHOLE: u64 = 5_000_000;
+const LARGEST: u64 = 200 << 20;
+
+/// Why a file is not opened.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Skip { Library, Private, Media, Pdf, Large }
+
+/// The one place that decides whether a file is opened, so that what we say about it is true.
+pub fn skip(rel: &str, size: u64, env_is_private: bool) -> Option<Skip> {
+    let ext = extension(rel);
+    if rel.split('/').any(|p| ["node_modules", ".git", "venv", ".venv"].contains(&p) || crate::scope::VENDORED.contains(&p)) { return Some(Skip::Library); }
+    if env_is_private && is_real_env(rel) { return Some(Skip::Private); }
+    if crate::unpack::might(rel) { return (size > crate::unpack::MOST).then_some(Skip::Large); }
+    if ext == ".pdf" { return Some(Skip::Pdf); }
+    if SKIP_EXT.contains(&ext.as_str()) && !is_lock(rel) { return Some(Skip::Media); }
+    (size > LARGEST).then_some(Skip::Large)
+}
+
+/// Every file that is opened: its name, where it is and how large.
+fn openable(root: &str, env_is_private: bool) -> impl Iterator<Item = (String, std::path::PathBuf, u64)> + '_ {
+    walkdir::WalkDir::new(root).sort_by_file_name().into_iter()
+        .filter_entry(|e| e.depth() == 0 || !["node_modules", ".git", "venv", ".venv", "helperbot-out", "helperbot-hardening"].contains(&e.file_name().to_string_lossy().as_ref()))
+        .flatten().filter(|e| e.file_type().is_file()).filter_map(move |e| {
+            let (rel, size) = (e.path().strip_prefix(root).ok()?.to_string_lossy().replace('\\', "/"), e.metadata().ok()?.len());
+            skip(&rel, size, env_is_private).is_none().then(|| (rel, e.into_path(), size))
+        })
+}
+
+fn is_lock(rel: &str) -> bool { SKIP_NAME.contains(&basename(rel)) || extension(rel) == ".lock" }
+
+/// Lists of installed versions are long and full of checksums. The one secret they pick up is the sign-in of a private
+/// package store, written into an address. Everything else becomes an empty line, so the line numbers stay right.
+fn only_sign_ins(text: &str) -> String {
+    let has = |l: &str| l.split_once("://").is_some_and(|(_, r)| { let host = r.split(['/', '"', '\'', ' ', '?', '#']).next().unwrap_or(""); host.contains('@') && host.contains(':') });
+    text.lines().map(|l| if has(l) { l } else { "" }).collect::<Vec<_>>().join("\n")
 }
 
 fn as_text(bytes: &[u8]) -> Option<std::borrow::Cow<'_, str>> {
@@ -886,16 +957,9 @@ fn as_text(bytes: &[u8]) -> Option<std::borrow::Cow<'_, str>> {
 }
 
 fn each_file(root: &str, env_is_private: bool, mut f: impl FnMut(&str, &[u8])) {
-    let base = Path::new(root);
-    let walk = walkdir::WalkDir::new(root).sort_by_file_name().into_iter()
-        .filter_entry(|e| e.depth() == 0 || !["node_modules", ".git", "venv", ".venv", "helperbot-out", "helperbot-hardening"].contains(&e.file_name().to_string_lossy().as_ref()));
-    for e in walk.flatten() {
-        if !e.file_type().is_file() { continue; }
-        let rel = match e.path().strip_prefix(base) { Ok(r) => r.to_string_lossy().replace('\\', "/"), Err(_) => continue };
-        let packed = crate::unpack::might(&rel);
-        if !(packed || worth_reading(&rel)) || (env_is_private && is_real_env(&rel)) { continue; }
-        if e.metadata().map(|m| m.len() > if packed { crate::unpack::MOST } else { 5_000_000 }).unwrap_or(true) { continue; }
-        if let Ok(b) = std::fs::read(e.path()) { f(&rel, &b); }
+    for (rel, at, size) in openable(root, env_is_private).filter(|x| !is_lock(&x.0)) {
+        if size > WHOLE && !crate::unpack::might(&rel) { continue; }
+        if let Ok(b) = std::fs::read(at) { f(&rel, &b); }
     }
 }
 
@@ -917,6 +981,14 @@ pub fn scan_texts<'a>(files: impl Iterator<Item = (&'a String, &'a String)>, env
         if !worth_reading(rel) || (env_is_private && is_real_env(rel)) { continue; }
         leaks.file(rel, text, None);
     }
+}
+
+/// Would this file of ours hold one of these keys? If nobody has looked for keys yet, any key that looks real counts.
+pub fn carries(rel: &str, text: &str, known: &[Leak]) -> bool {
+    let mut l = Leaks::default();
+    l.file(rel, text, None);
+    let mine: std::collections::HashSet<&str> = known.iter().filter(|k| k.kind == "key").map(|k| k.fingerprint.as_str()).collect();
+    l.finish().iter().any(|l| l.kind == "key" && if known.is_empty() { !l.likely_fake } else { mine.contains(l.fingerprint.as_str()) })
 }
 
 /// One finding, for measuring: where it is and what was said about it, never its value.

@@ -410,6 +410,7 @@ fn run_detect(jobs: Jobs, id: String, spec: Spec) {
     let mut found = secrets::Leaks::default();
     // In a fresh clone any .env was committed, whatever .gitignore says. In someone's own folder it may be private.
     secrets::scan_files(&src_str, spec.folder.is_some() && crate::scan::gitignored_env(&src_str), &mut found);
+    p.today = Some(found.clone().finish());
     let old = spec.folder.as_ref().map(|f| f.to_string_lossy().into_owned()).unwrap_or(src_str.clone());
     p.history = secrets::scan_history(&old, Duration::from_secs(env_usize("HELPERBOT_HISTORY_SECONDS", 1200) as u64), &mut found);
     if p.history.commits == 0 {
@@ -971,7 +972,7 @@ fn download(req: tiny_http::Request, jobs: &Jobs, id: &str, applied: bool) {
         let map = lock(&jobs);
         match map.get(id) {
             Some(j) if j.status == "done" && applied && j.applied.is_some() => (j.applied.clone().unwrap(), j.zip_name.replace("-helperbot.zip", "-helperbot-applied.zip")),
-            Some(j) if j.status == "done" && !applied && j.zip.is_some() => (j.zip.clone().unwrap(), j.zip_name.clone()),
+            Some(j) if j.status == "done" && !applied && j.zip.is_some() => (j.zip.clone().unwrap(), if j.applied.is_some() { j.zip_name.replace("-helperbot.zip", "-helperbot-added-files.zip") } else { j.zip_name.clone() }),
             _ => return respond(req, json_resp(404, json!({"error": "not ready"}))),
         }
     };
@@ -1004,6 +1005,16 @@ pub fn serve(addr: &str) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Folders of scans that nobody knows any more, because the program was ended in the middle of one.
+fn left_over(work: &Path, jobs: &Jobs, after: u64) {
+    for e in std::fs::read_dir(work).into_iter().flatten().flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let Some(id) = name.strip_prefix("job-") else { continue };
+        let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|t| t.as_secs() > after);
+        if old && !lock(jobs).contains_key(id) { let _ = std::fs::remove_dir_all(e.path()); }
+    }
+}
+
 /// Answer whatever comes in, for good.
 pub fn run(server: Server, work: PathBuf, store: Option<Arc<store::Store>>) {
     let jobs: Jobs = Arc::new(Mutex::new(HashMap::new()));
@@ -1016,7 +1027,9 @@ pub fn run(server: Server, work: PathBuf, store: Option<Arc<store::Store>>) {
         let recent = recent.clone();
         let gate = gate.clone();
         let ttl = limits().job_ttl;
+        let work = work.clone();
         std::thread::spawn(move || loop {
+            left_over(&work, &jobs, ttl.min(24 * 3600));
             std::thread::sleep(Duration::from_secs(60));
             gate.forget();
             // Who was here is forgotten after an hour, not just ignored.

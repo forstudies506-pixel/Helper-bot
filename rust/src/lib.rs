@@ -4,6 +4,7 @@ pub mod accuracy;
 pub mod app;
 pub mod assistant;
 pub mod doors;
+pub mod coverage;
 pub mod engine;
 pub mod fixers;
 pub mod graph;

@@ -47,7 +47,7 @@ fn run(which: i32, s: &mut State) -> Result<Value, String> {
             Ok(json!({"page": page.is_some(), "clone": live::fetched(&s.p.src, page.is_some())}))
         }
         // Read every file for keys and personal data.
-        8 => { secrets::scan_files(&s.p.src.to_string_lossy(), false, &mut s.leaks); Ok(Value::Null) }
+        8 => { secrets::scan_files(&s.p.src.to_string_lossy(), false, &mut s.leaks); s.p.today = Some(s.leaks.clone().finish()); Ok(Value::Null) }
         // A piece of the history, in the words of `git log -p`, with the branches of commits that only live on another one.
         2 => {
             for (c, b) in q["branches"].as_object().into_iter().flatten() { secrets::on_branch(&mut s.leaks, c, b.as_str().unwrap_or("")); }
@@ -70,7 +70,7 @@ fn run(which: i32, s: &mut State) -> Result<Value, String> {
             s.p.leaks = leaks.finish();
             tell("leaks", live::leaks(&s.p.src, &s.p.leaks, s.p.history.commits));
             // With this, a new engine can go on from here. It holds no key, only masked ones.
-            Ok(json!({"detection": engine::recognise(&s.p), "kept": {"project": {"name": s.p.name, "display": s.p.display, "url": s.p.url, "branch": s.p.branch, "sha": s.p.sha}, "leaks": s.p.leaks, "history": s.p.history}}))
+            Ok(json!({"detection": engine::recognise(&s.p), "kept": {"project": {"name": s.p.name, "display": s.p.display, "url": s.p.url, "branch": s.p.branch, "sha": s.p.sha}, "leaks": s.p.leaks, "today": s.p.today, "history": s.p.history}}))
         }
         // Go on from what an earlier engine found out.
         7 => {
@@ -78,7 +78,7 @@ fn run(which: i32, s: &mut State) -> Result<Value, String> {
             let (p, base) = (&q["project"], PathBuf::from("/w"));
             let name = word(p, "name");
             s.p = Project { src: base.join("src").join(&name), base, display: word(p, "display"), url: word(p, "url"), branch: word(p, "branch"), sha: word(p, "sha"), name,
-                leaks: secrets::reread(&q["leaks"]), history: serde_json::from_value(q["history"].clone()).unwrap_or_default(), ..Default::default() };
+                leaks: secrets::reread(&q["leaks"]), today: q["today"].is_array().then(|| secrets::reread(&q["today"])), history: serde_json::from_value(q["history"].clone()).unwrap_or_default(), ..Default::default() };
             Ok(Value::Null)
         }
         5 => {

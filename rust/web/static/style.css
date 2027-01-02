@@ -589,6 +589,23 @@ section.how{padding:60px 0 20px;max-width:1080px}
 .compare .ba-panel h3{font-size:1.12rem;font-weight:600}
 @media (max-width:760px){.compare{padding:20px 18px 24px}}
 
+/* every check, in order */
+.gates{list-style:none;margin:16px 0 0;padding:0;max-width:72ch}
+.gates li{position:relative;padding:0 0 16px 34px;border:0;background:none;border-radius:0;display:block}
+.gates li::before{content:"";position:absolute;left:0;top:1px;width:20px;height:20px;border-radius:50%;background:var(--accent)}
+.gates li::after{content:"";position:absolute;left:6.5px;top:6px;width:7px;height:4px;border:solid var(--accent-ink);border-width:0 0 2px 2px;transform:rotate(-45deg)}
+.gates li.open::before{background:none;border:2px dashed var(--ink-faint);width:16px;height:16px}
+.gates li.open::after{display:none}
+.gates b{color:var(--ink);font-weight:600}
+.gates p{margin:2px 0 0;font-size:14.5px;color:var(--ink-soft)}
+.gate-open{margin-left:10px;font-weight:400;font-size:13px;color:var(--ink-soft)}
+.cover{max-width:72ch;font-size:14.5px;color:var(--ink-soft);border-top:1px solid var(--line);padding-top:14px}
+.cover p{margin:0 0 6px;color:var(--ink);font-weight:600}
+.cover ul{margin:0;padding-left:18px}
+.cover li{display:list-item;border:0;padding:3px 0;background:none;overflow-wrap:anywhere}
+.cover code{font-family:var(--mono);font-size:12.5px;color:var(--ink)}
+.used{font-size:14.5px;color:var(--ink-soft)}
+
 /* the second look: how sure we are, and why */
 .sure-bar{display:flex;gap:3px;height:12px;margin:14px 0 10px;max-width:640px}
 .sure-bar i{min-width:8px;border-radius:4px;background:var(--dot)}

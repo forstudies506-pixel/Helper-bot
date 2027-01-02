@@ -300,6 +300,15 @@ fn a_key_in_a_browser_script_is_not_moved_to_a_server_setting() {
     assert_eq!(r.applied["lib/mail.js"], "module.exports = { user: 'jo', password: process.env.PASSWORD };\n");
     assert!(r.check.rounds == 2 && r.report_md.contains("Taken back"));
     assert!(!r.report_md.contains(key));
+    // Nothing we write ourselves holds a copy of the password: not the report, and not the patch with its old lines.
+    for f in walk(&r.target).into_iter().filter(|f| f != "public/app.js" && f != "lib/mail.js") { assert!(!fs::read_to_string(Path::new(&r.target).join(&f)).unwrap_or_default().contains(key), "{f}"); }
+    assert!(r.report_md.contains("Not in that file: the changes to `lib/mail.js`") || r.patch_rel.is_none());
+}
+
+fn walk(root: &str) -> Vec<String> {
+    let (mut all, mut next) = (vec![], vec![Path::new(root).to_path_buf()]);
+    while let Some(d) = next.pop() { for e in fs::read_dir(d).unwrap().flatten() { if e.path().is_dir() { next.push(e.path()); } else { all.push(e.path().strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/")); } } }
+    all
 }
 
 #[test]

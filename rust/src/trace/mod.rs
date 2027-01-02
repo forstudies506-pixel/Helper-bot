@@ -37,6 +37,8 @@ pub struct Blind {
     pub too_big: usize,
     /// Ran out of time before following everything.
     pub cut_short: bool,
+    /// Which files were read at all, and why the others weren't.
+    pub cover: crate::coverage::Coverage,
 }
 
 struct Out { raws: HashMap<(String, usize), engine::Raw>, hits: Vec<(Bad, String, usize, Vec<Step>, bool, &'static str)>, spots: HashMap<(String, usize, Bad), (u8, Callers)>, text: HashSet<usize>, covered: HashSet<String>, late: bool }

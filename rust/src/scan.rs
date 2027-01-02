@@ -40,13 +40,24 @@ pub fn worth_scanning(rel: &str) -> bool {
     !SKIP_FILES.contains(&name) && !name.ends_with(".min.js") && (TEXT_EXT.contains(&extension(name).as_str()) || is_env_file(name) || name == ".gitignore" || is_dockerfile(name))
 }
 
+/// Folders that usually hold what a tool has built from the files next to them.
+const BUILT: &[&str] = &["dist", "build"];
+const SOURCE: &[&str] = &[".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".py", ".php", ".html", ".htm", ".rb", ".go", ".java", ".kt", ".cs", ".vue", ".svelte"];
+
 pub fn iter_files(root: &str) -> Vec<String> {
+    let files = walk_files(root, &[]);
+    if files.iter().any(|f| SOURCE.contains(&extension(f).as_str())) { return files; }
+    // Someone who uploaded only the finished site has nothing else to look at.
+    walk_files(root, BUILT)
+}
+
+fn walk_files(root: &str, also: &[&str]) -> Vec<String> {
     let root_path = Path::new(root);
     let mut files = Vec::new();
     let walker = WalkDir::new(root).sort_by_file_name().into_iter().filter_entry(|e| {
         if e.depth() > 0 && e.file_type().is_dir() {
             let n = e.file_name().to_string_lossy();
-            return !SKIP_DIRS.contains(&n.as_ref()) && !crate::scope::VENDORED.contains(&n.as_ref());
+            return (!SKIP_DIRS.contains(&n.as_ref()) || also.contains(&n.as_ref())) && !crate::scope::VENDORED.contains(&n.as_ref());
         }
         true
     });
@@ -134,35 +145,7 @@ impl Maybe {
     }
 }
 
-/// The same pattern without its look-around conditions and back-references. It matches everything the
-/// real one does and a little more, which is all a first pass needs.
-fn loose(p: &str) -> String {
-    let b = p.as_bytes();
-    let mut out = String::new();
-    let (mut i, mut class) = (0, false);
-    while i < b.len() {
-        if b[i] == b'\\' && i + 1 < b.len() {
-            // Word edges go too: with them the first pass is many times slower on text that isn't English.
-            if !class && b[i + 1].is_ascii_digit() { out += ".*"; } else if !class && b[i + 1] == b'b' {} else { out.push_str(&p[i..i + 2]); }
-            i += 2;
-            continue;
-        }
-        if class { if b[i] == b']' { class = false; } }
-        else if b[i] == b'[' { class = true; }
-        else if ["(?!", "(?=", "(?<!", "(?<="].iter().any(|l| p[i..].starts_with(l)) {
-            let (mut depth, mut inner) = (0, false);
-            while i < b.len() {
-                match b[i] { b'\\' => i += 1, b'[' if !inner => inner = true, b']' if inner => inner = false, b'(' if !inner => depth += 1, b')' if !inner => { depth -= 1; if depth == 0 { i += 1; break; } } _ => {} }
-                i += 1;
-            }
-            continue;
-        }
-        let n = p[i..].chars().next().map_or(1, char::len_utf8);
-        out.push_str(&p[i..i + n]);
-        i += n;
-    }
-    out
-}
+fn loose(p: &str) -> String { crate::util::loose(p, ".*") }
 
 fn compiled() -> Compiled {
     let code: Vec<_> = code_rules()
@@ -611,7 +594,10 @@ pub fn again(root: &str, texts: &HashMap<String, String>, new: &std::collections
 /// Rules whose answer can change when files are added next to a file, rather than in it.
 pub fn looks_around(rule: &str) -> bool { ["PRJ-", "TH-", "OPEN-", "EXPOSED-FILE", "SEC-ENV-COMMITTED"].iter().any(|p| rule.starts_with(p)) }
 
-pub fn scan(root: &str) -> ScanResult {
+pub fn scan(root: &str) -> ScanResult { scan_with(root, None) }
+
+/// `found` is what a search for keys in these files brought up already, so it isn't done a second time.
+pub fn scan_with(root: &str, found: Option<Vec<crate::secrets::Leak>>) -> ScanResult {
     let root = crate::util::real(root)
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_else(|_| root.to_string());
@@ -635,9 +621,8 @@ pub fn scan(root: &str) -> ScanResult {
     let login = findings.iter().chain(&open).any(|f| matches!(f.rule.as_str(), "PRJ-NO-RATELIMIT" | "TH-LOGIN-NO-LIMIT"));
     findings.extend(open.into_iter().filter(|f| !(login && f.rule == "TH-PUBLIC-NO-LIMIT")));
     // Provider keys in any file, including bundles and key files the code rules don't read.
-    let mut leaks = crate::secrets::Leaks::default();
-    crate::secrets::scan_files(&root, env_ignored, &mut leaks);
-    let more = crate::secrets::to_findings(&leaks.finish(), &findings);
+    let found = found.unwrap_or_else(|| { let mut l = crate::secrets::Leaks::default(); crate::secrets::scan_files(&root, env_ignored, &mut l); l.finish() });
+    let more = crate::secrets::to_findings(&found, &findings);
     findings.extend(more);
     // A key file whose contents were recognised is already reported with its line; don't list it twice.
     let read: std::collections::HashSet<String> = findings.iter().filter(|f| f.rule.starts_with("SEC-") && f.line > 0).map(|f| f.file.clone()).collect();

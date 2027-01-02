@@ -16,6 +16,8 @@ function showView(first) {
   if (h) h.focus({ preventScroll: true });
 }
 addEventListener('hashchange', showView);
+// It changes with every scan, so it is counted when someone looks.
+addEventListener('hashchange', () => { const u = location.hash === '#settings' && document.querySelector('.used'); if (u) u.count(); });
 
 /* ---- colours: the new look spreads out in a circle from where you clicked ---- */
 function changeColours(to, e) {
@@ -303,6 +305,18 @@ async function settingsList() {
       ['Save downloads to my folder', 'The repaired copy goes straight there after each scan.', flip('zips')],
       ...(APP.on || Mine.can() ? [] : [['Delete our copy straight away', 'As soon as your files are in your folder. Otherwise it is deleted after about an hour.', flip('dropCopy')]]),
       ['Backup', 'One file with all of your projects.', button('Download', 'linkish', exportAll), button('Add from a backup', 'linkish', importAll)],
+      ['Space used in this browser', 'The downloads of your last projects, 300 MB at most, and older versions that were read from GitHub. Your projects and chats stay when you free it up.', (() => {
+        const t = el('span', 'used');
+        t.count = () => Saved.files.used().then((u) => { t.textContent = u.bytes || u.versions ? `${size(u.bytes)}${u.versions ? ` and ${plural(u.versions, 'older version')}` : ''}` : 'Nothing'; }).catch(() => {});
+        t.count();
+        return t;
+      })(), button('Free up', 'linkish', async (e) => {
+        const b = e.currentTarget;
+        b.disabled = true;
+        await Saved.files.clear().catch(() => {});
+        b.textContent = 'Done';
+        document.querySelector('.used').count();
+      })],
       ['Delete everything here', 'Projects, chats and settings in this browser. Files in your own folder stay.', button('Delete', 'linkish danger', async (e) => {
         const b = e.currentTarget;
         if (b.dataset.sure !== '1') { b.dataset.sure = '1'; b.textContent = 'Really delete everything?'; setTimeout(() => { b.dataset.sure = ''; b.textContent = 'Delete'; }, 5000); return; }

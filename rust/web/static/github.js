@@ -31,7 +31,7 @@ const Mine = (() => {
   const free = () => { urls.forEach((u) => URL.revokeObjectURL(u)); urls = []; };
   const counted = { list: (c) => `Listing the older versions: ${c.got.toLocaleString()} so far.`, files: (c) => `Getting your files from GitHub: ${c.got.toLocaleString()} of ${c.of.toLocaleString()}.`, commits: (c) => `Reading older versions: ${c.got.toLocaleString()} of ${c.of.toLocaleString()}.` };
   // What the page shows for finished files, from this scan or an earlier one.
-  const files = (f) => { free(); return { download: link(f.zip), download_applied: f.applied ? link(f.applied) : undefined, names: [f.name, f.name.replace(/-helperbot\.zip$/, '-helperbot-applied.zip')], files: f }; };
+  const files = (f) => { free(); return { download: link(f.zip), download_applied: f.applied ? link(f.applied) : undefined, names: [f.applied ? f.name.replace(/-helperbot\.zip$/, '-helperbot-added-files.zip') : f.name, f.name.replace(/-helperbot\.zip$/, '-helperbot-applied.zip')], files: f }; };
   function heard(me, m) {
     if (me !== job) return;
     if (m.stage) me.stage = m.stage;

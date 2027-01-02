@@ -6,7 +6,7 @@ what Helper Bot finds.
 Every key and every person in it is invented when this runs. Nothing here works anywhere, and no key is written in
 this file, so nobody's scanner (GitHub's included) mistakes it for a leak.
 """
-import base64, io, json, os, pathlib, random, shutil, sqlite3, string, subprocess, sys, tempfile, zipfile
+import base64, gzip, io, json, os, pathlib, random, shutil, sqlite3, string, subprocess, sys, tarfile, tempfile, zipfile
 
 R = random.Random(7)
 AN, HEX, LOW = string.ascii_letters + string.digits, "0123456789abcdef", string.ascii_lowercase + string.digits
@@ -158,6 +158,7 @@ fine("AI tool without a key", "ok/.mcp.json", json.dumps({"mcpServers": {"db": {
 fine("table of key beginnings", "src/ok/hints.py", "STARTS = (" + ", ".join(f'("{a}", "SEC-{n}")' for a, n in [("AQ.", "GEMINI"), ("xai-", "GROK"), ("sk-", "OPENAI"), ("pplx-", "PERPLEXITY"), ("gsk_", "GROQ"), ("nvapi-", "NVIDIA"), ("r8_", "REPLICATE"), ("hf_", "HUGGINGFACE")]) + ")")
 fine("password rule", "src/ok/rule.ts", "export const passwordPattern = /^(?=.*[A-Z])(?=.*[0-9]).{8,}$/; const tokenType = 'Bearer'; const passwordMinLength = 12;")
 fine("translated", "locales/de.yml", "login:\n  password: Passwort\n  token: Zugangscode\n  secret: Geheimnis")
+fine("lock file", "ok3/package-lock.json", json.dumps({"packages": {f"node_modules/p{i}": {"resolved": f"https://registry.npmjs.org/p{i}/-/p{i}-1.0.{i}.tgz", "integrity": "sha512-" + base64.b64encode(R.randbytes(64)).decode()} for i in range(80)}}, indent=2))
 fine("workflow", ".github/workflows/ci.yml", "env:\n  API_TOKEN: ${{ secrets.API_TOKEN }}\n  password: ${{ secrets.PW }}")
 
 
@@ -178,11 +179,31 @@ def zip_bytes(files):
     return b.getvalue()
 
 
+def tar_bytes(files, how):
+    b = io.BytesIO()
+    with tarfile.open(fileobj=b, mode="w:" + how) as t:
+        for n, x in files.items():
+            i = tarfile.TarInfo(n); i.size = len(x); t.addfile(i, io.BytesIO(x.encode()))
+    return b.getvalue()
+
+
+dump = "insert into users (id, name, email, phone) values\n" + ",\n".join(f"({p['id']}, '{p['name']}', '{p['email']}', '{p['phone']}')" for p in people) + ";\n"
+# Too large to read in one go: a copy of a database, and a built page on one endless line with a key across the place where it is cut.
+rows = "".join(f"insert into visits values ({i}, 'page {i % 97}', {i * 7});\n" for i in range(230_000))
+line = "var a=" + json.dumps("lorem ipsum dolor " * 260_000)
+cut = (4 << 20) + 4096
+line = line[:cut - 20] + f'";var k="{openai()}";var b="' + line[cut:] + line[:2_000_000].replace('"', "")
 sheet = '<?xml version="1.0"?><sst>' + "".join(f"<si><t>{p['name']}</t></si><si><t>{p['email']}</t></si><si><t>{p['phone']}</t></si>" for p in people) + "</sst>"
 BINARY = {
     "prisma/dev.db": ("people in a database file", sqlite_bytes()),
     "project-backup.zip": ("key inside a zip", zip_bytes({"shop/.env": f"OPENAI_API_KEY={openai()}\n", "shop/index.js": "console.log(1)"})),
     "Customers.xlsx": ("people in a spreadsheet", zip_bytes({"[Content_Types].xml": "<Types/>", "xl/sharedStrings.xml": sheet, "xl/worksheets/sheet1.xml": "<worksheet/>"})),
+    "backup/users.sql.gz": ("people in a packed database copy", gzip.compress(dump.encode())),
+    "old-site.tar.gz": ("key inside a tar.gz", tar_bytes({"site/index.js": "console.log(1)", "site/.env": f"OPENAI_API_KEY={openai()}\n"}, "gz")),
+    "old-site.tar": ("key inside a tar", tar_bytes({"site/app.js": f'const key = "{openai()}";\n'}, "")),
+    "backup/visits.sql": ("key at the end of a file of 11 MB", (rows + f"-- {openai()}\n").encode()),
+    "public/all.js": ("key in the middle of a line of 6 MB", line.encode()),
+    "ok2/package-lock.json": ("sign-in of a private package store in a lock file", json.dumps({"packages": {"node_modules/ours": {"resolved": f"https://deploy:{password()}@npm.acme-shop.com/ours/-/ours-1.0.0.tgz", "integrity": "sha512-" + base64.b64encode(R.randbytes(64)).decode()}}}, indent=2).encode()),
 }
 # ---- only in the past, or beside the main line
 OLD = {"deleted .env": (".env.production", f"DB_PASSWORD={password()}\n"), "deleted customer list": ("tmp/export.csv", csv(people) + "\n")}

@@ -3,18 +3,77 @@ use fancy_regex::Regex;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
-static CACHE: OnceLock<Mutex<HashMap<String, Arc<Regex>>>> = OnceLock::new();
+static CACHE: OnceLock<Mutex<HashMap<String, Arc<Rx>>>> = OnceLock::new();
 
 /// Compile a pattern once and reuse it for the rest of the process.
-pub fn rx(pattern: &str) -> Arc<Regex> {
+pub fn rx(pattern: &str) -> Arc<Rx> {
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     let mut map = cache.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(r) = map.get(pattern) {
         return r.clone();
     }
-    let compiled = Arc::new(Regex::new(pattern).unwrap_or_else(|e| panic!("bad pattern {pattern:?}: {e}")));
+    let compiled = Arc::new(Rx { real: Regex::new(pattern).unwrap_or_else(|e| panic!("bad pattern {pattern:?}: {e}")), first: OnceLock::new(), seen: Default::default() });
     map.insert(pattern.to_string(), compiled.clone());
     compiled
+}
+
+/// A pattern with a quick first look for long texts and for many short ones. Conditions such as "not followed by" and the edges of words make a
+/// search many times slower, and most files hold nothing that could match even without them.
+pub struct Rx { real: Regex, first: OnceLock<Option<regex::Regex>>, seen: std::sync::atomic::AtomicUsize }
+
+impl std::ops::Deref for Rx { type Target = Regex; fn deref(&self) -> &Regex { &self.real } }
+
+impl Rx {
+    /// The text, or nothing at all if it can't hold a match.
+    fn worth<'t>(&self, text: &'t str) -> &'t str {
+        // Getting the first look ready takes a moment too, so it starts when a pattern has had some work to do.
+        if text.len() < 400 && self.seen.fetch_add(text.len(), std::sync::atomic::Ordering::Relaxed) < 20_000 { return text; }
+        let first = self.first.get_or_init(|| {
+            let p = self.real.as_str();
+            if !["\\b", "(?!", "(?=", "(?<!", "(?<="].iter().any(|s| p.contains(s)) && !(1..=9).any(|n| p.contains(&format!("\\{n}"))) { return None; }
+            // A pattern that matches nothing at all would match in an empty text too.
+            regex::Regex::new(&loose(p, "(?s:.*)")).ok().filter(|r| !r.is_match(""))
+        });
+        if first.as_ref().is_some_and(|f| !f.is_match(text)) { "" } else { text }
+    }
+    #[allow(clippy::result_large_err)]
+    pub fn is_match(&self, text: &str) -> fancy_regex::Result<bool> { let t = self.worth(text); if t.is_empty() && !text.is_empty() { return Ok(false); } self.real.is_match(t) }
+    #[allow(clippy::result_large_err)]
+    pub fn captures<'t>(&self, text: &'t str) -> fancy_regex::Result<Option<fancy_regex::Captures<'t>>> { let t = self.worth(text); if t.is_empty() && !text.is_empty() { return Ok(None); } self.real.captures(t) }
+    #[allow(clippy::result_large_err)]
+    pub fn find<'t>(&self, text: &'t str) -> fancy_regex::Result<Option<fancy_regex::Match<'t>>> { let t = self.worth(text); if t.is_empty() && !text.is_empty() { return Ok(None); } self.real.find(t) }
+    pub fn find_iter<'r, 't>(&'r self, text: &'t str) -> fancy_regex::Matches<'r, 't> { self.real.find_iter(self.worth(text)) }
+    pub fn captures_iter<'r, 't>(&'r self, text: &'t str) -> fancy_regex::CaptureMatches<'r, 't> { self.real.captures_iter(self.worth(text)) }
+}
+
+/// The same pattern without its look-around conditions, word edges and back-references. It matches everything the
+/// real one does and a little more, which is all a first look needs. `back` stands for what a back-reference repeats.
+pub fn loose(p: &str, back: &str) -> String {
+    let b = p.as_bytes();
+    let mut out = String::new();
+    let (mut i, mut class) = (0, false);
+    while i < b.len() {
+        if b[i] == b'\\' && i + 1 < b.len() {
+            // Word edges go too: with them the first pass is many times slower on text that isn't English.
+            if !class && b[i + 1].is_ascii_digit() { out += back; } else if !class && b[i + 1] == b'b' {} else { out.push_str(&p[i..i + 2]); }
+            i += 2;
+            continue;
+        }
+        if class { if b[i] == b']' { class = false; } }
+        else if b[i] == b'[' { class = true; }
+        else if ["(?!", "(?=", "(?<!", "(?<="].iter().any(|l| p[i..].starts_with(l)) {
+            let (mut depth, mut inner) = (0, false);
+            while i < b.len() {
+                match b[i] { b'\\' => i += 1, b'[' if !inner => inner = true, b']' if inner => inner = false, b'(' if !inner => depth += 1, b')' if !inner => { depth -= 1; if depth == 0 { i += 1; break; } } _ => {} }
+                i += 1;
+            }
+            continue;
+        }
+        let n = p[i..].chars().next().map_or(1, char::len_utf8);
+        out.push_str(&p[i..i + n]);
+        i += n;
+    }
+    out
 }
 
 /// Start another program. On Windows each one would flash a black window when the app itself has none.

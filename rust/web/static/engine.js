@@ -374,6 +374,8 @@ async function history(hub, p, feed, old, tell) {
     if (++did % 10 === 0 || did === work.length) tell('commits', { got: did, of: work.length });
   });
   flush(true);
+  // What was read of other projects long ago makes room.
+  if (cache) { const all = await cache.keys(); for (const r of all.slice(0, Math.max(0, all.length - 5000))) await cache.delete(r); }
   // Zips, spreadsheets and databases that were deleted later. The ones that are still there were read with the other files.
   const today = new Set(p.files.map((f) => f.path));
   for (const [sha, date, file] of closed.filter((c) => !today.has(c[2])).slice(0, 200)) { let b = null; try { b = await raw(hub, p, sha, file); } catch { complete = false; } old({ sha, date, file }, b && b.length < 40e6 ? b : null); }
@@ -381,7 +383,7 @@ async function history(hub, p, feed, old, tell) {
 }
 // What one commit changed. GitHub gives big ones only file by file.
 async function changes(hub, home, c, had, key, cache) {
-  if (had) return had.text();
+  if (had) return (had.headers.get('x-packed') ? new Response(had.body.pipeThrough(new DecompressionStream('gzip'))) : had).text();
   let diff;
   try { diff = await (await hub.ask(`${home}/commits/${c.sha}`, { accept: DIFF })).text(); } catch (e) {
     if (e.status !== 406 && e.status !== 422 && !(e.status >= 500)) throw e;
@@ -392,7 +394,8 @@ async function changes(hub, home, c, had, key, cache) {
       if ((v.files || []).length < 100) break;
     }
   }
-  if (cache && diff.length < 300e3 && --hub.store >= 0) cache.put(key, new Response(diff)).catch(() => {});
+  // Packed, they take about a fifth of the space.
+  if (cache && diff.length < 300e3 && --hub.store >= 0) cache.put(key, globalThis.CompressionStream ? new Response(new Response(diff).body.pipeThrough(new CompressionStream('gzip')), { headers: { 'x-packed': 'gzip' } }) : new Response(diff)).catch(() => {});
   return diff;
 }
 

@@ -438,8 +438,10 @@ pub struct ThreatResult {
     pub scan: ScanResult,
 }
 
-pub fn analyse(root: &str) -> ThreatResult {
-    let base: ScanResult = scan::scan(root);
+pub fn analyse(root: &str) -> ThreatResult { analyse_with(root, None) }
+
+pub fn analyse_with(root: &str, found: Option<Vec<crate::secrets::Leak>>) -> ThreatResult {
+    let base: ScanResult = scan::scan_with(root, found);
     let files = scan::iter_files(&base.root);
     let texts: HashMap<String, String> = files.iter().map(|f| (f.clone(), scan::read_text(&base.root, f))).collect();
     let eps = find_entry_points(&files, &texts);

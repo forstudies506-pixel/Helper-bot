@@ -685,6 +685,8 @@ pub struct HardenResult {
     pub checked: usize,
     pub changed: Vec<String>,
     pub original_untouched: bool,
+    /// Fingerprints of every file at the end: of the original, and of the copy.
+    pub prints: (BTreeMap<String, String>, BTreeMap<String, String>),
     pub patch: Option<String>,
     pub patch_rel: Option<String>,
     pub patch_guard_passed: bool,
@@ -927,7 +929,8 @@ pub fn run_without(project: &str, out: Option<&str>, in_place: bool, profile_ove
         crate::util::real(&t).map(|p| p.to_string_lossy().into_owned()).unwrap_or(t)
     };
 
-    let before = snapshot(&target);
+    // A copy has to be what the original was; what isn't copied on purpose isn't compared.
+    let before = if in_place { original_before.clone() } else { original_before.iter().filter(|(f, _)| Path::new(&target).join(f).exists()).map(|(f, p)| (f.clone(), p.clone())).collect() };
     let res = scanned.cloned().unwrap_or_else(|| scan::scan(&target));
     let mut findings = res.findings.clone();
     let files = scan::iter_files(&target);
@@ -1062,8 +1065,18 @@ pub fn run_without(project: &str, out: Option<&str>, in_place: bool, profile_ove
         };
 
         let report_rel = free_name(&target, &format!("{OUT}/REPORT.md"));
+        // A patch shows the old lines next to the new ones. For a repair that takes a password out of the code, that would be
+        // one more copy of the password, in a file that people put into their project.
+        let (mut patch, mut secret) = (patch, vec![]);
+        if crate::secrets::carries("suggested-changes.patch", &patch, leaks) {
+            let one = |rel: &String| make_patch(&HashMap::from([(rel.clone(), scan::read_text(&target, rel))]), &HashMap::from([(rel.clone(), edits[rel].clone())]));
+            let (bad, good): (Vec<_>, Vec<_>) = edits.keys().map(|r| (r.clone(), one(r))).partition(|(_, p)| crate::secrets::carries("suggested-changes.patch", p, leaks));
+            patch = good.into_iter().map(|x| x.1).collect();
+            secret = bad.into_iter().map(|x| x.0).collect();
+            if crate::secrets::carries("suggested-changes.patch", &patch, leaks) { patch.clear(); secret = edits.keys().cloned().collect(); }
+        }
         let patch_rel = if patch.is_empty() { None } else { Some(free_name(&target, &format!("{OUT}/suggested-changes.patch"))) };
-        let mut edit_rels: Vec<String> = edits.keys().cloned().collect();
+        let mut edit_rels: Vec<String> = edits.keys().filter(|r| !secret.contains(r)).cloned().collect();
         edit_rels.sort();
 
         let report_md = render_report(&ReportCtx {
@@ -1080,6 +1093,8 @@ pub fn run_without(project: &str, out: Option<&str>, in_place: bool, profile_ove
             patch_rel: patch_rel.clone(),
             patch_guard_passed: patch_guard.passed,
             edits: &edit_rels,
+            secret: &secret,
+            in_copy: secret.iter().all(|f| applied.contains_key(f)),
             arch,
             confident: detection.confident,
             ranked: &detection.ranked,
@@ -1119,6 +1134,7 @@ pub fn run_without(project: &str, out: Option<&str>, in_place: bool, profile_ove
             checked: before.len(),
             changed: vec![],
             original_untouched: true,
+            prints: Default::default(),
             patch: patch_rel.as_ref().map(|p| Path::new(&target).join(p).to_string_lossy().into_owned()),
             patch_rel,
             patch_guard_passed: patch_guard.passed,
@@ -1153,7 +1169,9 @@ pub fn run_without(project: &str, out: Option<&str>, in_place: bool, profile_ove
         return Err(format!("Existing files changed during the run, so everything it added was removed: {}", changed.join(", ")));
     }
     result.changed = changed;
-    result.original_untouched = in_place || snapshot(&project) == original_before;
+    let original = if in_place { after.clone() } else { snapshot(&project) };
+    result.original_untouched = in_place || original == original_before;
+    result.prints = (original, after);
     Ok(result)
 }
 
@@ -1273,6 +1291,9 @@ struct ReportCtx<'a> {
     patch_rel: Option<String>,
     patch_guard_passed: bool,
     edits: &'a [String],
+    /// Left out of the patch, because it would have held a copy of a key.
+    secret: &'a [String],
+    in_copy: bool,
     arch: crate::profile::Archetype,
     confident: bool,
     ranked: &'a [crate::profile::Candidate],
@@ -1297,7 +1318,8 @@ pub fn blind_words(b: &crate::trace::Blind) -> Vec<String> {
     if b.in_pages > 0 { v.push(format!("{} scripts written into {}. There we list only what we can prove.", many(b.in_pages, "page has", "pages have"), if b.in_pages == 1 { "it" } else { "them" })); }
     if b.cut_short { v.push("The project is large, so we stopped following values before the end.".into()); }
     if !b.unread.is_empty() { v.push(format!("There are no rules yet for {}.", b.unread.iter().map(|(l, n)| format!("{l} ({})", many(*n, "file", "files"))).collect::<Vec<_>>().join(", "))); }
-    if b.too_big > 0 { v.push(format!("{} too big to read.", many(b.too_big, "file was", "files were"))); }
+    v.extend(b.cover.in_words());
+    if b.too_big > 0 { v.push(format!("{} over 1 MB. We searched them for keys, but not for mistakes in the code.", many(b.too_big, "code file is", "code files are"))); }
     if b.open_total > 0 { v.push(format!("{} a value we couldn't trace. Look at {} by hand:", many(b.open_total, "risky call uses", "risky calls use"), if b.open_total == 1 { "it" } else if b.open_total > b.open.len() { "these first" } else { "them" })); }
     v
 }
@@ -1439,6 +1461,7 @@ fn render_report(c: &ReportCtx) -> String {
             l.push(String::new());
             l.push(format!("The exact line changes that can be computed safely are bundled in `{pr}` ({} files). Review it, then apply it yourself with `git apply {pr}`. It {ok} the diff guard (it only edits the flagged lines and adds lines; nothing else is removed).", c.edits.len()));
         }
+        if !c.secret.is_empty() { l.push(String::new()); l.push(format!("Not in that file: the changes to {}. They would have put a copy of a password or key into it.{}", c.secret.iter().map(|f| format!("`{f}`")).collect::<Vec<_>>().join(", "), if c.in_copy { " The repaired copy has these changes." } else { "" })); }
         let order = |s: &str| match s { "critical" => 0, "high" => 1, "medium" => 2, "low" => 3, _ => 9 };
         let mut codev: Vec<&Finding> = code.clone();
         codev.sort_by(|a, b| (a.sure == "check").cmp(&(b.sure == "check")).then(order(&a.severity).cmp(&order(&b.severity))).then(a.file.cmp(&b.file)).then(a.line.cmp(&b.line)));

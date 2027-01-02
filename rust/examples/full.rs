@@ -15,6 +15,7 @@ fn main() {
     let mut p = engine::Project { display: name.clone(), url: format!("https://github.com/a/{name}"), branch: "main".into(), sha: "abc".into(), name, base, src, ..Default::default() };
     let mut leaks = secrets::Leaks::default();
     secrets::scan_files(&p.src.to_string_lossy(), false, &mut leaks);
+    p.today = Some(leaks.clone().finish());
     p.history.branches = 1; p.history.complete = true;
     p.leaks = leaks.finish();
     let det = engine::recognise(&p);

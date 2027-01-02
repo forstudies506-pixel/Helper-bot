@@ -236,6 +236,7 @@ function renderResult(j, saved) {
   renderCompare(d);
   Real.draw(j, d);
   renderLeaks(d);
+  renderGates(d);
   renderSecond(d);
   openDesk(j, d, saved);
 
@@ -262,7 +263,7 @@ function renderGet(j, d) {
   const own = APP.on && !!d.folder && !!j.id && ap.files.length + d.added.length > 0;
   dl.classList.toggle('hidden', !j.download);
   dl.classList.toggle('second-best', own);
-  dl.textContent = whole ? 'Download the repaired copy' : 'Download with the added files';
+  dl.textContent = (whole ? 'Download the repaired copy' : 'Download with the added files') + (d.zip_bytes ? ` (zip, ${size(d.zip_bytes)})` : '');
   const names = j.names || ['', ''];
   if (j.download) { dl.href = whole ? j.download_applied : j.download; dl.setAttribute('download', names[whole ? 1 : 0]); }
   dl.onclick = () => logWork('Downloaded the repaired copy');
@@ -413,6 +414,26 @@ function routeList(route) {
   const ol = el('ol', 'route');
   route.forEach((s) => { const li = el('li'); li.append(el('code', null, where(s)), ' ' + s.what); ol.append(li); });
   return ol;
+}
+
+/* Results from before this list existed don't have one. */
+function renderGates(d) {
+  const all = d.gates || [], c = d.coverage;
+  $('gates').classList.toggle('hidden', !all.length);
+  if (!all.length) return;
+  $('gates-n').textContent = all.length;
+  $('gate-list').replaceChildren(...all.map((g) => {
+    const li = el('li', g.state), t = el('div');
+    t.append(el('b', null, g.name), el('p', null, g.what));
+    if (g.state !== 'passed') t.firstChild.append(el('span', 'gate-open', 'not complete'));
+    li.append(t);
+    return li;
+  }));
+  const box = el('div', 'cover'), ul = el('ul');
+  box.append(el('p', null, `${c.keys.toLocaleString()} of ${plural(c.files, 'file')} read.${c.not.length ? ' The others:' : ''}`));
+  c.not.forEach((n) => { const li = el('li', null, `${n.count.toLocaleString()} ${n.why}. For example `); n.some.forEach((f, i) => li.append(i ? ', ' : '', el('code', null, f))); ul.append(li); });
+  if (c.not.length) box.append(ul);
+  $('cover').replaceChildren(box);
 }
 
 function renderSecond(d) {
@@ -678,8 +699,18 @@ const Saved = (() => {
         const write = (v) => tx('files', 'readwrite', (s) => s.put(v));
         // Safari's private windows can't store files as such, only what is in them.
         await write(f).catch(async () => write({ ...f, zip: await f.zip.arrayBuffer(), applied: f.applied && (await f.applied.arrayBuffer()) }));
-        const all = await tx('files', 'readonly', (s) => s.getAllKeys()); if (all.length > 5) { const ages = await Promise.all(all.map((k) => tx('files', 'readonly', (s) => s.get(k)).then((x) => [x.at, k]))); for (const [, k] of ages.sort((a, b) => b[0] - a[0]).slice(5)) await tx('files', 'readwrite', (s) => s.delete(k)); }
+        let used = 0, n = 0;
+        for (const [, k, size] of (await this.ages()).sort((a, b) => b[0] - a[0])) { used += size; if (++n > 1 && (n > 5 || used > 300e6)) await tx('files', 'readwrite', (s) => s.delete(k)); }
       },
+      // When each was saved, whose it is, and how many bytes it takes.
+      async ages() {
+        const all = [], weight = (b) => (b ? b.size || b.byteLength || 0 : 0);
+        for (const k of await tx('files', 'readonly', (s) => s.getAllKeys())) { const x = await tx('files', 'readonly', (s) => s.get(k)); all.push([x.at, k, weight(x.zip) + weight(x.applied)]); }
+        return all;
+      },
+      // What is kept only so it doesn't have to be fetched or made again.
+      async used() { return { bytes: (await this.ages()).reduce((a, x) => a + x[2], 0), versions: window.caches ? (await (await caches.open('helperbot-commits')).keys()).length : 0 }; },
+      async clear() { await tx('files', 'readwrite', (s) => s.clear()); if (window.caches) await caches.delete('helperbot-commits'); },
       get: (repo) => tx('files', 'readonly', (s) => s.get(repo)).then((f) => { const whole = (b) => (b instanceof ArrayBuffer ? new Blob([b], { type: 'application/zip' }) : b); return f && { ...f, zip: whole(f.zip), applied: whole(f.applied) }; }).catch(() => null),
     },
     async full(r) { if (r.result || !r.full) return r; const x = await tx('results', 'readonly', (s) => s.get(r.repo)); if (!x) return { ...r, full: false }; written.add(x.result); return { ...r, result: x.result }; },
@@ -906,7 +937,7 @@ async function answer(mine, q, history) {
 
 /* ---- the AI that runs on the visitor's own device ---- */
 const Local = { on: false, busy: false, device: null, model: null, load() { return this.device ? Promise.resolve(this.device) : import('/static/device.js').then((m) => (this.device = m.Device)).catch(() => null); } };
-const size = (b) => (b >= 1e9 ? (b / 1e9).toFixed(1) + ' GB' : Math.round(b / 1e6) + ' MB');
+const size = (b) => (b >= 1e9 ? (b / 1e9).toFixed(1) + ' GB' : b >= 1e6 ? Math.round(b / 1e6) + ' MB' : Math.max(1, Math.round(b / 1e3)) + ' KB');
 
 async function renderLocal(error) {
   const cfg = await Saved.config(), d = cfg.ai || !(cfg.device || []).length || Prefs.get('model') === 'off' ? null : await Local.load();

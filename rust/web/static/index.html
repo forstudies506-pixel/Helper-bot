@@ -235,13 +235,19 @@
       <details id="fold-added">
         <summary>Files we added <span id="added-n" class="count"></span></summary>
         <ul id="added" class="added"></ul>
-        <p><a id="download-plain" class="linkish hidden" href="#">Download my code as it was, with only these files added</a></p>
+        <p><a id="download-plain" class="linkish hidden" href="#">Download only these files</a></p>
         <div id="added-notes"></div>
         <div id="switch" class="switch hidden">
           <h4>If you use only the added files</h4>
           <p>In the repaired copy this is done already. Otherwise, switch them on like this:</p>
           <ol id="switch-steps"></ol>
         </div>
+      </details>
+      <details id="gates">
+        <summary>Every check your code went through <span id="gates-n" class="count"></span></summary>
+        <p class="col-sub">In this order. If one of the safety checks had failed, there would be no download.</p>
+        <ol id="gate-list" class="gates"></ol>
+        <div id="cover"></div>
       </details>
       <details id="second">
         <summary>How sure we are</summary>
