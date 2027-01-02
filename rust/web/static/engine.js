@@ -399,8 +399,9 @@ async function changes(hub, home, c, had, key, cache) {
 /* ---- as a worker ---- */
 async function serve(post, next, mod, on = {}) {
   const q = await next(), hub = on.hub = new Hub(q.token), disk = new Disk(), tell = (what, v) => post({ [what === 'stage' ? 'stage' : 'live']: what === 'stage' ? v : [what, v] }), count = (what, v) => post({ count: [what, v] });
-  const engine = mod();
   const p = await project(hub, q);
+  // Gets ready while the files arrive.
+  const engine = mod();
   post({ project: { repo: p.full, branch: p.ref, sha: p.sha, mine: p.mine, secret: p.secret } });
   await files(hub, p, disk, count);
   const e = await new Engine(await engine, disk, p.repo, tell, q.env || {}).start();
