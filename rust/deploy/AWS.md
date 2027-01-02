@@ -45,7 +45,7 @@ Health check path: `GET /healthz`. Listen port: `8080`.
 | `HELPERBOT_PARALLEL` | 2 | Jobs that work at the same time. Each needs memory, so raise it only with more of that. |
 | `HELPERBOT_KEEP` | 30 | Finished jobs whose downloads stay on the disk. Older ones make room first. |
 | `HELPERBOT_MAX_CONNECTIONS` | 1000 | Open connections in total. One address gets at most half of them. |
-| `HELPERBOT_CLOUDFLARE` | off | Set to 1 behind Cloudflare, so that each visitor is counted and not Cloudflare itself. |
+| `HELPERBOT_CLOUDFLARE` | off | Set to 1 if visitors can only come through Cloudflare, so that each visitor is counted and not Cloudflare itself. |
 | `HELPERBOT_WORKDIR` | `$TMPDIR/helperbot-jobs` | Where clones and zips are written. |
 
 ## Notes on safety

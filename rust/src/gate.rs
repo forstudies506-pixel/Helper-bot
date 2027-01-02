@@ -47,7 +47,8 @@ impl Gate {
 pub fn cloudflare() -> bool { std::env::var("RENDER").is_ok() || std::env::var("HELPERBOT_CLOUDFLARE").is_ok() }
 
 /// Who is asking. Behind a host's own servers the address comes in a header, and anyone can write headers, so one is only
-/// believed if the connection itself comes from inside such a network, and only the one that this host fills in.
+/// believed if the connection itself comes from inside such a network or Cloudflare is known to be in front, and only the one
+/// that this host fills in.
 pub fn who(req: &Request) -> IpAddr {
     let header = |n: &'static str| req.headers().iter().find(|h| h.field.equiv(n)).map(|h| h.value.as_str().to_string());
     let peer = req.remote_addr().map(|a| a.ip()).unwrap_or(IpAddr::from([0, 0, 0, 0]));
@@ -56,11 +57,11 @@ pub fn who(req: &Request) -> IpAddr {
 
 fn address(peer: IpAddr, cloudflare: bool, cf: Option<String>, forwarded: Option<String>) -> IpAddr {
     let inside = match peer { IpAddr::V4(a) => a.is_private() || a.is_loopback() || a.is_link_local() || (a.octets()[0] == 100 && a.octets()[1] & 0xc0 == 64), IpAddr::V6(a) => a.is_loopback() || a.segments()[0] & 0xfe00 == 0xfc00 || a.to_ipv4_mapped().is_some_and(|a| a.is_private() || a.is_loopback()) };
-    let told = if !inside { None } else if cloudflare {
+    let told = if cloudflare {
         // Should it ever be missing, the first of the others: easy to make up, but then only whoever does that gets past the
         // limit, and nobody else is locked out.
         cf.or(forwarded.and_then(|l| l.split(',').next().map(String::from)))
-    } else { forwarded.and_then(|l| l.rsplit(',').next().map(String::from)) };
+    } else if !inside { None } else { forwarded.and_then(|l| l.rsplit(',').next().map(String::from)) };
     let ip = told.and_then(|t| t.trim().parse().ok()).unwrap_or(peer);
     // One household gets 18 quintillion IPv6 addresses, so the first half of the address is who they are.
     match ip { IpAddr::V6(a) => match a.to_ipv4_mapped() { Some(v4) => v4.into(), None => { let s = a.segments(); IpAddr::from([s[0], s[1], s[2], s[3], 0, 0, 0, 0]) } }, v4 => v4 }
@@ -153,7 +154,9 @@ mod tests {
         // Without Cloudflare its header is just something the visitor wrote, and only the last entry was added by the host.
         assert_eq!(address(ip("10.1.2.3"), false, s("7.7.7.7"), s("6.6.6.6, 5.5.5.5")), ip("5.5.5.5"));
         // Straight from the internet: no header counts.
-        assert_eq!(address(ip("8.8.8.8"), true, s("7.7.7.7"), s("6.6.6.6")), ip("8.8.8.8"));
+        assert_eq!(address(ip("8.8.8.8"), false, s("7.7.7.7"), s("6.6.6.6")), ip("8.8.8.8"));
+        // Cloudflare itself connects from the internet. Counting its address would put all visitors into one.
+        assert_eq!(address(ip("8.8.8.8"), true, s("7.7.7.7"), s("6.6.6.6")), ip("7.7.7.7"));
         assert_eq!(address(ip("127.0.0.1"), true, s("nonsense"), None), ip("127.0.0.1"));
         assert_eq!(address(ip("10.0.0.1"), true, s("2001:db8:1:2:3:4:5:6"), None), address(ip("10.0.0.1"), true, s("2001:db8:1:2:ffff::1"), None));
     }
