@@ -8,6 +8,7 @@ pub mod engine;
 pub mod fixers;
 pub mod graph;
 pub mod guard;
+pub mod guess;
 pub mod harden;
 pub mod live;
 pub mod headers;

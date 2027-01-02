@@ -8,15 +8,25 @@
 //! library is known, because each writes the empty place in its own way.
 use crate::util::rx;
 
-/// How this project's database library marks the place of a value.
-pub fn mark(file: &str, all_python: impl Fn() -> String) -> Option<&'static str> {
-    let of = |t: &str| {
-        let has = |p: &str| rx(&format!(r"(?m)^\s*(?:import|from)\s+(?:[\w.]+\s*,\s*)*(?:{p})\b")).is_match(t).unwrap_or(false);
-        // These take their values in another way.
-        if has("sqlalchemy|flask_sqlalchemy|cs50|databases|asyncpg|aiopg|records|oracledb|cx_Oracle|pyodbc|pymssql|duckdb|clickhouse_driver|google") { return Err(()); }
-        match (has("sqlite3|aiosqlite"), has("psycopg2|psycopg|pymysql|MySQLdb|mysql|flask_mysqldb|mariadb")) { (true, false) => Ok(Some("?")), (false, true) => Ok(Some("%s")), (true, true) => Err(()), _ => Ok(None) }
-    };
-    match of(file) { Ok(Some(m)) => Some(m), Err(()) => None, Ok(None) => of(&all_python()).ok().flatten() }
+/// Which database libraries a Python file uses: 1 for those that take values in another way, 2 for `?`, 4 for `%s`.
+pub fn library(text: &str) -> u8 {
+    let has = |p: &str| rx(&format!(r"^\s*(?:import|from)\s+(?:[\w.]+\s*,\s*)*(?:{p})\b"));
+    let (other, lite, big) = (has("sqlalchemy|flask_sqlalchemy|cs50|databases|asyncpg|aiopg|records|oracledb|cx_Oracle|pyodbc|pymssql|duckdb|clickhouse_driver|google"), has("sqlite3|aiosqlite"), has("psycopg2|psycopg|pymysql|MySQLdb|mysql|flask_mysqldb|mariadb"));
+    text.lines().filter(|l| l.contains("import")).map(|l| { let is = |r: &fancy_regex::Regex| r.is_match(l).unwrap_or(false); u8::from(is(&other)) | u8::from(is(&lite)) * 2 | u8::from(is(&big)) * 4 }).fold(0, |a, b| a | b)
+}
+
+/// How the database library around this file marks the place of a value. The file itself knows best, then its own
+/// folder, then the folders above: a repository can hold several projects. None if it isn't clear.
+pub fn mark(file: &str, used: &[(String, u8)]) -> Option<&'static str> {
+    let say = |kinds: u8| match kinds { 2 => Some("?"), 4 => Some("%s"), _ => None };
+    if let Some((_, k)) = used.iter().find(|(f, _)| f == file) { return say(*k); }
+    let mut dir = file;
+    loop {
+        dir = crate::util::dirname(dir);
+        let kinds = used.iter().filter(|(f, _)| dir.is_empty() || f.strip_prefix(dir).is_some_and(|r| r.starts_with('/'))).fold(0, |a, (_, k)| a | k);
+        if kinds != 0 { return say(kinds); }
+        if dir.is_empty() { return None; }
+    }
 }
 
 /// Where the bracket that opens at `at` closes, minding quotes.
@@ -168,10 +178,11 @@ mod tests {
             r#"c.execute(f"SELECT * FROM t WHERE a = '{a}' AND b = ?", (b,))"#, r#"c.execute(f"SELECT * FROM t WHERE a = {a:>5}")"#, r#"c.execute("SELECT 1" % a + b)"#, r#"c.execute(f"""SELECT {a}""")"#,
             r#"c.execute("SELECT * FROM t WHERE a = '" + a"#, r#"c.execute(f"SELECT * FROM t WHERE a = {a}{b}")"#,
         ] { assert_eq!(repair(no, "?"), None, "{no}"); }
-        assert_eq!(mark("import os, sqlite3\n", String::new), Some("?"));
-        assert_eq!(mark("import psycopg2\n", String::new), Some("%s"));
-        assert_eq!(mark("from db import conn\n", || "import sqlite3\n".into()), Some("?"));
-        assert_eq!(mark("import sqlite3\nfrom sqlalchemy import text\n", String::new), None);
-        assert_eq!(mark("x = 1\n", String::new), None);
+        let used = |list: &[(&str, &str)]| -> Vec<(String, u8)> { list.iter().map(|(f, t)| (f.to_string(), library(t))).filter(|x| x.1 != 0).collect() };
+        let one = |t: &str| mark("a.py", &used(&[("a.py", t)]));
+        assert_eq!((one("import os, sqlite3\n"), one("import psycopg2\n"), one("import sqlite3\nfrom sqlalchemy import text\n"), one("x = 1\n")), (Some("?"), Some("%s"), None, None));
+        // Two projects side by side: each one's own library counts, and where neither is nearer nobody guesses.
+        let two = used(&[("shop/app/db.py", "import pymysql\n"), ("blog/db.py", "from flask import g\nimport sqlite3\n")]);
+        assert_eq!((mark("shop/app/views.py", &two), mark("blog/views.py", &two), mark("shop/run.py", &two), mark("tool.py", &two)), (Some("%s"), Some("?"), Some("%s"), None));
     }
 }

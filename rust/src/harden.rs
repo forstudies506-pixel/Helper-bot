@@ -21,7 +21,7 @@ const HYGIENE: [&str; 2] = ["PRJ-NO-README", "PRJ-NO-TESTS"];
 pub fn snapshot(root: &str) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
     let rp = Path::new(root);
-    let walker = WalkDir::new(root).into_iter().filter_entry(|e| {
+    let walker = WalkDir::new(root).sort_by_file_name().into_iter().filter_entry(|e| {
         if e.depth() > 0 && e.file_type().is_dir() {
             let n = e.file_name().to_string_lossy();
             return n != ".git" && n != "node_modules";
@@ -109,7 +109,7 @@ pub fn copy_tree(src: &str, dst: &str) -> std::io::Result<()> {
     let ignore: HashSet<&str> = [".git", "node_modules", "venv", ".venv", "__pycache__", "helperbot-out", "helperbot-harden-out"].into_iter().collect();
     let sp = Path::new(src);
     fs::create_dir_all(dst)?;
-    let walker = WalkDir::new(src).into_iter().filter_entry(|e| {
+    let walker = WalkDir::new(src).sort_by_file_name().into_iter().filter_entry(|e| {
         if e.depth() > 0 && e.file_type().is_dir() {
             let n = e.file_name().to_string_lossy();
             return !ignore.contains(n.as_ref());
@@ -1224,7 +1224,7 @@ pub fn undo(project: &str) -> Result<UndoResult, String> {
 
 pub fn project_deps(root: &str) -> HashSet<String> {
     let mut deps = HashSet::new();
-    let walker = WalkDir::new(root).into_iter().filter_entry(|e| {
+    let walker = WalkDir::new(root).sort_by_file_name().into_iter().filter_entry(|e| {
         if e.depth() > 0 && e.file_type().is_dir() {
             let n = e.file_name().to_string_lossy();
             return !scan::SKIP_DIRS.contains(&n.as_ref());

@@ -220,7 +220,7 @@ pub fn second_look(files: &[String], texts: &HashMap<String, String>, scope: &cr
 pub fn unread(root: &str, blind: &mut Blind) {
     const OTHER: &[(&str, &str)] = &[(".c", "C"), (".cc", "C++"), (".cpp", "C++"), (".rs", "Rust"), (".swift", "Swift"), (".scala", "Scala"), (".dart", "Dart"), (".lua", "Lua"), (".pl", "Perl"), (".ex", "Elixir"), (".exs", "Elixir"), (".jsp", "JSP"), (".sol", "Solidity"), (".groovy", "Groovy"), (".clj", "Clojure"), (".r", "R"), (".m", "Objective-C"), (".vb", "Visual Basic"), (".cshtml", "Razor"), (".ipynb", "Notebook")];
     let mut n: BTreeMap<&str, usize> = BTreeMap::new();
-    let walk = walkdir::WalkDir::new(root).into_iter().filter_entry(|e| e.depth() == 0 || !e.file_type().is_dir() || { let x = e.file_name().to_string_lossy(); !crate::scan::SKIP_DIRS.contains(&x.as_ref()) && !crate::scope::VENDORED.contains(&x.as_ref()) });
+    let walk = walkdir::WalkDir::new(root).sort_by_file_name().into_iter().filter_entry(|e| e.depth() == 0 || !e.file_type().is_dir() || { let x = e.file_name().to_string_lossy(); !crate::scan::SKIP_DIRS.contains(&x.as_ref()) && !crate::scope::VENDORED.contains(&x.as_ref()) });
     for e in walk.flatten().filter(|e| e.file_type().is_file()) {
         let ext = extension(&e.file_name().to_string_lossy()).to_lowercase();
         if let Some((_, l)) = OTHER.iter().find(|o| o.0 == ext) { *n.entry(l).or_default() += 1; }

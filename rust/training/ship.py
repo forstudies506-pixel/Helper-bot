@@ -1,33 +1,20 @@
 import os; M=os.environ.get('HB_DATA','data').rstrip('/')+'/'; RUST=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))+'/'
+# Train on every training project and write the model the way src/guess.rs reads it. The set-aside projects are not touched here.
 from cv import *
-import json,re
-CUT=.15
-m=mk(0).fit(np.r_[X,XW],np.r_[y,yW],sample_weight=np.r_[wt(g)*3,wt(gW)])
-A=ded([c for c in pickle.load(open(M+'data.pkl','rb')) if c['rule'] in J and c['test']]); XT,yT,gT=arr(A)
-s=m.predict_proba(XT)[:,1]
-print('LOCKED TEST',len(yT),'candidates',len(set(gT)),'repos, real',int(yT.sum()))
-rep('model',s,yT,gT); base=np.array([0 if c['sample'] or c['severity']=='low' else 1 for c in A]); rep('rules',base+XT[:,1]*1e-3,yT,gT)
-def line(n,up):
-    tp=(up&(yT==1)).sum(); print(f"{n:22s} real kept on top {tp}/{yT.sum()} = {tp/yT.sum():.3f} | false alarms pushed down {(~up&(yT==0)).sum()}/{(yT==0).sum()} = {(~up)[yT==0].mean():.3f} | of those on top, real {tp/up.sum():.3f}")
-line('no filter',np.ones(len(yT),bool)); line('rules now',base==1); line('model',s>=CUT); 
-r=np.random.default_rng(0);u=sorted(set(gT));ix={q:np.where(gT==q)[0] for q in u};B=[]
-for _ in range(2000):
-    i=np.concatenate([ix[q] for q in r.choice(u,len(u))]); a,b=yT[i],s[i]>=CUT; B.append((b[a==1].mean(),(~b)[a==0].mean(),auc(a,s[i])))
-print('95% range, resampling repos: kept, pushed, AUC',np.percentile(B,[2.5,97.5],axis=0).T.round(3).tolist())
-big=collections.Counter(gT[yT==0]).most_common(3); print('false alarms per repo',big)
-k=~np.isin(gT,[q for q,_ in big[:1]]); yT0,s0=yT[k],s[k]; print('without the largest repo: kept %.3f pushed %.3f'%((s0[yT0==1]>=CUT).mean(),(s0[yT0==0]<CUT).mean()))
-# export
-out=[];roots=[]
-for p in m._predictors:
-    n=p[0].nodes; o=len(out); roots.append(o)
-    for q in n:
-        out.append(f"({q['feature_idx'] if not q['is_leaf'] else 255},{float(q['value'] if q['is_leaf'] else q['num_threshold'])!r}f64,{o+int(q['left'])},{o+int(q['right'])})")
-R=RUST+'src/'
-open(R+'verdict_model.in','w').write(f"Model {{ base: {float(np.ravel(m._baseline_prediction)[0])!r}, cut: {CUT}, roots: &{roots}, nodes: &[{','.join(out)}] }}")
-pick=np.random.default_rng(1).choice(len(XW),40,replace=False); q=m.predict_proba(XW[pick])[:,1]
-json.dump([[XW[i].tolist(),float(v)] for i,v in zip(pick,q)],open(R+'../tests/verdict_parity.json','w'))
-print('trees',len(roots),'nodes',len(out))
-from sklearn.inspection import permutation_importance
-P=permutation_importance(m,X,y,n_repeats=3,scoring='roc_auc',random_state=0).importances_mean
-names=re.findall(r'"([^"]+)"',re.search(r'NAMES: &\[&str\] = &\[(.*?)\];',open(R+'verdict.rs').read(),re.S)[1]); assert len(names)==X.shape[1]
-print([(names[i],round(P[i],3)) for i in np.argsort(-P)[:12]])
+import struct,json
+def low32(t):
+    v=np.float32(t); return float(v if float(v)<=t else np.nextafter(v,np.float32(-np.inf)))  # the same answer for every 32-bit number
+X,repo,y,said,pr,cat,w=data(); X=np.array(X); y=np.where(np.isin(cat,NOT_HERE),2,y); k=y!=2; W=weights(repo,y,pr,w)
+m=lgb.train(P,lgb.Dataset(X[k],(y[k]==1).astype(int),weight=W[k]),300); d=m.dump_model()['tree_info']
+out=struct.pack('<HH',len(d),X.shape[1]); nodes=0
+for t in d:
+    N=[];L=[]
+    def walk(n):
+        if 'leaf_value' in n: L.append(n['leaf_value']); return -len(L)
+        assert n['decision_type']=='<=' ; i=len(N); N.append(None); a=walk(n['left_child']); b=walk(n['right_child']); N[i]=(n['split_feature'],n['threshold'],a,b); return i
+    walk(t['tree_structure']); out+=struct.pack('<BB',len(N),len(L)); nodes+=len(N)
+    for f,h,a,b in N: out+=struct.pack('<Bfbb',f,low32(h),a,b)
+    out+=struct.pack(f'<{len(L)}f',*L)
+open(RUST+'src/guess.bin','wb').write(out)
+i=np.random.default_rng(1).choice(len(X),60,replace=False); json.dump([[[float(v) for v in X[j]],float(p)] for j,p in zip(i,m.predict(X[i]))],open(RUST+'tests/guess_parity.json','w'))
+print('trees',len(d),'nodes',nodes,'bytes',len(out)); print(sorted(zip(m.feature_importance('gain').round().tolist(),range(X.shape[1])),reverse=True)[:12])

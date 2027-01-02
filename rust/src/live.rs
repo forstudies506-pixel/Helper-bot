@@ -13,7 +13,7 @@ const SKIP: &[&str] = &[".git", "node_modules", "vendor", "dist", "build", "targ
 fn walk(root: &Path) -> Vec<String> { files(root, SKIP) }
 
 fn files(root: &Path, skip: &[&str]) -> Vec<String> {
-    let mut v: Vec<String> = walkdir::WalkDir::new(root).into_iter()
+    let mut v: Vec<String> = walkdir::WalkDir::new(root).sort_by_file_name().into_iter()
         .filter_entry(|e| e.depth() == 0 || !skip.contains(&e.file_name().to_string_lossy().as_ref()))
         .flatten().filter(|e| e.file_type().is_file())
         .filter_map(|e| Some(e.path().strip_prefix(root).ok()?.to_string_lossy().replace('\\', "/")))

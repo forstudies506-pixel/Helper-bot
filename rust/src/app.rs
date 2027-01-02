@@ -275,7 +275,7 @@ pub fn folder(raw: &str) -> Result<PathBuf, String> {
 /// A copy to work on. The folder itself is only read.
 pub fn copy(from: &Path, to: &Path, max_files: usize, max_mb: u64) -> Result<(), String> {
     let (mut n, mut size) = (0, 0u64);
-    let walk = walkdir::WalkDir::new(from).into_iter().filter_entry(|e| {
+    let walk = walkdir::WalkDir::new(from).sort_by_file_name().into_iter().filter_entry(|e| {
         let name = e.file_name().to_string_lossy();
         let build = name == "target" && e.path().parent().is_some_and(|p| p.join("Cargo.toml").exists() || p.join("pom.xml").exists());
         e.depth() == 0 || !(e.file_type().is_dir() && (build || MADE.contains(&name.as_ref())))

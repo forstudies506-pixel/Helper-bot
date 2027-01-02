@@ -1,8 +1,5 @@
-//! Real key or look-alike? A small model we trained ourselves, run on this machine.
-//!
-//! It sees one credential the scanner already found, turned into plain numbers (length, how random it
-//! looks, what the variable is called), and answers how likely it is to be real. It can only move a
-//! finding down the list. It never hides one, and it never sees the network.
+//! What a value looks like, as numbers: how long it is, how random, whether it reads like words, what it is called.
+//! Our own model in guess.rs decides with these. Nothing here sees the network or keeps a value.
 use crate::util::{basename, extension};
 
 /// Letter-pair frequencies in ordinary prose: tenths of a bit above or below chance.
@@ -98,57 +95,4 @@ pub fn features(c: &Candidate) -> [f32; N] {
         is(&[".properties", ".ini", ".conf", ".cfg", ".toml", ".env", ".config", ".xml"]), has(&path, &["locale", "i18n", "lang/", "translations", "/l10n"]).max(yes(basename(&path).starts_with("messages"))),
         yes(c.rule == "SEC-GENERIC"), yes(c.rule == "SEC-ENV-COMMITTED"), yes(c.rule == "SEC-DB-URL"), yes(c.rule == "SEC-JWT"),
     ]
-}
-
-struct Model { base: f64, cut: f64, roots: &'static [u16], nodes: &'static [(u8, f64, u16, u16)] }
-
-/// 200 small decision trees. A node is (question, threshold or answer, if at most, if more); 255 marks an answer.
-static MODEL: Model = include!("verdict_model.in");
-
-/// How likely it is that a person would call this a real credential, 0 to 1.
-pub fn probability(x: &[f32; N]) -> f64 {
-    let mut sum = MODEL.base;
-    for root in MODEL.roots {
-        let mut n = &MODEL.nodes[*root as usize];
-        while n.0 != 255 { n = &MODEL.nodes[if x[n.0 as usize] as f64 <= n.1 { n.2 } else { n.3 } as usize]; }
-        sum += n.1;
-    }
-    1.0 / (1.0 + (-sum).exp())
-}
-
-/// True when the value looks like a test value or placeholder. Only asked about loosely matched
-/// passwords and database addresses: a provider's own key format is better evidence than any guess.
-pub fn looks_fake(c: &Candidate) -> bool {
-    matches!(c.rule, "SEC-GENERIC" | "SEC-DB-URL" | "SEC-URL-LOGIN") && probability(&features(c)) < MODEL.cut
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn gives_the_same_answers_as_the_trained_model() {
-        assert_eq!(NAMES.len(), N);
-        let rows: Vec<(Vec<f32>, f64)> = serde_json::from_str(include_str!("../tests/verdict_parity.json")).unwrap();
-        for (x, want) in rows {
-            let got = probability(&x.try_into().unwrap());
-            assert!((got - want).abs() < 1e-9, "{got} is not {want}");
-        }
-    }
-
-    #[test]
-    fn tells_a_random_password_from_a_test_value() {
-        let judge = |value: &str, before: &str| looks_fake(&Candidate { value, before, after: "\";", file: "src/app.js", rule: "SEC-GENERIC" });
-        assert!(!judge("h7Kq92xLmP4vRt8Z", "const dbPassword = \""));
-        assert!(judge("user.password.reset", "const passwordLabel = \""));
-        // A key format we recognise is never second-guessed.
-        assert!(!looks_fake(&Candidate { value: "test_test_test_test", before: "key = ", after: "", file: "a.js", rule: "SEC-STRIPE" }));
-    }
-
-    #[test]
-    fn survives_odd_input() {
-        for v in ["", "é", "日本語パスワード", "://@", "a://b@", "@://:"] {
-            for b in ["", "密码 = \"", "="] { assert!(probability(&features(&Candidate { value: v, before: b, after: "é", file: "", rule: "SEC-DB-URL" })).is_finite()); }
-        }
-    }
 }

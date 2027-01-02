@@ -197,6 +197,9 @@ const HINTS: &[(&str, &str)] = &[
     ("AQ.", "SEC-GEMINI"), ("xai-", "SEC-XAI"), ("pplx-", "SEC-PERPLEXITY"), ("fw_", "SEC-FIREWORKS"), ("csk-", "SEC-CEREBRAS"), ("nvapi-", "SEC-NVIDIA"), ("tvly-", "SEC-TAVILY"), ("fc-", "SEC-FIRECRAWL"), ("sk_", "SEC-ELEVENLABS"), ("pcsk_", "SEC-PINECONE"), ("lsv2_", "SEC-LANGSMITH"), ("sk-lf-", "SEC-LANGFUSE"), ("sk-", "SEC-AI-KEY"), ("e2b_", "SEC-E2B"), ("apify_api_", "SEC-APIFY"), ("vcp_", "SEC-VERCEL"), ("vck_", "SEC-VERCEL"), ("vci_", "SEC-VERCEL"), ("vca_", "SEC-VERCEL"), ("vcr_", "SEC-VERCEL"), ("vercel_blob_rw_", "SEC-VERCEL-BLOB"), ("nfp_", "SEC-NETLIFY"), ("napi_", "SEC-NEON"), ("pscale_", "SEC-PLANETSCALE"), ("cfut_", "SEC-CLOUDFLARE"), ("cfat_", "SEC-CLOUDFLARE"), ("cfk_", "SEC-CLOUDFLARE"), ("ntn_", "SEC-NOTION"), ("secret_", "SEC-NOTION"), ("lin_api_", "SEC-LINEAR"), ("lin_oauth_", "SEC-LINEAR"), ("pat", "SEC-AIRTABLE"), ("figd_", "SEC-FIGMA"), ("figp_", "SEC-FIGMA"), ("PMAK-", "SEC-POSTMAN"), ("sntryu_", "SEC-SENTRY"), ("sntrys_", "SEC-SENTRY"), ("phx_", "SEC-POSTHOG"), ("xkeysib-", "SEC-BREVO"), ("glsa_", "SEC-GRAFANA"), ("glc_", "SEC-GRAFANA"), ("dapi", "SEC-DATABRICKS"), ("dckr_", "SEC-DOCKER"), ("sk.eyJ", "SEC-MAPBOX"), ("sq0csp-", "SEC-SQUARE"), ("sq0atp-", "SEC-SQUARE"), ("ATATT3xFfG", "SEC-ATLASSIAN"), ("ATCTT3xFfG", "SEC-ATLASSIAN"), ("ATBB", "SEC-ATLASSIAN"), ("xapp-", "SEC-SLACK-APP"), ("ya29.", "SEC-GOOGLE-TOKEN"), ("1//0", "SEC-GOOGLE-TOKEN"), ("hvs.", "SEC-VAULT"), ("hvb.", "SEC-VAULT"), ("EAA", "SEC-FACEBOOK"), ("AccountKey=", "SEC-AZURE"), ("NRAK-", "SEC-NEWRELIC"), ("HRKU-AA", "SEC-HEROKU"), ("dp.pt.", "SEC-DOPPLER"), ("dp.st.", "SEC-DOPPLER"), ("dp.ct.", "SEC-DOPPLER"), ("dp.sa.", "SEC-DOPPLER"),
 ];
 
+/// Text that stands where a value still has to go.
+const STAND_IN: &str = r"(?i)example|AKIAIOSFODNN7|placeholder|dummy|x{4,}|your[A-Z]|\*{3}|\.{3}|your[_\-]|_here\b|<|>|\$\{|\{\{|process\.env|os\.environ|getenv";
+
 struct Engine {
     hints: AhoCorasick,
     hint_to: Vec<usize>,
@@ -208,6 +211,7 @@ struct Engine {
     generic: Regex,
     env: Regex,
     placeholder: Regex,
+    stand_in: Regex,
     loose: Regex,
     assigned: Regex,
     not_the_key: Regex,
@@ -252,7 +256,8 @@ fn engine() -> &'static Engine {
         told: Regex::new(r#"(?i)\b(?:password|passcode|passphrase|secret|token|api[ _-]?key|pin)\b(?:\s+[\w']+){0,3}?\s*(?:\bis\b|=|:|->)\s*[`"'*]{0,3}([^\s`"'*<>]{8,200})"#).unwrap(),
         decoder: Regex::new(r#"(?i)\batob\(|base64|b64decode|from_base64"#).unwrap(),
         env: Regex::new(r#"^\s*(?:export\s+)?([A-Z0-9_]*(?:KEY|SECRET|PASSWORD|PASS|TOKEN|CREDENTIALS?)[A-Z0-9_]*)\s*=\s*["']?([^\s"'#]{4,400})"#).unwrap(),
-        placeholder: Regex::new(r"(?i)example|AKIAIOSFODNN7|placeholder|change.?(?:me|this|it)|dummy|x{4,}|your[A-Z]|\*{3}|\.{3}|your[_\-]|_here\b|<|>|\$\{|\{\{|process\.env|os\.environ|getenv|^(?:test|none|null|true|false|undefined|password|secret|token)$").unwrap(),
+        placeholder: Regex::new(&format!(r"{STAND_IN}|(?i)change.?(?:me|this|it)|(?i)^(?:test|none|null|true|false|undefined|password|secret|token)$")).unwrap(),
+        stand_in: Regex::new(STAND_IN).unwrap(),
     })
 }
 
@@ -408,6 +413,67 @@ fn hits(line: &str, place: Place_) -> Vec<Hit> {
     out
 }
 
+/// The word for "password" on a page in another language.
+fn translated(rel: &str, v: &str) -> bool {
+    let words = v.chars().all(|c| c.is_alphabetic() || matches!(c, '-' | '\'' | '.' | '!' | '?' | ':'));
+    let path = rel.to_lowercase();
+    words && (["locale", "i18n", "l10n", "/lang", "translation", "messages"].iter().any(|w| path.contains(w)) || (v.starts_with(char::is_uppercase) && ["passwort", "kennwort", "contraseña", "contrasena", "senha", "wachtwoord", "hasło", "lösenord", "adgangskode", "passord", "salasana", "heslo", "jelszó", "parola", "şifre", "пароль", "geheimnis"].contains(&v.to_lowercase().trim_end_matches([':', '.', '!', '?']))))
+}
+
+/// How many lines of a key or certificate are still to come after this one.
+fn in_block(left: u32, line: &str) -> u32 {
+    if line.contains("-----END") { 0 } else if line.contains("-----BEGIN ") { 130 } else { left.saturating_sub(1) }
+}
+
+/// What to call a value that has no format of its own: by the name it is given to.
+fn called(name: &str, v: &str) -> String {
+    let n = name.to_ascii_lowercase();
+    if crate::guess::easy(v) { return "Password that is easy to guess".into(); }
+    [("pass", "Password"), ("pwd", "Password"), ("token", "Token"), ("secret", "Secret"), ("key", "Key")].iter().find(|w| n.contains(w.0)).map_or("Password, key or token", |w| w.1).into()
+}
+
+/// Every credential on this line. Our model rates the ones without the format of a known service, and adds those that no
+/// rule describes. With each goes whether it is most likely a test value. In a `block` such as a certificate or a private
+/// key, the lines are parts of one thing that is already known.
+fn judged(line: &str, rel: &str, place: Place_, block: bool) -> Vec<(Hit, bool)> {
+    use crate::guess::{MAYBE, SURE, UNLIKELY};
+    let found = hits(line, place);
+    let all = crate::guess::judge(line, rel);
+    let rate = |s: usize, e: usize| all.iter().filter(|(p, _)| p.start < e && s < p.end).map(|p| p.1).reduce(f32::max).unwrap_or_else(|| crate::guess::about_this(line, rel, s, e));
+    let mut out: Vec<(Hit, bool)> = found.into_iter().map(|mut h| {
+        let v = &line[h.start..h.end];
+        let fake = match h.rule() {
+            GENERIC_ID => {
+                let p = rate(h.start, h.end);
+                h.severity = if p >= SURE { h.severity } else if p >= UNLIKELY { "medium" } else { "low" };
+                p < UNLIKELY || says_it_is_fake(v)
+            }
+            "SEC-DB-URL" | "SEC-URL-LOGIN" => { let (a, b) = url_password(v).unwrap_or((0, v.len())); rate(h.start + a, h.start + b) < UNLIKELY }
+            _ => false,
+        };
+        (h, fake)
+    }).collect();
+    // A commit message is full of ids that only look like keys.
+    let block = block || rel == "(commit message)";
+    for (p, chance) in all.iter().filter(|p| p.1 >= MAYBE && !block) {
+        let (name, v) = (&line[p.name.0..p.name.1], &line[p.start..p.end]);
+        if out.iter().any(|h| p.start < h.0.end && h.0.start < p.end) || public_by_design(name, v) { continue; }
+        let low = v.to_ascii_lowercase();
+        // `password: "password"` is a password, if a bad one. Other such words, and text that stands in for a value, are none.
+        if low != "password" && (not_a_value(v) || engine().stand_in.is_match(v) || matches!(low.as_str(), "none" | "null" | "true" | "false" | "undefined")) { continue; }
+        // `[password]="passwordStrength"` in a page names a piece of the page; `seed = 0x7a6f` only starts a dice roll.
+        let piece = p.name.0 > 0 && matches!(line.as_bytes()[p.name.0 - 1], b'[' | b':' | b'(') && matches!(extension(rel).as_str(), ".html" | ".vue" | ".svelte") && v.bytes().all(|b| b.is_ascii_alphabetic() || b == b'.');
+        if piece || translated(rel, v) || (v.starts_with("0x") && v.len() < 20) || (name.to_ascii_lowercase().ends_with("seed") && v.bytes().all(|b| b.is_ascii_digit())) { continue; }
+        // The one that came with it. Anyone would try that first, but there is no key to replace.
+        let left = ["changeme", "changeit", "changethis"].iter().any(|w| low.bytes().filter(u8::is_ascii_alphabetic).map(char::from).collect::<String>().contains(w));
+        let words = a_plain_word(name, v);
+        if (left || words) && (*chance < SURE || sample_path(rel) || basename(rel).contains("example") || basename(rel).contains("sample")) { continue; }
+        let weak = left || words || crate::guess::easy(v);
+        out.push((Hit { kind: Kind::Generic, start: p.start, end: p.end, name: Some(called(name, v)), severity: if *chance >= SURE && !weak { "high" } else { "medium" } }, left || says_it_is_fake(v)));
+    }
+    out
+}
+
 /// `dXNlcjpwYXNz` is "user:pass" in base64, which every request with a simple login carries.
 fn opens_to_a_login(v: &str) -> bool {
     crate::hidden::from_base64(v.as_bytes()).is_some_and(|t| t.split_once(':').is_some_and(|(user, pw)| !user.contains(' ') && pw.len() >= 6 && !engine().placeholder.is_match(pw) && !matches!(pw, "password" | "secret" | "passwd" | "pass123" | "password1")))
@@ -442,7 +508,7 @@ pub fn only_mentions_a_key(line: &str) -> bool {
 /// or a validation rule such as `required|min:8`.
 pub fn not_a_value(v: &str) -> bool {
     let starts = |p: &[&str]| p.iter().any(|x| v.starts_with(x));
-    starts(&["$", "%(", "%{", "{{", "env(", "ENV[", "pm_card_", "/run/secrets", "/etc/", "/var/", "./", "../", "http://", "https://", "vault:", "ssm:", "arn:", "secrets."])
+    starts(&["$", "%(", "%{", "{{", "env(", "ENV[", "pm_card_", "/run/secrets", "/etc/", "/var/", "./", "../", "http://", "https://", "vault:", "ssm:", "arn:", "secrets.", "data:"])
         || (v.contains(['_', '-']) && v.chars().all(|c| c.is_ascii_uppercase() || c == '_' || c == '-')) // the name of a setting or header
         || (v.starts_with('/') && v.bytes().all(|b| b.is_ascii_lowercase() || b == b'/' || b == b'-')) // the address of a page
         || v.chars().any(|c| !c.is_ascii() && c.is_alphabetic()) // words on a page in another language
@@ -519,6 +585,7 @@ pub fn redact(text: &str) -> String {
         for h in hits(line, Place_::Env) {
             if !hs.iter().any(|x| h.start < x.end && x.start < h.end) { hs.push(h); }
         }
+        for (p, chance) in crate::guess::judge(line, "") { if chance >= crate::guess::SURE && !line[p.start..p.end].contains("****") && !overlaps(&hs, p.start, p.end) { hs.push(Hit { kind: Kind::Generic, start: p.start, end: p.end, name: None, severity: "high" }); } }
         let mut marks: Vec<(usize, usize, String)> = hs.iter().map(|h| (h.start, h.end, preview(&line[h.start..h.end]))).collect();
         // A key in base64 or spelled out as numbers is still a key.
         for p in crate::hidden::on_line(line) {
@@ -568,7 +635,7 @@ pub struct Leak {
 }
 
 #[derive(Default)]
-pub struct Leaks { map: HashMap<String, Leak>, order: Vec<String>, others: HashMap<String, String>, unpacked: usize }
+pub struct Leaks { map: HashMap<String, Leak>, order: Vec<String>, others: HashMap<String, String>, unpacked: usize, /** Lines still to come of a key or certificate that is being read. */ block: u32 }
 
 const MAX_PLACES: usize = 5;
 const MAX_LEAKS: usize = 300;
@@ -591,12 +658,12 @@ impl Hit { fn rule(&self) -> &'static str { match self.kind { Kind::Known(i) => 
 impl Leaks {
     fn line(&mut self, rel: &str, lineno: usize, line: &str, commit: Option<(&str, &str)>) {
         if line.contains("helperbot-ignore") { return; }
+        self.block = in_block(self.block, line);
         let place = place_of(rel);
         for chunk in chunks(line) {
-            for h in hits(chunk, place) {
+            for (h, fake) in judged(chunk, rel, place, self.block > 0) {
                 // A private key goes on over the next lines; `across` looks at those.
                 if h.rule() == "SEC-PRIVKEY" && !key_follows(&chunk[h.end..]) { continue; }
-                let fake = (h.rule() == GENERIC_ID && says_it_is_fake(&chunk[h.start..h.end])) || crate::verdict::looks_fake(&candidate(chunk, h.start, h.end, rel, h.rule()));
                 let (start, end) = (h.start, h.end);
                 self.add(rel, lineno, &chunk[start..end], h, fake, "", commit);
             }
@@ -619,13 +686,14 @@ impl Leaks {
         if value.len() < 8 || value.contains([' ', '"', '\n', '\t']) { return; }
         let open = format!("{}password = \"{value}\"", if name.len() < 80 && name.chars().all(|c| c.is_ascii_alphanumeric() || "_-.".contains(c)) { format!("{name}_") } else { String::new() });
         for h in hits(&open, Place_::Code) {
-            let fake = crate::verdict::looks_fake(&candidate(&open, h.start, h.end, rel, h.rule()));
+            let fake = crate::guess::about_this(&open, rel, h.start, h.end) < crate::guess::UNLIKELY;
             self.add(rel, lineno, value, h, fake, how, commit);
         }
     }
 
     /// A whole file: its lines, and what only shows when lines are read together.
     fn file(&mut self, rel: &str, text: &str, commit: Option<(&str, &str)>) {
+        self.block = 0;
         for (i, line) in text.lines().enumerate() { self.line(rel, i + 1, line, commit); }
         self.across(rel, text, 0, commit);
         // What counts inside a zip is the name of the file in there.
@@ -733,6 +801,7 @@ impl Leaks {
             if commit.is_none() { l.in_files = true; }
             l.sample_only &= sample;
             l.likely_fake &= fake;
+            if l.rule == GENERIC_ID && h.rule() == GENERIC_ID && crate::model::severity_rank(h.severity) < crate::model::severity_rank(&l.severity) { l.severity = h.severity.into(); }
             // Once it is in the open somewhere, it isn't hidden.
             if how.is_empty() { l.hidden = ""; }
             // The same file seen again in history is the same place, not another one.
@@ -741,7 +810,8 @@ impl Leaks {
             if l.places.len() < MAX_PLACES { l.places.push(place); }
             return;
         }
-        if self.map.len() >= MAX_LEAKS { return; }
+        // Hundreds of test passwords must not push out the one real key.
+        if self.map.len() >= if h.rule() == GENERIC_ID && (sample || fake) { MAX_LEAKS / 2 } else { MAX_LEAKS } { return; }
         let (rule, name) = match h.kind {
             Kind::Known(i) => (DETECTORS[i].id, DETECTORS[i].name.to_string()),
             Kind::Generic => (GENERIC_ID, h.name.unwrap_or_else(|| "Password, key or token".to_string())),
@@ -760,7 +830,7 @@ impl Leaks {
         for l in &mut v {
             // A key in a test or a README is usually fake, but not always: keep it, further down.
             // The same goes for one our model doubts: it moves down, it never disappears.
-            if (l.sample_only || l.likely_fake) && l.severity != "low" { l.severity = if l.sample_only && l.likely_fake { "low" } else { "medium" }.into(); }
+            if (l.sample_only || l.likely_fake) && l.severity != "low" { l.severity = if l.sample_only && l.likely_fake || l.rule == GENERIC_ID && l.severity == "medium" { "low" } else { "medium" }.into(); }
         }
         v.sort_by(|a, b| crate::model::severity_rank(&a.severity).cmp(&crate::model::severity_rank(&b.severity)).then(b.in_files.cmp(&a.in_files)));
         v
@@ -825,21 +895,10 @@ fn each_line(root: &str, mut f: impl FnMut(&str, usize, &str)) {
     });
 }
 
-/// A credential with up to 400 bytes of its line on either side.
-fn candidate<'a>(line: &'a str, s: usize, e: usize, file: &'a str, rule: &'a str) -> crate::verdict::Candidate<'a> {
-    let from = (0..=s.saturating_sub(400)).rev().find(|i| line.is_char_boundary(*i)).unwrap_or(0);
-    let to = (e + 400..line.len()).find(|i| line.is_char_boundary(*i)).unwrap_or(line.len());
-    crate::verdict::Candidate { value: &line[s..e], before: &line[from..s], after: &line[e..to], file, rule }
-}
-
 /// Ask the model about a value another rule found on this line.
 pub fn looks_fake(file: &str, line: &str, start: usize, end: usize) -> bool {
-    says_it_is_fake(&line[start..end]) || crate::verdict::looks_fake(&candidate(line, start, end, file, GENERIC_ID))
+    says_it_is_fake(&line[start..end]) || crate::guess::about_this(line, file, start, end) < crate::guess::UNLIKELY
 }
-
-/// Training data for `verdict`: where each candidate is and its numbers, never its value.
-#[derive(Serialize)]
-pub struct Row { pub file: String, pub line: usize, pub start: usize, pub end: usize, pub rule: &'static str, pub severity: &'static str, pub sample: bool, pub fingerprint: String, pub x: Vec<f32> }
 
 /// The same reading, for files that are in memory.
 pub fn scan_texts<'a>(files: impl Iterator<Item = (&'a String, &'a String)>, env_is_private: bool, leaks: &mut Leaks) {
@@ -849,40 +908,46 @@ pub fn scan_texts<'a>(files: impl Iterator<Item = (&'a String, &'a String)>, env
     }
 }
 
-pub fn training_rows(root: &str) -> Vec<Row> {
-    let mut out = Vec::new();
+/// One finding, for measuring: where it is and what was said about it, never its value.
+#[derive(Serialize)]
+pub struct Row { pub file: String, pub line: usize, pub start: usize, pub end: usize, pub rule: &'static str, pub severity: &'static str, pub sample: bool, pub fake: bool, pub fingerprint: String }
+
+/// Every place the finder would report in this folder, line by line.
+pub fn found_rows(root: &str) -> Vec<Row> {
+    let (mut out, mut block) = (Vec::new(), 0);
     each_line(root, |rel, n, line| {
+        block = in_block(if n == 1 { 0 } else { block }, line);
         for chunk in chunks(line) {
             let base = line[..chunk.as_ptr() as usize - line.as_ptr() as usize].chars().count();
-            for h in hits(chunk, place_of(rel)) {
+            for (h, fake) in judged(chunk, rel, place_of(rel), block > 0) {
                 let v = &chunk[h.start..h.end];
-                let rule = match h.kind { Kind::Known(i) => DETECTORS[i].id, Kind::Generic => GENERIC_ID, Kind::Env => ENV_ID };
                 let start = base + chunk[..h.start].chars().count();
-                let c = candidate(chunk, h.start, h.end, rel, rule);
-                out.push(Row { file: rel.into(), line: n, start, end: start + v.chars().count(), rule, severity: h.severity, sample: sample_path(rel),
-                    fingerprint: Sha256::digest(v.as_bytes()).iter().take(8).map(|b| format!("{b:02x}")).collect(), x: crate::verdict::features(&c).to_vec() });
+                out.push(Row { file: rel.into(), line: n, start, end: start + v.chars().count(), rule: h.rule(), severity: h.severity, sample: sample_path(rel), fake, fingerprint: fingerprint(v) });
             }
         }
     });
     out
 }
 
-/// The same numbers for places somebody else labelled: (file, line, start, end), counted in characters.
-pub fn training_rows_at(root: &str, places: &[(String, usize, usize, usize)]) -> Vec<Row> {
-    let mut want: HashMap<(&str, usize), Vec<(usize, usize)>> = HashMap::new();
-    for (f, n, a, b) in places { want.entry((f, *n)).or_default().push((*a, *b)); }
-    let mut out = Vec::new();
+/// For training: every value that could be a credential (see guess.rs), as (file, line, start, end, fingerprint, what the
+/// rules already say about it, numbers). 1: a known service's format, 2: one of the looser rules, 0: nothing yet.
+pub fn guess_rows(root: &str, mut f: impl FnMut(&str, usize, usize, usize, u64, u8, &[f32])) {
     each_line(root, |rel, n, line| {
-        for &(a, b) in want.get(&(rel, n)).into_iter().flatten() {
-            let at = |i: usize| line.char_indices().nth(i).map(|x| x.0).unwrap_or(line.len());
-            let (s, e) = (at(a), at(b));
-            if e.saturating_sub(s) < 4 || e - s > 400 { continue; }
-            let c = candidate(line, s, e, rel, GENERIC_ID);
-            out.push(Row { file: rel.into(), line: n, start: a, end: b, rule: GENERIC_ID, severity: "high", sample: sample_path(rel),
-                fingerprint: Sha256::digest(c.value.as_bytes()).iter().take(8).map(|b| format!("{b:02x}")).collect(), x: crate::verdict::features(&c).to_vec() });
+        for chunk in chunks(line) {
+            let low = chunk.to_ascii_lowercase();
+            let mut spots = crate::guess::spots(chunk, &low);
+            let known = hits(chunk, place_of(rel));
+            // What another rule finds is asked about too, so the model has to know such places.
+            for h in known.iter().filter(|h| !matches!(h.kind, Kind::Known(_))) { if !spots.iter().any(|s| s.start < h.end && h.start < s.end) { spots.push(crate::guess::spot_at(chunk, h.start, h.end)); } }
+            let base = line[..chunk.as_ptr() as usize - line.as_ptr() as usize].chars().count();
+            for s in spots {
+                let v = &chunk[s.start..s.end];
+                let said = known.iter().filter(|h| h.start < s.end && s.start < h.end).map(|h| if matches!(h.kind, Kind::Known(_)) { 1 } else { 2 }).min().unwrap_or(0);
+                let start = base + chunk[..s.start].chars().count();
+                f(rel, n, start, start + v.chars().count(), u64::from_be_bytes(Sha256::digest(v.as_bytes())[..8].try_into().unwrap()), said, &crate::guess::features(&crate::guess::Around { line: chunk, low: &low, file: rel }, &s));
+            }
         }
     });
-    out
 }
 
 #[derive(Clone, Serialize, serde::Deserialize, Default)]
@@ -982,6 +1047,7 @@ impl Log {
             self.people = self.file.as_deref().filter(|f| crate::people::worth_it(f)).map(|_| Default::default());
         } else if text.starts_with("@@ ") {
             self.end_hunk(leaks);
+            leaks.block = 0;
             self.in_hunk = true;
             self.line = text.split('+').nth(1).and_then(|s| s.split([',', ' ']).next()).and_then(|s| s.parse().ok()).unwrap_or(0);
             self.hunk_at = self.line.saturating_sub(1);
@@ -1121,11 +1187,14 @@ mod tests {
 
     #[test]
     fn ignores_placeholders_and_ordinary_code() {
-        for line in ["apiKey: 'your_api_key_here'", "const token = process.env.API_TOKEN;", "password = 'changeme-now'", "key = 'AKIAIOSFODNN7EXAMPLE'",
+        for line in ["apiKey: 'your_api_key_here'", "const token = process.env.API_TOKEN;", "key = 'AKIAIOSFODNN7EXAMPLE'",
                      "postgres://user:${DB_PASS}@host/db", "const secretariat = 'a long ordinary sentence'", "OPENAI_API_KEY=sk-proj-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
                      "<input type='password' placeholder='password'>", "https://github.com/a/b"] {
             assert!(rules(line, "src/a.js").is_empty(), "false alarm: {line}");
         }
+        // Somebody left the password that came with it. Anyone would try that one, and it is no key to replace.
+        let v = file("src/a.js", "password = 'changeme-now'");
+        assert!(v.len() == 1 && v[0].likely_fake && v[0].severity == "low", "{}", v[0].severity);
         assert!(rules("API_KEY=", ".env").is_empty());
         assert!(rules("API_KEY=your-key-here-123", ".env.example").is_empty());
         // Somebody filled in the example file.

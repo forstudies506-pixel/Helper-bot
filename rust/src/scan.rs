@@ -43,7 +43,7 @@ pub fn worth_scanning(rel: &str) -> bool {
 pub fn iter_files(root: &str) -> Vec<String> {
     let root_path = Path::new(root);
     let mut files = Vec::new();
-    let walker = WalkDir::new(root).into_iter().filter_entry(|e| {
+    let walker = WalkDir::new(root).sort_by_file_name().into_iter().filter_entry(|e| {
         if e.depth() > 0 && e.file_type().is_dir() {
             let n = e.file_name().to_string_lossy();
             return !SKIP_DIRS.contains(&n.as_ref()) && !crate::scope::VENDORED.contains(&n.as_ref());
