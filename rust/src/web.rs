@@ -89,7 +89,8 @@ fn page_css() -> &'static str {
 }
 fn joined() -> String {
     let (scripts, styles) = (TOGETHER.iter().map(|n| format!("<script src=\"/static/{n}.js\"></script>\n")).collect::<String>(), "<link rel=\"stylesheet\" href=\"/static/style.css\">\n<link rel=\"stylesheet\" href=\"/static/graph.css\">\n");
-    INDEX_HTML.replace(&scripts, "<script src=\"/static/page.js\"></script>\n").replace(styles, "<link rel=\"stylesheet\" href=\"/static/page.css\">\n")
+    // Git on Windows may have written the page with other line ends.
+    INDEX_HTML.replace("\r\n", "\n").replace(&scripts, "<script src=\"/static/page.js\"></script>\n").replace(styles, "<link rel=\"stylesheet\" href=\"/static/page.css\">\n")
 }
 
 /// The page names its files by version. Browsers keep those for good, and always ask for the page itself,
