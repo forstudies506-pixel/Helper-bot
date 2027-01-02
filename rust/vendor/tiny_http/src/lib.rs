@@ -116,6 +116,63 @@ pub use request::{ReadWrite, Request};
 pub use response::{Response, ResponseBox};
 pub use test::TestRequest;
 
+/// Helper Bot: what one visitor may take up, so that the others are still served. The original has no limits at all.
+pub mod limits {
+    use std::collections::HashMap;
+    use std::net::IpAddr;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Mutex;
+    use std::time::Duration;
+
+    /// How long one read waits before the deadlines below are looked at.
+    pub const SILENCE: Duration = Duration::from_secs(5);
+    /// How long an answer may be stuck on its way out.
+    pub const STUCK: Duration = Duration::from_secs(30);
+    /// From the first byte of a request to the last one of its head, and the same again for a short body.
+    pub const HEADER: Duration = Duration::from_secs(15);
+    /// Between two requests on one connection. Longer than the minute that the servers in front of this one allow.
+    pub const IDLE: Duration = Duration::from_secs(120);
+    /// Bytes and lines in the head of a request.
+    pub const HEAD: usize = 32 * 1024;
+    pub const HEADERS: usize = 100;
+    /// Connections at the same time. One address gets half of them at most.
+    pub static CONNECTIONS: AtomicUsize = AtomicUsize::new(1000);
+
+    static TAKEN: Mutex<Option<(usize, HashMap<IpAddr, usize>)>> = Mutex::new(None);
+    pub(crate) struct Seat(Option<IpAddr>);
+    impl Seat {
+        pub(crate) fn take(who: Option<IpAddr>) -> Option<Seat> {
+            let most = CONNECTIONS.load(Ordering::Relaxed).max(2);
+            let mut t = TAKEN.lock().unwrap_or_else(|e| e.into_inner());
+            let (all, by) = t.get_or_insert_with(Default::default);
+            if *all >= most || who.map_or(false, |w| by.get(&w).map_or(false, |n| *n >= most / 2)) {
+                return None;
+            }
+            *all += 1;
+            if let Some(w) = who {
+                *by.entry(w).or_insert(0) += 1;
+            }
+            Some(Seat(who))
+        }
+    }
+    impl Drop for Seat {
+        fn drop(&mut self) {
+            let mut t = TAKEN.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((all, by)) = t.as_mut() {
+                *all = all.saturating_sub(1);
+                if let Some(w) = self.0 {
+                    if let Some(n) = by.get_mut(&w) {
+                        *n -= 1;
+                        if *n == 0 {
+                            by.remove(&w);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 mod client;
 mod common;
 mod connection;
@@ -292,7 +349,12 @@ impl Server {
             log::debug!("Running accept thread");
             while !inside_close_trigger.load(Relaxed) {
                 let new_client = match server.accept() {
-                    Ok((sock, _)) => {
+                    Ok((sock, from)) => {
+                        // Full: this one is turned away at once, which costs nothing.
+                        let seat = match limits::Seat::take(from.map(|a| a.ip())) {
+                            Some(s) => s,
+                            None => continue,
+                        };
                         use util::RefinedTcpStream;
                         let (read_closable, write_closable) = match ssl {
                             None => RefinedTcpStream::new(sock),
@@ -311,27 +373,31 @@ impl Server {
                             Some(ref _ssl) => unreachable!(),
                         };
 
-                        Ok(ClientConnection::new(write_closable, read_closable))
+                        Ok((ClientConnection::new(write_closable, read_closable), seat))
+                    }
+                    // Helper Bot: one connection that fails, or a moment without free file handles, used to end the
+                    // listening for good while the program went on running.
+                    Err(e) if !inside_close_trigger.load(Relaxed) => {
+                        log::error!("Error accepting new client: {}", e);
+                        thread::sleep(Duration::from_millis(20));
+                        continue;
                     }
                     Err(e) => Err(e),
                 };
 
                 match new_client {
-                    Ok(client) => {
+                    Ok((client, seat)) => {
                         let messages = inside_messages.clone();
-                        let mut client = Some(client);
+                        let mut client = Some((client, seat));
                         tasks_pool.spawn(Box::new(move || {
-                            if let Some(client) = client.take() {
-                                // Synchronization is needed for HTTPS requests to avoid a deadlock
-                                if client.secure() {
-                                    let (sender, receiver) = mpsc::channel();
-                                    for rq in client {
-                                        messages.push(rq.with_notify_sender(sender.clone()).into());
-                                        receiver.recv().unwrap();
-                                    }
-                                } else {
-                                    for rq in client {
-                                        messages.push(rq.into());
+                            if let Some((client, _seat)) = client.take() {
+                                // Helper Bot: one request at a time, as the original does for HTTPS only. Otherwise a single
+                                // connection could line up any number of them without reading the answers.
+                                let (sender, receiver) = mpsc::channel();
+                                for rq in client {
+                                    messages.push(rq.with_notify_sender(sender.clone()).into());
+                                    if receiver.recv().is_err() {
+                                        break;
                                     }
                                 }
                             }

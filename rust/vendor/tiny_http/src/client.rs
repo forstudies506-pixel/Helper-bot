@@ -6,8 +6,10 @@ use std::io::{BufReader, BufWriter, ErrorKind, Read};
 
 use std::net::SocketAddr;
 use std::str::FromStr;
+use std::time::Instant;
 
 use crate::common::{HTTPVersion, Method};
+use crate::limits;
 use crate::util::RefinedTcpStream;
 use crate::util::{SequentialReader, SequentialReaderBuilder, SequentialWriterBuilder};
 use crate::Request;
@@ -77,15 +79,28 @@ impl ClientConnection {
     ///
     /// Reads until `CRLF` is reached. The next read will start
     ///  at the first byte of the new line.
-    fn read_next_line(&mut self) -> IoResult<AsciiString> {
+    /// Helper Bot: a request has to arrive within `limits::HEADER` of its first byte, and its head may not be
+    /// longer than `limits::HEAD`. Between two requests a connection may stay quiet for `limits::IDLE`.
+    fn read_next_line(&mut self, head: &mut (Option<Instant>, Instant, usize)) -> IoResult<AsciiString> {
         let mut buf = Vec::new();
         let mut prev_byte_was_cr = false;
 
         loop {
             let byte = self.next_header_source.by_ref().bytes().next();
+            if head.0.map_or(head.1.elapsed() > limits::IDLE, |t| t.elapsed() > limits::HEADER) {
+                return Err(IoError::new(ErrorKind::ConnectionAborted, "took too long"));
+            }
+            head.2 += 1;
+            if head.2 > limits::HEAD {
+                return Err(IoError::new(ErrorKind::ConnectionAborted, "too long"));
+            }
 
             let byte = match byte {
-                Some(b) => b?,
+                Some(Err(ref e)) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted) => continue,
+                Some(b) => {
+                    head.0.get_or_insert_with(Instant::now);
+                    b?
+                }
                 None => return Err(IoError::new(ErrorKind::ConnectionAborted, "Unexpected EOF")),
             };
 
@@ -104,10 +119,11 @@ impl ClientConnection {
     /// Reads a request from the stream.
     /// Blocks until the header has been read.
     fn read(&mut self) -> Result<Request, ReadError> {
+        let mut head = (None, Instant::now(), 0);
         let (method, path, version, headers) = {
             // reading the request line
             let (method, path, version) = {
-                let line = self.read_next_line().map_err(ReadError::ReadIoError)?;
+                let line = self.read_next_line(&mut head).map_err(ReadError::ReadIoError)?;
 
                 parse_request_line(
                     line.as_str().trim(), // TODO: remove this conversion
@@ -118,11 +134,14 @@ impl ClientConnection {
             let headers = {
                 let mut headers = Vec::new();
                 loop {
-                    let line = self.read_next_line().map_err(ReadError::ReadIoError)?;
+                    let line = self.read_next_line(&mut head).map_err(ReadError::ReadIoError)?;
 
                     if line.is_empty() {
                         break;
                     };
+                    if headers.len() >= limits::HEADERS {
+                        return Err(ReadError::WrongHeader(version));
+                    }
                     headers.push(match FromStr::from_str(line.as_str().trim()) {
                         // TODO: remove this conversion
                         Ok(h) => h,

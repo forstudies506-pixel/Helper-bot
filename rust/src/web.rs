@@ -4,7 +4,7 @@
 //! proves nothing existing changed) -> zip. Jobs live in memory; their files are reaped after a TTL.
 use crate::engine::{self, Kept, Project, STAGES};
 use crate::util::{program, rx};
-use crate::{app, assistant, github, harden, live, secrets, store};
+use crate::{app, assistant, gate, github, harden, live, secrets, store};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -83,12 +83,28 @@ fn index() -> &'static str {
     H.get_or_init(|| rx(r#"((?:src|href)=")(/static/[\w.-]+\.(?:js|css)|/favicon\.svg)""#).replace_all(INDEX_HTML, format!("${{1}}${{2}}?v={}\"", version())).replace("<!--share-->", &share()).replace("<html ", &format!("<html data-version=\"{}\" ", version())))
 }
 
+/// The page's own files, each compressed once and then kept: a quarter of the size, and no work per visitor.
+fn squeezed(text: &'static str) -> &'static [u8] {
+    static ALL: Mutex<Vec<(usize, &'static [u8])>> = Mutex::new(Vec::new());
+    let mut all = lock(&ALL);
+    if let Some(x) = all.iter().find(|x| x.0 == text.as_ptr() as usize) { return x.1; }
+    let mut z = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+    let _ = std::io::Write::write_all(&mut z, text.as_bytes());
+    let b: &'static [u8] = z.finish().unwrap_or_default().leak();
+    all.push((text.as_ptr() as usize, b));
+    b
+}
+
 fn asset(req: tiny_http::Request, kind: &str, body: &'static str) {
     let tag = format!("\"{}\"", version());
     let same = req.headers().iter().any(|h| h.field.equiv("If-None-Match") && h.value.as_str().contains(&tag));
     let pinned = req.url().contains(&format!("?v={}", version()));
-    let mut r = if same { Response::from_string("").with_status_code(304) } else { Response::from_string(body) };
-    for (k, v) in [("Content-Type", kind), ("ETag", &tag), ("Cache-Control", if pinned { "public, max-age=31536000, immutable" } else { "no-cache" })] {
+    // On someone's own computer nothing travels, so there is nothing to make smaller.
+    let small = app::here().is_none() && req.headers().iter().any(|h| h.field.equiv("Accept-Encoding") && h.value.as_str().contains("gzip"));
+    let data: &'static [u8] = if same { &[] } else if small { squeezed(body) } else { body.as_bytes() };
+    let mut r = Response::new(tiny_http::StatusCode(if same { 304 } else { 200 }), vec![], data, Some(data.len()), None);
+    if small && !same { r.add_header(Header::from_bytes(&b"Content-Encoding"[..], &b"gzip"[..]).unwrap()); }
+    for (k, v) in [("Vary", "Accept-Encoding"), ("Content-Type", kind), ("ETag", &tag), ("Cache-Control", if pinned { "public, max-age=31536000, immutable" } else { "no-cache" })] {
         r.add_header(Header::from_bytes(k.as_bytes(), v.as_bytes()).unwrap());
     }
     let _ = req.respond(security_headers(r));
@@ -130,10 +146,14 @@ struct Limits {
     job_ttl: u64,
     per_ip_per_hour: usize,
     max_queue: usize,
+    /// Scans that work at the same time, and finished ones that stay on the disk.
+    at_once: usize,
+    keep: usize,
 }
+static PLACES: gate::Places = gate::Places::new();
 fn limits() -> Limits {
     // On someone's own computer the only limits are those that catch a wrong folder.
-    if app::here().is_some() { return Limits { max_repo_mb: 2000, max_files: 100_000, clone_timeout: 3600, job_ttl: u64::MAX, per_ip_per_hour: usize::MAX, max_queue: 4 }; }
+    if app::here().is_some() { return Limits { max_repo_mb: 2000, max_files: 100_000, clone_timeout: 3600, job_ttl: u64::MAX, per_ip_per_hour: usize::MAX, max_queue: 4, at_once: 2, keep: 4 }; }
     Limits {
         max_repo_mb: env_usize("HELPERBOT_MAX_REPO_MB", 200) as u64,
         max_files: env_usize("HELPERBOT_MAX_FILES", 20000),
@@ -141,6 +161,8 @@ fn limits() -> Limits {
         job_ttl: env_usize("HELPERBOT_JOB_TTL", 3600) as u64,
         per_ip_per_hour: env_usize("HELPERBOT_RATE", 12),
         max_queue: env_usize("HELPERBOT_MAX_QUEUE", 20),
+        at_once: env_usize("HELPERBOT_PARALLEL", 2),
+        keep: env_usize("HELPERBOT_KEEP", 30),
     }
 }
 
@@ -350,7 +372,8 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> { m.lock().unwrap_or_el
 /// Phase 1: fetch the repo and recognise its archetype, then pause for the user to confirm.
 fn run_detect(jobs: Jobs, id: String, spec: Spec) {
     let lim = limits();
-    let base = lock(&jobs).get(&id).map(|j| j.dir.clone()).unwrap();
+    let _place = PLACES.take(lim.at_once);
+    let Some(base) = lock(&jobs).get(&id).map(|j| j.dir.clone()) else { return };
     let set_stage = |s: &str| {
         if let Some(j) = lock(&jobs).get_mut(&id) {
             j.stage = s.to_string();
@@ -425,6 +448,7 @@ fn run_harden(jobs: Jobs, id: String, arch: crate::profile::Archetype, host: Opt
     let show = |s: &str, v: Value| {
         if let Some(j) = lock(&jobs).get_mut(&id) { j.live.insert(s.to_string(), v); }
     };
+    let _place = PLACES.take(limits().at_once);
     let kept = match engine::repair(&p, arch, host, &set_stage, &show) { Ok(k) => k, Err(e) => return fail_job(&jobs, &id, &p.base, e) };
     set_stage("package");
     if let Err(e) = finish(&jobs, &id, &kept, None) { return fail_job(&jobs, &id, &p.base, e); }
@@ -525,13 +549,7 @@ pub fn enter(req: tiny_http::Request, cookie: &str) {
     let _ = req.respond(security_headers(r));
 }
 
-fn client_ip(req: &tiny_http::Request) -> String {
-    let header = |n: &'static str| req.headers().iter().find(|h| h.field.equiv(n)).map(|h| h.value.as_str().to_string());
-    // Render sits behind Cloudflare, which writes this one itself. Anyone can add to X-Forwarded-For.
-    if let Some(ip) = header("CF-Connecting-IP") { return ip.trim().to_string(); }
-    if let Some(list) = header("X-Forwarded-For") { return list.split(',').next().unwrap_or("").trim().to_string(); }
-    req.remote_addr().map(|a| a.ip().to_string()).unwrap_or_else(|| "unknown".into())
-}
+fn client_ip(req: &tiny_http::Request) -> String { gate::who(req).to_string() }
 
 fn json_resp(status: u16, body: Value) -> Response<std::io::Cursor<Vec<u8>>> {
     let data = serde_json::to_vec(&body).unwrap();
@@ -554,6 +572,7 @@ fn security_headers<R: Read>(mut resp: Response<R>) -> Response<R> {
         if from.iter().any(|o| o == "https://huggingface.co") { from.push("https://*.hf.co".into()); }
         format!("default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; worker-src 'self' blob:; style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src 'self' blob: {}; frame-ancestors 'none'; base-uri 'none'; form-action 'self'", from.join(" "))
     }).as_bytes());
+    if site().is_some() { add(&mut resp, b"Strict-Transport-Security", b"max-age=31536000"); }
     add(&mut resp, b"X-Content-Type-Options", b"nosniff");
     add(&mut resp, b"X-Frame-Options", b"DENY");
     // Lets the on-device AI use more than one processor core.
@@ -562,6 +581,20 @@ fn security_headers<R: Read>(mut resp: Response<R>) -> Response<R> {
     add(&mut resp, b"Referrer-Policy", b"no-referrer");
     add(&mut resp, b"Permissions-Policy", b"camera=(), microphone=(), geolocation=()");
     resp
+}
+
+/// Every request comes through here first. In the app its own lock does this job.
+fn let_in(req: tiny_http::Request, gate: &gate::Gate) -> Option<tiny_http::Request> {
+    let change = !matches!(req.method(), Method::Get | Method::Head);
+    let kind = if change { gate::Kind::Change } else if req.url().starts_with("/api/") { gate::Kind::Ask } else { gate::Kind::Look };
+    if app::here().is_some() || req.url() == "/healthz" { return Some(req); }
+    if req.url().len() > 2048 { plain(req, 414, "That address is too long."); return None; }
+    if !matches!(req.method(), Method::Get | Method::Head | Method::Post | Method::Put | Method::Delete) { plain(req, 405, "method not allowed"); return None; }
+    let Some(wait) = gate.stop(gate::who(&req), kind) else { return Some(req) };
+    let mut r = json_resp(429, json!({"error": format!("That was a lot at once. Wait {wait} seconds and try again.")}));
+    r.add_header(Header::from_bytes(&b"Retry-After"[..], wait.to_string().as_bytes()).unwrap());
+    respond(req, r);
+    None
 }
 
 fn handle(req: tiny_http::Request, jobs: &Jobs, recent: &Recent, work: &Path, store: &Option<Arc<store::Store>>) {
@@ -676,10 +709,17 @@ fn wrong_link(raw: &str, own: bool) -> &'static str {
     if own { "Paste a GitHub link, like https://github.com/owner/project, or choose a folder." } else { "That isn't a GitHub link. Open your project on GitHub and copy its address. It looks like https://github.com/owner/project" }
 }
 
+/// Each scan keeps its files for a while, so the oldest ones that are done make room for a new one.
+fn make_room(jobs: &Jobs, keep: usize) {
+    let mut all = lock(jobs);
+    let mut done: Vec<(Instant, String)> = all.iter().filter(|(_, j)| j.status != "running" && j.trial.as_ref().is_none_or(|t| t["state"] != "running")).map(|(k, j)| (j.updated, k.clone())).collect();
+    done.sort();
+    for (_, k) in done.iter().take((done.len() + 1).saturating_sub(keep.max(1))) { if let Some(j) = all.remove(k) { let _ = std::fs::remove_dir_all(&j.dir); } }
+}
+
 fn create(mut req: tiny_http::Request, jobs: &Jobs, recent: &Recent, work: &Path) {
     let lim = limits();
-    let mut body = String::new();
-    let _ = req.as_reader().take(16 * 1024).read_to_string(&mut body);
+    let body = gate::read(&mut req, 16 * 1024);
     let asked: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
     let url = asked["url"].as_str().unwrap_or("").to_string();
     let mut spec = match (parse_url(&url), app::here()) {
@@ -703,6 +743,7 @@ fn create(mut req: tiny_http::Request, jobs: &Jobs, recent: &Recent, work: &Path
         }
         q.push(now);
     }
+    make_room(jobs, lim.keep);
     let id = app::secret();
     let dir = work.join(format!("job-{id}"));
     if std::fs::create_dir_all(&dir).is_err() {
@@ -735,8 +776,7 @@ fn create(mut req: tiny_http::Request, jobs: &Jobs, recent: &Recent, work: &Path
 }
 
 fn choose_profile(mut req: tiny_http::Request, jobs: &Jobs, id: &str) {
-    let mut body = String::new();
-    let _ = req.as_reader().take(1024).read_to_string(&mut body);
+    let body = gate::read(&mut req, 1024);
     let v: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
     let slug = v["profile"].as_str().unwrap_or("").to_string();
     let host = v["host"].as_str().and_then(crate::stack::Host::from_slug);
@@ -767,8 +807,7 @@ static ASKING: AtomicUsize = AtomicUsize::new(0);
 
 /// A question about one finished job. Answered on its own thread: a model can take a minute.
 fn ask(mut req: tiny_http::Request, jobs: &Jobs, recent: &Recent, id: &str) {
-    let mut body = String::new();
-    let _ = req.as_reader().take(64 * 1024).read_to_string(&mut body);
+    let body = gate::read(&mut req, 64 * 1024);
     let v: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
     let question: String = v["question"].as_str().unwrap_or("").trim().chars().take(2000).collect();
     if question.is_empty() {
@@ -819,7 +858,7 @@ fn records(mut req: tiny_http::Request, method: Method, store: &Option<Arc<store
     };
     let mut body = String::new();
     if method != Method::Get {
-        let _ = req.as_reader().take(store::MAX_BODY as u64 + 1).read_to_string(&mut body);
+        body = gate::read(&mut req, store::MAX_BODY + 1);
         if body.len() > store::MAX_BODY {
             return respond(req, json_resp(413, json!({"error": "That project is too large to save."})));
         }
@@ -877,8 +916,7 @@ fn frame(req: tiny_http::Request) {
 
 /// The two questions of connecting GitHub that a browser can't ask by itself.
 fn connect(mut req: tiny_http::Request, recent: &Recent, path: &str) {
-    let mut body = String::new();
-    let _ = req.as_reader().take(1024).read_to_string(&mut body);
+    let body = gate::read(&mut req, 1024);
     let v: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
     {
         let mut rec = lock(recent);
@@ -937,11 +975,12 @@ fn download(req: tiny_http::Request, jobs: &Jobs, id: &str, applied: bool) {
             _ => return respond(req, json_resp(404, json!({"error": "not ready"}))),
         }
     };
-    let data = match std::fs::read(&zpath) {
-        Ok(d) => d,
+    // Piece by piece from the disk: a zip can be larger than the memory of a small server.
+    let (file, len) = match std::fs::File::open(&zpath).and_then(|f| f.metadata().map(|m| (f, m.len()))) {
+        Ok(x) => x,
         Err(_) => return respond(req, json_resp(404, json!({"error": "gone"}))),
     };
-    let mut resp = Response::from_data(data)
+    let mut resp = Response::new(tiny_http::StatusCode(200), vec![], std::io::BufReader::with_capacity(64 * 1024, file), Some(len as usize), None)
         .with_header(Header::from_bytes(&b"Content-Type"[..], &b"application/zip"[..]).unwrap())
         .with_header(Header::from_bytes(&b"Content-Disposition"[..], format!("attachment; filename=\"{zname}\"").as_bytes()).unwrap());
     resp = security_headers(resp);
@@ -969,14 +1008,17 @@ pub fn serve(addr: &str) -> std::io::Result<()> {
 pub fn run(server: Server, work: PathBuf, store: Option<Arc<store::Store>>) {
     let jobs: Jobs = Arc::new(Mutex::new(HashMap::new()));
     let recent: Recent = Arc::new(Mutex::new(HashMap::new()));
+    let gate: Arc<gate::Gate> = Default::default();
 
     // reaper
     {
         let jobs = jobs.clone();
         let recent = recent.clone();
+        let gate = gate.clone();
         let ttl = limits().job_ttl;
         std::thread::spawn(move || loop {
             std::thread::sleep(Duration::from_secs(60));
+            gate.forget();
             // Who was here is forgotten after an hour, not just ignored.
             lock(&recent).retain(|_, q| { q.retain(|t| t.elapsed() < Duration::from_secs(3600)); !q.is_empty() });
             let mut map = lock(&jobs);
@@ -989,23 +1031,12 @@ pub fn run(server: Server, work: PathBuf, store: Option<Arc<store::Store>>) {
         });
     }
 
-    let server = Arc::new(server);
-    let mut handles = Vec::new();
-    let threads = env_usize("HELPERBOT_HTTP_THREADS", 4).max(1);
-    for _ in 0..threads {
-        let server = server.clone();
-        let jobs = jobs.clone();
-        let recent = recent.clone();
-        let work = work.clone();
-        let store = store.clone();
-        handles.push(std::thread::spawn(move || {
-            for req in server.incoming_requests() {
-                handle(req, &jobs, &recent, &work, &store);
-            }
-        }));
-    }
-    for h in handles {
-        let _ = h.join();
+    tiny_http::limits::CONNECTIONS.store(env_usize("HELPERBOT_MAX_CONNECTIONS", 1000), Ordering::Relaxed);
+    // Each request has a thread of its own, so a visitor on a slow line only ever holds up themselves. There are never more
+    // of them than connections, because a connection asks one thing at a time.
+    for req in server.incoming_requests() {
+        let (jobs, recent, work, store, gate) = (jobs.clone(), recent.clone(), work.clone(), store.clone(), gate.clone());
+        let _ = std::thread::Builder::new().name("visitor".into()).stack_size(1 << 20).spawn(move || if let Some(req) = let_in(req, &gate) { handle(req, &jobs, &recent, &work, &store) });
     }
 }
 

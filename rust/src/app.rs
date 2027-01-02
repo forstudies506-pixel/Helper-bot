@@ -211,8 +211,7 @@ impl App {
         let path = req.url().split('?').next().unwrap_or("").to_string();
         let Some(what) = path.strip_prefix("/api/app/").map(String::from) else { return Some(req) };
         let post = *req.method() == tiny_http::Method::Post;
-        let mut body = String::new();
-        if post { let _ = req.as_reader().take(16 * 1024).read_to_string(&mut body); }
+        let body = if post { crate::gate::read(&mut req, 16 * 1024) } else { String::new() };
         let v: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
         match (post, what.as_str()) {
             (true, "alive") => { *hold(&self.seen) = (Instant::now(), false); crate::web::json(req, 200, json!({"ok": true})) }

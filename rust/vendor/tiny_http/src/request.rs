@@ -96,7 +96,7 @@ impl<R: Write> Write for NotifyOnDrop<R> {
 }
 impl<R> Drop for NotifyOnDrop<R> {
     fn drop(&mut self) {
-        self.sender.send(()).unwrap();
+        self.sender.send(()).ok();
     }
 }
 
@@ -145,6 +145,12 @@ where
         .iter()
         .find(|h: &&Header| h.field.equiv("Transfer-Encoding"))
         .map(|h| h.value.clone());
+
+    // Helper Bot: a request whose length is unclear could be read in two ways by two servers in a row.
+    let lengths: Vec<_> = headers.iter().filter(|h: &&Header| h.field.equiv("Content-Length")).collect();
+    if lengths.len() > 1 || (transfer_encoding.is_some() && !lengths.is_empty()) || lengths.iter().any(|h| h.value.as_str().parse::<u32>().is_err()) {
+        return Err(RequestCreationError::CreationIoError(IoError::new(ErrorKind::ConnectionAborted, "unclear length")));
+    }
 
     // finding the content-length header
     let content_length = if transfer_encoding.is_some() {
@@ -197,7 +203,9 @@ where
             let mut buffer = vec![0; content_length];
             let mut offset = 0;
 
+            let start = std::time::Instant::now();
             while offset != content_length {
+                if start.elapsed() > crate::limits::HEADER { return Err(RequestCreationError::CreationIoError(IoError::new(ErrorKind::ConnectionAborted, "took too long"))); }
                 let read = source_data.read(&mut buffer[offset..])?;
                 if read == 0 {
                     // the socket returned EOF, but we were before the expected content-length
@@ -435,7 +443,7 @@ impl Request {
     {
         let res = self.respond_impl(response);
         if let Some(sender) = self.notify_when_responded.take() {
-            sender.send(()).unwrap();
+            sender.send(()).ok();
         }
         res
     }
@@ -491,7 +499,7 @@ impl Drop for Request {
             let response = Response::empty(500);
             let _ = self.respond_impl(response); // ignoring any potential error
             if let Some(sender) = self.notify_when_responded.take() {
-                sender.send(()).unwrap();
+                sender.send(()).ok();
             }
         }
     }

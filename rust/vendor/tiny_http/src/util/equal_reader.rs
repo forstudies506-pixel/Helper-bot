@@ -66,10 +66,15 @@ where
     fn drop(&mut self) {
         let mut remaining_to_read = self.size;
 
-        while remaining_to_read > 0 {
-            let mut buf = vec![0; remaining_to_read];
-
-            match self.reader.read(&mut buf) {
+        // Helper Bot: the length is what the client claims. It used to be set aside in one piece, so one request
+        // with an absurd number ended the whole program. Now a small part is skipped; after more than that the
+        // connection can't be used again, and closes by itself because no request starts there.
+        let mut buf = [0; 4096];
+        let mut most = 256 * 1024usize;
+        while remaining_to_read > 0 && most > 0 {
+            let n = remaining_to_read.min(buf.len());
+            most = most.saturating_sub(n);
+            match self.reader.read(&mut buf[..n]) {
                 Err(e) => {
                     self.last_read_signal.send(Err(e)).ok();
                     break;
