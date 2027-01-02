@@ -186,17 +186,231 @@ function library(url) {
 }
 
 /* ---- from looking to the finished downloads ---- */
-// `log` holds the history as text; it is kept to start over if the engine has to be restarted.
 async function look(e, q, feed) {
   const first = e.step(1, q);
   const page = first.page ? text.decode(e.disk.get('/w/page.html')) : '';
   const history = await feed((chunk, branches) => { e.disk.put('/w/log', chunk); const { closed } = e.step(2, { branches }); e.disk.drop('/w/log'); return closed; }, (f, b) => { if (b) e.disk.put('/w/old', b); e.step(3, { ...f, had: !!b }); e.disk.drop('/w/old'); });
-  return { page, detection: e.step(4, { history }) };
+  return { page, ...e.step(4, { history }) };
 }
 function repair(e, profile, host) {
   e.step(5, { profile, host });
   const r = e.step(6);
   return { ...r, zip: e.disk.get(r.zip), applied: r.applied ? e.disk.get(r.applied) : null };
 }
+// If the engine gives up on something unusual in a project, a fresh one does the repairs without the slowest check.
+async function repairSafely(e, kept, profile, host) {
+  try { return repair(e, profile, host); } catch (x) {
+    if (x.told) throw x;
+    for (const n of ['out', 'out2', 'ask.json', 'answer.json']) e.disk.drop('/w/' + n);
+    const again = await new Engine(e.module, e.disk, e.name, e.tell, { ...e.env, HELPERBOT_TRACE_SECONDS: '0' }).start();
+    again.step(7, kept);
+    return repair(again, profile, host);
+  }
+}
 
-if (typeof module === 'object') module.exports = { Disk, Engine, look, repair };
+/* ---- fetching from GitHub, straight to this computer ---- */
+const API = 'https://api.github.com', RAW = 'https://raw.githubusercontent.com';
+const LIMIT = { files: 20000, bytes: 150e6, one: 45e6 };
+const oops = (kind, message, more) => Object.assign(new Error(message), { told: true, kind, ...more });
+const pause = (ms) => new Promise((ok) => setTimeout(ok, ms));
+const enc = (path) => path.split('/').map(encodeURIComponent).join('/');
+
+// A few at a time. The first thing that goes wrong stops the rest.
+async function many(list, width, run) {
+  let at = 0, bad = null;
+  await Promise.all(Array.from({ length: Math.min(width, list.length) }, async () => { while (at < list.length && !bad) { const i = at++; try { await run(list[i], i); } catch (e) { bad = bad || e; } } }));
+  if (bad) throw bad;
+}
+
+class Hub {
+  // `token` is the visitor's own, from connecting GitHub. Without it, GitHub answers 60 questions an hour.
+  constructor(token) { this.token = token || ''; this.left = Infinity; this.reset = 0; this.next = 0; this.store = 3000; }
+  get headers() { return this.token ? { Authorization: 'Bearer ' + this.token } : {}; }
+  async ask(path, { accept = 'application/vnd.github+json', body, tries = 0, quiet } = {}) {
+    // GitHub asks for at most 900 questions a minute.
+    if (this.token) { const now = Date.now(), at = Math.max(now, this.next); this.next = at + 70; if (at > now) await pause(at - now); }
+    let r;
+    try { r = await fetch(API + path, { method: body ? 'POST' : 'GET', headers: { Accept: accept, ...this.headers, ...(body ? { 'Content-Type': 'application/json' } : {}) }, body: body && JSON.stringify(body), credentials: 'omit', referrerPolicy: 'no-referrer' }); } catch {
+      if (tries < 3) { await pause(800 * 2 ** tries); return this.ask(path, { accept, body, tries: tries + 1, quiet }); }
+      throw oops('offline', 'GitHub can’t be reached. Check your internet and try again.');
+    }
+    const left = r.headers.get('x-ratelimit-remaining');
+    if (left !== null && !body) { this.left = +left; this.reset = +r.headers.get('x-ratelimit-reset') * 1000; }
+    if (r.ok) return r;
+    const wait = +r.headers.get('retry-after');
+    if (r.status === 401 && this.token) throw oops('signin', 'Your connection to GitHub has ended. Connect it again to go on.');
+    if ((r.status === 403 || r.status === 429) && left === '0') throw oops('limit', `${this.token ? 'GitHub’s limit for this hour is used up.' : 'GitHub only answers a few questions an hour from visitors who aren’t connected, and they are used up.'} Try again at ${new Date(this.reset).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}.`, { reset: this.reset });
+    if ((r.status === 403 || r.status === 429 || r.status >= 500) && tries < 4) { await pause(wait ? Math.min(wait, 90) * 1000 : 1500 * 2 ** tries); return this.ask(path, { accept, body, tries: tries + 1, quiet }); }
+    throw oops(r.status === 404 || r.status === 422 ? 'missing' : 'github', 'GitHub didn’t answer the way we expected. Try again in a minute.', { status: r.status });
+  }
+  async json(path, o) { return (await this.ask(path, o)).json(); }
+  // Every page of a list, until `enough` says so.
+  async pages(path, enough) { const all = []; for (let page = 1; ; page++) { const v = await this.json(`${path}${path.includes('?') ? '&' : '?'}per_page=100&page=${page}`); all.push(...v); if (v.length < 100 || enough(all)) return all; } }
+}
+
+// Which project, which version of it, and the list of its files.
+async function project(hub, q) {
+  const home = `/repos/${q.owner}/${q.repo}`;
+  let about;
+  try { about = await hub.json(home); } catch (e) {
+    if (e.kind === 'missing') throw oops('missing', `There is no public project called ${q.owner}/${q.repo}. Check the link.` + (hub.token ? ' If it is a private one, give Helper Bot access to it first.' : ' If it is private, connect your GitHub first.'));
+    throw e;
+  }
+  // A link can point deeper into a branch: try the whole path as its name, then shorter ones.
+  let ref = q.ref || about.default_branch, sha = '';
+  for (let name = ref; !sha; name = name.slice(0, name.lastIndexOf('/'))) {
+    try { sha = await (await hub.ask(`${home}/commits/${enc(name)}`, { accept: 'application/vnd.github.sha' })).text(); ref = name; } catch (e) {
+      if (e.status === 409 || (e.kind === 'missing' && !q.ref)) throw oops('empty', 'This project has no files yet.');
+      if (e.kind !== 'missing') throw e;
+      if (!name.includes('/')) throw oops('missing', `This project has no branch called ${q.ref}.`);
+    }
+  }
+  const tree = await hub.json(`${home}/git/trees/${sha}?recursive=1`);
+  const files = tree.tree.filter((f) => f.type === 'blob' && f.mode !== '120000'), size = files.reduce((n, f) => n + f.size, 0);
+  const big = (what) => oops('big', `This project ${what}, which is more than a browser should handle. The app can check it on your computer.`);
+  if (tree.truncated || files.length > LIMIT.files) throw big(`has more than ${LIMIT.files.toLocaleString()} files`);
+  if (size > LIMIT.bytes) throw big(`is ${Math.round(size / 1e6)} MB`);
+  if (!files.length) throw oops('empty', 'This project has no files yet.');
+  return { owner: about.owner.login, repo: about.name, full: about.full_name, main: about.default_branch, ref, sha, secret: about.private, mine: !!(about.permissions && about.permissions.push), home, files, size };
+}
+
+// One file as it was at some commit, or null if it can't be had.
+async function raw(hub, p, sha, path, tries = 0) {
+  if (p.secret) { try { return new Uint8Array(await (await hub.ask(`${p.home}/contents/${enc(path)}?ref=${sha}`, { accept: 'application/vnd.github.raw+json' })).arrayBuffer()); } catch (e) { if (e.kind === 'missing') return null; throw e; } }
+  let r = null;
+  try { r = await fetch(`${RAW}/${p.owner}/${p.repo}/${sha}/${enc(path)}`, { credentials: 'omit', referrerPolicy: 'no-referrer' }); if (r.ok) return new Uint8Array(await r.arrayBuffer()); } catch { /* tried again below */ }
+  if (r && r.status === 404) return null;
+  if (tries > 5) throw oops('offline', 'GitHub stopped sending files. Wait a few minutes and try again.');
+  await pause(r && +r.headers.get('retry-after') ? Math.min(60, +r.headers.get('retry-after')) * 1000 : 600 * 2 ** tries);
+  return raw(hub, p, sha, path, tries + 1);
+}
+
+// All files, into memory. The same content in two places is fetched and kept once.
+async function files(hub, p, disk, tell) {
+  const by = new Map();
+  for (const f of p.files) { if (!by.has(f.sha)) by.set(f.sha, []); by.get(f.sha).push(f); }
+  let got = 0, said = 0;
+  const keep = (sha, data) => {
+    for (const f of by.get(sha)) { disk.put(`/w/src/${p.repo}/${f.path}`, data); got++; }
+    if (Date.now() - said > 250 || got === p.files.length) { said = Date.now(); tell('files', { got, of: p.files.length }); }
+  };
+  const list = [...by.values()].map((f) => f[0]).sort((a, b) => b.size - a.size);
+  const one = async (f) => keep(f.sha, p.secret ? new Uint8Array(await (await hub.ask(`${p.home}/git/blobs/${f.sha}`, { accept: 'application/vnd.github.raw+json' })).arrayBuffer()) : (await raw(hub, p, p.sha, f.path)) || new Uint8Array(0));
+  // GitHub refuses single files above 100 MB anyway; what is this big is a video or a download, not code.
+  const big = list.filter((f) => f.size > LIMIT.one), rest = list.filter((f) => f.size <= LIMIT.one);
+  for (const f of big) keep(f.sha, new Uint8Array(0));
+  if (!p.secret) return many(rest, 16, one);
+  // Private files come in groups: a hundred small ones in one answer.
+  const groups = [], alone = rest.filter((f) => f.size > 200e3);
+  let g = null, n = 0;
+  for (const f of rest.filter((x) => x.size <= 200e3)) { if (!g || g.length >= 100 || n + f.size > 2e6) { groups.push((g = [])); n = 0; } g.push(f); n += f.size; }
+  await many(groups, 4, async (list) => {
+    const v = await hub.json('/graphql', { body: { query: `query($o:String!,$n:String!){repository(owner:$o,name:$n){${list.map((f, i) => `f${i}:object(oid:"${f.sha}"){...on Blob{text isBinary isTruncated}}`).join(' ')}}}`, variables: { o: p.owner, n: p.repo } } });
+    const repo = (v.data && v.data.repository) || {};
+    await many(list, 6, async (f, i) => {
+      const b = repo[`f${i}`], data = b && !b.isBinary && !b.isTruncated && typeof b.text === 'string' ? bytes.encode(b.text) : null;
+      // Anything that isn't exactly the file, such as text in an old encoding, is fetched by itself.
+      if (data && data.length === f.size) keep(f.sha, data); else await one(f);
+    });
+  });
+  await many(alone, 6, one);
+}
+
+// Older versions, on every branch: where a key that was deleted can still be read.
+const DIFF = 'application/vnd.github.diff';
+async function history(hub, p, feed, old, tell) {
+  const home = p.home, line = (c) => ({ sha: c.sha, date: c.commit.committer.date.slice(0, 10), message: c.commit.message, merge: c.parents.length > 1 });
+  const spare = hub.token ? 300 : 12, room = () => (hub.enough ? 0 : Math.max(0, hub.left - spare));
+  let complete = true, list = [];
+  const where = {}, seen = new Set();
+  const take = (cs, branch) => { const fresh = cs.filter((c) => !seen.has(c.sha)).map(line); fresh.forEach((c) => { seen.add(c.sha); if (branch) where[c.sha] = branch; }); list.push(...fresh); };
+  try { take(await hub.pages(`${home}/commits?sha=${p.sha}`, (all) => all.length >= (hub.token ? 20000 : 300)), ''); } catch (e) { if (e.kind !== 'limit') throw e; complete = false; }
+  let branches = 1;
+  if (room() > 0) try {
+    const all = (await hub.pages(`${home}/branches`, (b) => b.length >= 300)).filter((b) => b.name !== p.ref);
+    branches += all.length;
+    for (const b of all) {
+      if (seen.has(b.commit.sha)) continue;
+      if (!room()) { complete = false; break; }
+      take(await hub.pages(`${home}/commits?sha=${b.commit.sha}`, (cs) => seen.has(cs[cs.length - 1].sha) || cs.length >= 3000), b.name);
+    }
+  } catch (e) { if (e.kind !== 'limit') throw e; complete = false; }
+  // The newest first as far as GitHub lets us, but read from old to new.
+  const total = list.length, cache = p.secret ? null : await caches.open('helperbot-commits').catch(() => null), key = (c) => `${API}${home}/commits/${c.sha}?diff`;
+  const known = new Set(cache ? (await cache.keys()).map((r) => r.url) : []);
+  let can = room();
+  const work = list.filter((c) => c.merge || known.has(key(c)) || can-- > 0);
+  if (work.length < total) complete = false;
+  work.reverse();
+  let did = 0;
+  const closed = [], texts = new Array(work.length);
+  let at = 0, batch = [], size = 0, names = {};
+  const send = () => { if (!batch.length) return; const b = new Uint8Array(size); let k = 0; for (const x of batch) { b.set(x, k); k += x.length; } closed.push(...feed(b, names)); batch = []; size = 0; names = {}; };
+  const flush = (end) => {
+    for (; at < work.length && texts[at] !== undefined; at++) { const t = texts[at]; texts[at] = null; if (!t) continue; if (where[work[at].sha]) names[work[at].sha] = where[work[at].sha]; batch.push(t); size += t.length; if (size > 2e6) send(); }
+    if (end) send();
+  };
+  await many(work, 12, async (c, i) => {
+    // Don't run far ahead of the reading: what was fetched and not yet read takes up memory.
+    while (i - at > 200) await pause(30);
+    let diff = '';
+    if (hub.enough) { complete = false; texts[i] = ''; return flush(); }
+    if (!c.merge) try { diff = await changes(hub, home, c, cache && known.has(key(c)) ? await cache.match(key(c)) : null, cache && key(c), cache); } catch (e) {
+      if (e.kind === 'limit') { complete = false; texts[i] = ''; return; }
+      if (e.kind !== 'missing' && e.kind !== 'github') throw e;
+      complete = false;
+    }
+    texts[i] = bytes.encode(`\x01${c.sha} ${c.date}\n${c.message}\x02\n${diff}\n`);
+    flush();
+    if (++did % 10 === 0 || did === work.length) tell('commits', { got: did, of: work.length });
+  });
+  flush(true);
+  // Zips, spreadsheets and databases that were deleted later. The ones that are still there were read with the other files.
+  const today = new Set(p.files.map((f) => f.path));
+  for (const [sha, date, file] of closed.filter((c) => !today.has(c[2])).slice(0, 200)) { let b = null; try { b = await raw(hub, p, sha, file); } catch { complete = false; } old({ sha, date, file }, b && b.length < 40e6 ? b : null); }
+  return { branches, complete, total };
+}
+// What one commit changed. GitHub gives big ones only file by file.
+async function changes(hub, home, c, had, key, cache) {
+  if (had) return had.text();
+  let diff;
+  try { diff = await (await hub.ask(`${home}/commits/${c.sha}`, { accept: DIFF })).text(); } catch (e) {
+    if (e.status !== 406 && e.status !== 422 && !(e.status >= 500)) throw e;
+    diff = '';
+    for (let page = 1; page <= 10; page++) {
+      const v = await hub.json(`${home}/commits/${c.sha}?per_page=100&page=${page}`);
+      for (const f of v.files || []) diff += `diff --git a/${f.filename} b/${f.filename}\n${f.patch ? `--- a/${f.filename}\n+++ b/${f.filename}\n${f.patch}\n` : `Binary files a/${f.filename} and b/${f.filename} differ\n`}`;
+      if ((v.files || []).length < 100) break;
+    }
+  }
+  if (cache && diff.length < 300e3 && --hub.store >= 0) cache.put(key, new Response(diff)).catch(() => {});
+  return diff;
+}
+
+/* ---- as a worker ---- */
+async function serve(post, next, mod, on = {}) {
+  const q = await next(), hub = on.hub = new Hub(q.token), disk = new Disk(), tell = (what, v) => post({ [what === 'stage' ? 'stage' : 'live']: what === 'stage' ? v : [what, v] }), count = (what, v) => post({ count: [what, v] });
+  const engine = mod();
+  const p = await project(hub, q);
+  post({ project: { repo: p.full, branch: p.ref, sha: p.sha, mine: p.mine, secret: p.secret } });
+  await files(hub, p, disk, count);
+  const e = await new Engine(await engine, disk, p.repo, tell, q.env || {}).start();
+  post({ stage: 'leaks' });
+  const r = await look(e, { name: p.repo, display: p.full, url: `https://github.com/${p.full}.git`, branch: p.ref, sha: p.sha }, (feed, old) => history(hub, p, feed, old, count));
+  post({ page: r.page, detection: r.detection });
+  const choice = await next();
+  const done = await repairSafely(e, r.kept, choice.profile, choice.host);
+  const modes = Object.fromEntries(p.files.filter((f) => done.changes[f.path] !== undefined && f.mode === '100755').map((f) => [f.path, f.mode]));
+  const zip = (b) => (b ? new Blob([b], { type: 'application/zip' }) : null);
+  post({ done: { result: done.result, name: done.name, zip: zip(done.zip), applied: zip(done.applied), changes: done.changes, modes, memory: e.memory } });
+}
+if (typeof WorkerGlobalScope !== 'undefined' && globalThis instanceof WorkerGlobalScope) {
+  const waiting = [], got = [], on = {};
+  // `enough`: the visitor doesn't want to wait for the rest of the history.
+  onmessage = ({ data }) => { if (data.enough) { if (on.hub) on.hub.enough = true; return; } const w = waiting.shift(); if (w) w(data); else got.push(data); };
+  const next = () => (got.length ? Promise.resolve(got.shift()) : new Promise((ok) => waiting.push(ok)));
+  const mod = () => WebAssembly.compileStreaming(fetch('/static/engine.wasm'));
+  serve(postMessage, next, mod, on).catch((e) => postMessage({ error: { text: e.told ? e.message : 'Something went wrong while working on this project. Nothing of yours was changed.', kind: e.kind || 'broke', detail: e.told ? '' : String(e).slice(0, 200) } }));
+}
+
+if (typeof module === 'object') module.exports = { Disk, Engine, look, repair, repairSafely, Hub, project, files, history, serve };

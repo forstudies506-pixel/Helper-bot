@@ -69,7 +69,17 @@ fn run(which: i32, s: &mut State) -> Result<Value, String> {
             s.p.history.commits = log.commits;
             s.p.leaks = leaks.finish();
             tell("leaks", live::leaks(&s.p.src, &s.p.leaks, s.p.history.commits));
-            Ok(engine::recognise(&s.p))
+            // With this, a new engine can go on from here. It holds no key, only masked ones.
+            Ok(json!({"detection": engine::recognise(&s.p), "kept": {"project": {"name": s.p.name, "display": s.p.display, "url": s.p.url, "branch": s.p.branch, "sha": s.p.sha}, "leaks": s.p.leaks, "history": s.p.history}}))
+        }
+        // Go on from what an earlier engine found out.
+        7 => {
+            let _ = sri::FETCH.set(get);
+            let (p, base) = (&q["project"], PathBuf::from("/w"));
+            let name = word(p, "name");
+            s.p = Project { src: base.join("src").join(&name), base, display: word(p, "display"), url: word(p, "url"), branch: word(p, "branch"), sha: word(p, "sha"), name,
+                leaks: secrets::reread(&q["leaks"]), history: serde_json::from_value(q["history"].clone()).unwrap_or_default(), ..Default::default() };
+            Ok(Value::Null)
         }
         5 => {
             let kind = Archetype::from_slug(&word(&q, "profile")).ok_or("unknown project type")?;

@@ -598,14 +598,14 @@ pub fn redact(text: &str) -> String {
     }).collect::<Vec<_>>().join("\n")
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, Serialize, serde::Deserialize)]
 pub struct Place {
     pub file: String,
     pub line: usize,
     pub commit: String,
     pub date: String,
     /// The branch it is on, if that isn't the one people see first.
-    #[serde(skip_serializing_if = "String::is_empty")]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub branch: String,
 }
 
@@ -632,6 +632,16 @@ pub struct Leak {
     pub place_count: usize,
     pub revoke_url: String,
     pub revoke: String,
+}
+
+/// Leaks that were written down earlier, to go on from. There are a few hundred at most, so their words may stay in memory.
+pub fn reread(v: &serde_json::Value) -> Vec<Leak> {
+    let word = |l: &serde_json::Value, k: &str| l[k].as_str().unwrap_or("").to_string();
+    v.as_array().into_iter().flatten().map(|l| Leak {
+        kind: word(l, "kind").leak(), hidden: word(l, "hidden").leak(), rule: word(l, "rule"), name: word(l, "name"), severity: word(l, "severity"), preview: word(l, "preview"), fingerprint: word(l, "fingerprint"),
+        in_files: l["in_files"] == true, sample_only: l["sample_only"] == true, likely_fake: l["likely_fake"] == true, places: serde_json::from_value(l["places"].clone()).unwrap_or_default(),
+        place_count: l["place_count"].as_u64().unwrap_or(0) as usize, revoke_url: word(l, "revoke_url"), revoke: word(l, "revoke"),
+    }).collect()
 }
 
 #[derive(Default)]
@@ -962,7 +972,12 @@ pub struct History {
     /// Why there was no history to read, when that needs saying.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
+    /// How many commits there are, when not all of them could be read.
+    #[serde(skip_serializing_if = "nothing")]
+    pub total: usize,
 }
+
+fn nothing(n: &usize) -> bool { *n == 0 }
 
 /// Git, for a repository nobody vouched for: external diff drivers, text converters and hooks are all off.
 fn git(root: &str, args: &[&str]) -> std::process::Command {
