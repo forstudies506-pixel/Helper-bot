@@ -665,8 +665,14 @@ const Saved = (() => {
     async remove(repo) { await ready; return onServer() ? server('DELETE', { repo }) : local('readwrite', (s) => s.delete(repo)).then(() => tx('results', 'readwrite', (s) => s.delete(repo))).then(() => tx('files', 'readwrite', (s) => s.delete(repo))); },
     // The downloads of the last few scans, so they are still there tomorrow. They can be large, so older ones make room.
     files: {
-      async put(f) { await ready; await tx('files', 'readwrite', (s) => s.put(f)); const all = await tx('files', 'readonly', (s) => s.getAllKeys()); if (all.length > 5) { const ages = await Promise.all(all.map((k) => tx('files', 'readonly', (s) => s.get(k)).then((x) => [x.at, k]))); for (const [, k] of ages.sort((a, b) => b[0] - a[0]).slice(5)) await tx('files', 'readwrite', (s) => s.delete(k)); } },
-      get: (repo) => tx('files', 'readonly', (s) => s.get(repo)).catch(() => null),
+      async put(f) {
+        await ready;
+        const write = (v) => tx('files', 'readwrite', (s) => s.put(v));
+        // Safari's private windows can't store files as such, only what is in them.
+        await write(f).catch(async () => write({ ...f, zip: await f.zip.arrayBuffer(), applied: f.applied && (await f.applied.arrayBuffer()) }));
+        const all = await tx('files', 'readonly', (s) => s.getAllKeys()); if (all.length > 5) { const ages = await Promise.all(all.map((k) => tx('files', 'readonly', (s) => s.get(k)).then((x) => [x.at, k]))); for (const [, k] of ages.sort((a, b) => b[0] - a[0]).slice(5)) await tx('files', 'readwrite', (s) => s.delete(k)); }
+      },
+      get: (repo) => tx('files', 'readonly', (s) => s.get(repo)).then((f) => { const whole = (b) => (b instanceof ArrayBuffer ? new Blob([b], { type: 'application/zip' }) : b); return f && { ...f, zip: whole(f.zip), applied: whole(f.applied) }; }).catch(() => null),
     },
     async full(r) { if (r.result || !r.full) return r; const x = await tx('results', 'readonly', (s) => s.get(r.repo)); if (!x) return { ...r, full: false }; written.add(x.result); return { ...r, result: x.result }; },
     meta: { get: (key) => tx('meta', 'readonly', (s) => s.get(key)).then((x) => x && x.value), set: (key, value) => tx('meta', 'readwrite', (s) => s.put({ key, value })) },

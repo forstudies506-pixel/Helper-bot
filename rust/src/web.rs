@@ -850,10 +850,11 @@ fn own_page(req: tiny_http::Request, jobs: &Jobs, id: &str) {
         Some(b) => Response::from_data(b),
         None => return respond(req, json_resp(404, json!({"error": "no page"}))),
     };
+    // To Firefox a page without an origin is never of the same one, so only the two rules about frames keep others out.
     for (k, v) in [
         ("Content-Type", "text/html; charset=utf-8"), ("Cache-Control", "no-store"), ("X-Content-Type-Options", "nosniff"), ("X-Frame-Options", "SAMEORIGIN"),
         ("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; frame-ancestors 'self'; base-uri 'none'; form-action 'none'"),
-        ("Cross-Origin-Embedder-Policy", "credentialless"), ("Cross-Origin-Resource-Policy", "same-origin"), ("Referrer-Policy", "no-referrer"),
+        ("Cross-Origin-Embedder-Policy", "credentialless"), ("Cross-Origin-Resource-Policy", "cross-origin"), ("Referrer-Policy", "no-referrer"),
     ] {
         r.add_header(Header::from_bytes(k.as_bytes(), v.as_bytes()).unwrap());
     }
@@ -870,7 +871,7 @@ fn frame(req: tiny_http::Request) {
     });
     let mut r = Response::from_string(FRAME_HTML);
     for (k, v) in [("Content-Type", "text/html; charset=utf-8"), ("Cache-Control", "no-cache"), ("X-Content-Type-Options", "nosniff"), ("X-Frame-Options", "SAMEORIGIN"), ("Content-Security-Policy", rules.as_str()),
-        ("Cross-Origin-Embedder-Policy", "credentialless"), ("Cross-Origin-Resource-Policy", "same-origin"), ("Referrer-Policy", "no-referrer")] { r.add_header(Header::from_bytes(k.as_bytes(), v.as_bytes()).unwrap()); }
+        ("Cross-Origin-Embedder-Policy", "credentialless"), ("Cross-Origin-Resource-Policy", "cross-origin"), ("Referrer-Policy", "no-referrer")] { r.add_header(Header::from_bytes(k.as_bytes(), v.as_bytes()).unwrap()); }
     let _ = req.respond(r);
 }
 

@@ -275,6 +275,19 @@ mod tests {
         for (line, file) in [(r#"const dbPassword = "h7Kq92xLmP4vRt8Z";"#, "src/app.js"), (r#"    password: "Winter2024!","#, "src/db.js"), ("DB_PASS=kq83hs92ms", "deploy.sh"), (r#"  "client_secret": "a8f5f167f44f4964e6c998dee827110c","#, "config.json")] { assert!(best(line, file) >= SURE, "{line}: {}", best(line, file)); }
         for (line, file) in [(r#"const passwordLabel = "user.password.reset";"#, "src/app.js"), (r#"<label for="password">Enter your password</label>"#, "a.html"), (r#"if (!password) throw new Error("password is missing");"#, "src/app.js"), ("password = os.environ[\"DB_PASSWORD\"]", "app.py"), (r#"import { token } from "./token-store";"#, "a.ts"), (r#"  "integrity": "sha512-9fa8sd7f98as7df98a7sdf98a7sdf9a8sdf7a9s8df7==","#, "a.json")] { assert!(best(line, file) < MAYBE, "{line}: {}", best(line, file)); }
     }
+    /// Files hold anything. Whatever a line looks like, the search must come through it, and every place must be a real one.
+    #[test]
+    fn no_line_is_too_strange() {
+        let bits = ["password", "api_key", " ", "=", ":", "\"", "'", "`", "\\", "é", "密码", "🔑", "://", "@", "--user", " -u ", "Bearer ", "identified by", "{", "}", "(", ")", "<", ">", ",", ";", "a1B2c3D4e5", "0x", "\t", "=>", "==", "&", "|", "$", "%", "\u{200d}", "TOKEN", "x"];
+        let mut n = 12345u64;
+        let mut next = |m: usize| { n = n.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); (n >> 33) as usize % m };
+        for _ in 0..30_000 {
+            let line: String = (0..next(24)).map(|_| bits[next(bits.len())]).collect();
+            for (s, p) in judge(&line, ["a.py", "b.yml", "", "é/ü.json"][next(4)]) { assert!(line.is_char_boundary(s.start) && line.is_char_boundary(s.end) && s.start < s.end && (0.0..=1.0).contains(&p), "{line:?}"); }
+            crate::secrets::redact(&line);
+            if !line.is_empty() { let (mut a, mut b) = (next(line.len()), line.len()); while !line.is_char_boundary(a) { a -= 1; } while b <= a || !line.is_char_boundary(b) { b += 1; } about_this(&line, "a.js", a, b); }
+        }
+    }
     #[test]
     fn values_are_found_wherever_they_stand() {
         for (line, want) in [

@@ -242,12 +242,14 @@ class Hub {
     const wait = +r.headers.get('retry-after');
     if (r.status === 401 && this.token) throw oops('signin', 'Your connection to GitHub has ended. Connect it again to go on.');
     if ((r.status === 403 || r.status === 429) && left === '0') throw oops('limit', `${this.token ? 'GitHub’s limit for this hour is used up.' : 'GitHub only answers a few questions an hour from visitors who aren’t connected, and they are used up.'} Try again at ${new Date(this.reset).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}.`, { reset: this.reset });
+    // A 403 is either "slower, please" or a closed door. Only the first is worth waiting for.
+    if (r.status === 403 && !wait && !/rate limit|abuse/i.test(await r.text().catch(() => ''))) throw oops('denied', 'GitHub doesn’t let Helper Bot open this project. If it belongs to an organisation, someone there may have to allow it first.', { status: 403 });
     if ((r.status === 403 || r.status === 429 || r.status >= 500) && tries < 4) { await pause(wait ? Math.min(wait, 90) * 1000 : 1500 * 2 ** tries); return this.ask(path, { accept, body, tries: tries + 1, quiet }); }
     throw oops(r.status === 404 || r.status === 422 ? 'missing' : 'github', 'GitHub didn’t answer the way we expected. Try again in a minute.', { status: r.status });
   }
   async json(path, o) { return (await this.ask(path, o)).json(); }
   // Every page of a list, until `enough` says so.
-  async pages(path, enough) { const all = []; for (let page = 1; ; page++) { const v = await this.json(`${path}${path.includes('?') ? '&' : '?'}per_page=100&page=${page}`); all.push(...v); if (v.length < 100 || enough(all)) return all; } }
+  async pages(path, enough, tell) { const all = []; for (let page = 1; ; page++) { const v = await this.json(`${path}${path.includes('?') ? '&' : '?'}per_page=100&page=${page}`); all.push(...v); if (tell) tell(all.length); if (v.length < 100 || enough(all)) return all; } }
 }
 
 // Which project, which version of it, and the list of its files.
@@ -282,7 +284,7 @@ async function raw(hub, p, sha, path, id, tries = 0) {
   if (p.secret) { try { return new Uint8Array(await (await hub.ask(`${p.home}/contents/${enc(path)}?ref=${sha}`, { accept: 'application/vnd.github.raw+json' })).arrayBuffer()); } catch (e) { if (e.kind === 'missing') return null; throw e; } }
   let r = null;
   try { r = await fetch(`${RAW}/${p.owner}/${p.repo}/${sha}/${enc(path)}`, { credentials: 'omit', referrerPolicy: 'no-referrer' }); if (r.ok) return new Uint8Array(await r.arrayBuffer()); } catch { /* tried again below */ }
-  if (r && r.status === 404) return null;
+  if (r && (r.status === 404 || r.status === 451)) return null;
   // Ad blockers stop files with names like `ads.js`. Asked for by what is in it, the file has no such name.
   if (!r && tries > 0 && id) return blob(hub, p, id);
   if (tries > 5) throw oops('offline', 'GitHub stopped sending files. Wait a few minutes and try again.');
@@ -333,8 +335,8 @@ async function history(hub, p, feed, old, tell) {
   const spare = hub.token ? 300 : 12, room = () => (hub.enough ? 0 : Math.max(0, hub.left - spare));
   let complete = true, list = [];
   const where = {}, seen = new Set();
-  const take = (cs, branch) => { const fresh = cs.filter((c) => !seen.has(c.sha)).map(line); fresh.forEach((c) => { seen.add(c.sha); if (branch) where[c.sha] = branch; }); list.push(...fresh); };
-  try { take(await hub.pages(`${home}/commits?sha=${p.sha}`, (all) => all.length >= (hub.token ? 20000 : 300)), ''); } catch (e) { if (e.kind !== 'limit') throw e; complete = false; }
+  const take = (cs, branch) => { const fresh = cs.filter((c) => !seen.has(c.sha)).map(line); tell('list', { got: list.length + fresh.length }); fresh.forEach((c) => { seen.add(c.sha); if (branch) where[c.sha] = branch; }); list.push(...fresh); };
+  try { take(await hub.pages(`${home}/commits?sha=${p.sha}`, (all) => hub.enough || all.length >= (hub.token ? 20000 : 300), (n) => tell('list', { got: n })), ''); } catch (e) { if (e.kind !== 'limit') throw e; complete = false; }
   let branches = 1;
   if (room() > 0) try {
     const all = (await hub.pages(`${home}/branches`, (b) => b.length >= 300)).filter((b) => b.name !== p.ref);
@@ -346,7 +348,7 @@ async function history(hub, p, feed, old, tell) {
     }
   } catch (e) { if (e.kind !== 'limit') throw e; complete = false; }
   // The newest first as far as GitHub lets us, but read from old to new.
-  const total = list.length, cache = p.secret ? null : await caches.open('helperbot-commits').catch(() => null), key = (c) => `${API}${home}/commits/${c.sha}?diff`;
+  const total = list.length, cache = p.secret || !globalThis.caches ? null : await caches.open('helperbot-commits').catch(() => null), key = (c) => `${API}${home}/commits/${c.sha}?diff`;
   const known = new Set(cache ? (await cache.keys()).map((r) => r.url) : []);
   let can = room();
   const work = list.filter((c) => c.merge || known.has(key(c)) || can-- > 0);

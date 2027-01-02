@@ -29,7 +29,7 @@ const Mine = (() => {
   let job = null, urls = [], warm = false;
   const link = (blob) => { const u = URL.createObjectURL(blob); urls.push(u); return u; };
   const free = () => { urls.forEach((u) => URL.revokeObjectURL(u)); urls = []; };
-  const counted = { files: (c) => `Getting your files from GitHub: ${c.got.toLocaleString()} of ${c.of.toLocaleString()}.`, commits: (c) => `Reading older versions: ${c.got.toLocaleString()} of ${c.of.toLocaleString()}.` };
+  const counted = { list: (c) => `Listing the older versions: ${c.got.toLocaleString()} so far.`, files: (c) => `Getting your files from GitHub: ${c.got.toLocaleString()} of ${c.of.toLocaleString()}.`, commits: (c) => `Reading older versions: ${c.got.toLocaleString()} of ${c.of.toLocaleString()}.` };
   // What the page shows for finished files, from this scan or an earlier one.
   const files = (f) => { free(); return { download: link(f.zip), download_applied: f.applied ? link(f.applied) : undefined, names: [f.name, f.name.replace(/-helperbot\.zip$/, '-helperbot-applied.zip')], files: f }; };
   function heard(me, m) {
@@ -151,7 +151,7 @@ const Git = (() => {
       let branch = '';
       for (let n = 1; !branch && n < 50; n++) { const name = 'helper-bot-repairs' + (n > 1 ? '-' + n : ''); try { await ask(`${home}/git/refs`, { ref: 'refs/heads/' + name, sha: c.sha }); branch = name; } catch (e) { if (e.status !== 422) no(e); } }
       const r = await ask(`${home}/pulls`, { title, head: branch, base: f.base.branch, body: f.about || '' }).catch(no);
-      return { url: r.html_url, number: r.number, branch, left };
+      return { url: /^https:\/\/github\.com\//.test(r.html_url) ? r.html_url : `https://github.com/${owner}/${repo}/pulls`, number: r.number, branch, left };
     },
   };
 })();
