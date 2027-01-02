@@ -76,11 +76,27 @@ fn version() -> &'static str {
     })
 }
 
+/// The scripts at the end of the page, in order, and the styles. From the other side of the world every file costs a quarter
+/// of a second and a connection, so they travel as one.
+const TOGETHER: &[&str] = &["app", "glass", "live", "github", "graph", "own", "views"];
+fn page_js() -> &'static str {
+    static J: OnceLock<String> = OnceLock::new();
+    J.get_or_init(|| TOGETHER.iter().map(|n| SCRIPTS.iter().find(|s| s.0 == format!("/static/{n}.js")).map_or("", |s| s.1)).collect::<Vec<_>>().join("\n;\n"))
+}
+fn page_css() -> &'static str {
+    static C: OnceLock<String> = OnceLock::new();
+    C.get_or_init(|| format!("{STYLE_CSS}\n{GRAPH_CSS}"))
+}
+fn joined() -> String {
+    let (scripts, styles) = (TOGETHER.iter().map(|n| format!("<script src=\"/static/{n}.js\"></script>\n")).collect::<String>(), "<link rel=\"stylesheet\" href=\"/static/style.css\">\n<link rel=\"stylesheet\" href=\"/static/graph.css\">\n");
+    INDEX_HTML.replace(&scripts, "<script src=\"/static/page.js\"></script>\n").replace(styles, "<link rel=\"stylesheet\" href=\"/static/page.css\">\n")
+}
+
 /// The page names its files by version. Browsers keep those for good, and always ask for the page itself,
 /// so a repeat visit loads almost nothing and an update still arrives at once.
 fn index() -> &'static str {
     static H: OnceLock<String> = OnceLock::new();
-    H.get_or_init(|| rx(r#"((?:src|href)=")(/static/[\w.-]+\.(?:js|css)|/favicon\.svg)""#).replace_all(INDEX_HTML, format!("${{1}}${{2}}?v={}\"", version())).replace("<!--share-->", &share()).replace("<html ", &format!("<html data-version=\"{}\" ", version())))
+    H.get_or_init(|| rx(r#"((?:src|href)=")(/static/[\w.-]+\.(?:js|css)|/favicon\.svg)""#).replace_all(&joined(), format!("${{1}}${{2}}?v={}\"", version())).replace("<!--share-->", &share()).replace("<html ", &format!("<html data-version=\"{}\" ", version())))
 }
 
 /// The page's own files, each compressed once and then kept: a quarter of the size, and no work per visitor.
@@ -99,8 +115,9 @@ fn asset(req: tiny_http::Request, kind: &str, body: &'static str) {
     let tag = format!("\"{}\"", version());
     let same = req.headers().iter().any(|h| h.field.equiv("If-None-Match") && h.value.as_str().contains(&tag));
     let pinned = req.url().contains(&format!("?v={}", version()));
-    // On someone's own computer nothing travels, so there is nothing to make smaller. Cloudflare packs better than this does.
-    let small = app::here().is_none() && !gate::cloudflare() && req.headers().iter().any(|h| h.field.equiv("Accept-Encoding") && h.value.as_str().contains("gzip"));
+    // On someone's own computer nothing travels, so there is nothing to make smaller. Cloudflare would do it too, but only
+    // after the long way from here to the visitor's country.
+    let small = app::here().is_none() && req.headers().iter().any(|h| h.field.equiv("Accept-Encoding") && h.value.as_str().contains("gzip"));
     let data: &'static [u8] = if same { &[] } else if small { squeezed(body) } else { body.as_bytes() };
     let mut r = Response::new(tiny_http::StatusCode(if same { 304 } else { 200 }), vec![], data, Some(data.len()), None);
     if small && !same { r.add_header(Header::from_bytes(&b"Content-Encoding"[..], &b"gzip"[..]).unwrap()); }
@@ -608,6 +625,8 @@ fn handle(req: tiny_http::Request, jobs: &Jobs, recent: &Recent, work: &Path, st
     if method == Method::Get {
         if path == "/" { return asset(req, "text/html; charset=utf-8", index()); }
         if path == "/static/style.css" { return asset(req, "text/css; charset=utf-8", STYLE_CSS); }
+        if path == "/static/page.css" { return asset(req, "text/css; charset=utf-8", page_css()); }
+        if path == "/static/page.js" { return asset(req, "text/javascript; charset=utf-8", page_js()); }
         if path == "/static/graph.css" { return asset(req, "text/css; charset=utf-8", GRAPH_CSS); }
         if path == "/favicon.svg" { return asset(req, "image/svg+xml", FAVICON); }
         if let Some((_, body)) = SCRIPTS.iter().find(|x| x.0 == path) { return asset(req, "application/javascript; charset=utf-8", body); }
@@ -1063,6 +1082,15 @@ mod tests {
         }
         assert_eq!(parse_url("https://github.com/a/b/tree/new/look").unwrap().reff.as_deref(), Some("new/look"));
         for bad in ["", "a", "https://gitlab.com/a/b", "https://github.com/a", "https://evil.com/github.com/a/b", "https://github.com/a/..", "https://github.com/a/b/tree/-x", "https://github.com/a/b/tree/x..y", "https://github.com/features/copilot", "-a/b", "file:///etc/passwd", "a/b --upload-pack=x"] { assert!(parse_url(bad).is_none(), "{bad}"); }
+    }
+
+    #[test]
+    fn the_page_loads_each_script_once_and_in_order() {
+        let page = index();
+        assert_eq!(page.matches("<script src=").count(), 3, "prefs, intro, and everything else together");
+        assert!(page.contains("/static/page.js?v=") && page.contains("/static/page.css?v=") && !page.contains("/static/app.js") && !page.contains("/static/style.css"));
+        let at: Vec<usize> = TOGETHER.iter().map(|n| page_js().find(SCRIPTS.iter().find(|s| s.0 == format!("/static/{n}.js")).unwrap().1).unwrap()).collect();
+        assert!(at.windows(2).all(|w| w[0] < w[1]));
     }
 
     #[test]
