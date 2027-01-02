@@ -112,11 +112,21 @@ def two_lengths(p, held):
         except OSError: got = b""
         answers.append(b"device" in got); s.close()
     return "NO: a second request was smuggled in" if any(answers) else "unclear requests are refused"
+def nested(p, held):
+    """Brackets in brackets in brackets: programs that read them without a limit run out of room and stop."""
+    answers = []
+    for text in ("[" * 15000, '{"a":' * 3000, '{"url":' + "[" * 15000 + "]" * 15000 + "}"):
+        for path in ("/api/jobs", "/api/github/token"):
+            s = conn(); s.sendall(f"POST {path} HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: {len(text)}\r\n\r\n{text}".encode())
+            try: answers.append(s.recv(4000).split(b" ")[1].decode())
+            except (OSError, IndexError): answers.append("no answer")
+            s.close()
+    return f"answers: {answers}"
 def big_question(p, held):
     c = get("/api/jobs", data=b'{"url":"' + b"a" * 3_000_000 + b'"}', method="POST", headers={"Content-Type": "application/json"})
     return f"a question of 3 MB is answered with {c[0]}"
 
 
-for name, run in {"a length that can't be true": huge, "a header without an end": endless, "hundreds of silent lines": idle, "questions that never finish": slow_body, "downloads that never finish": slow_reader, "one visitor asking all the time": flood, "a huge question": big_question, "thirty thousand visitors": many_visitors, "a long line of questions": lined_up, "no file handles left": no_handles, "two lengths in one request": two_lengths}.items():
+for name, run in {"a length that can't be true": huge, "a header without an end": endless, "hundreds of silent lines": idle, "questions that never finish": slow_body, "downloads that never finish": slow_reader, "one visitor asking all the time": flood, "a huge question": big_question, "thirty thousand visitors": many_visitors, "a long line of questions": lined_up, "no file handles left": no_handles, "two lengths in one request": two_lengths, "brackets without end": nested}.items():
     if len(sys.argv) < 3 or sys.argv[2] in name: test(name, run)
 sys.exit(1 if failed else 0)

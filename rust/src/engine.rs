@@ -190,7 +190,7 @@ fn same_inside(at: &Path, prints: &HashMap<String, String>) -> Result<usize, Str
     for i in 0..z.len() {
         let mut f = z.by_index(i).map_err(|_| wrong("can’t be read"))?;
         if f.enclosed_name().is_none() || f.is_symlink() { return Err(wrong("has a file that leads out of its folder")); }
-        let (name, mut print) = (f.name().to_string(), Sha256::new());
+        let (name, mut print) = (f.name().map(|n| n.into_owned()).map_err(|_| wrong("has a file without a proper name"))?, Sha256::new());
         copied(&mut f, &mut std::io::sink(), Some(&mut print)).map_err(|_| wrong("has a damaged file"))?;
         if prints.get(&name) != Some(&format!("{:x}", print.finalize())) { return Err(wrong("has a file that differs from yours")); }
     }
@@ -326,7 +326,7 @@ mod tests {
         let p = Project { name: "shop".into(), base: d.clone(), src, ..Default::default() };
         let k = repair(&p, crate::profile::Archetype::from_slug("website").unwrap_or(crate::profile::ALL[0]), None, &|_| {}, &|_, _| {}).unwrap();
         let done = pack(&p, &k, None).unwrap();
-        let names = |z: &Path| zip::ZipArchive::new(std::fs::File::open(z).unwrap()).unwrap().file_names().map(String::from).collect::<Vec<_>>();
+        let names = |z: &Path| zip::ZipArchive::new(std::fs::File::open(z).unwrap()).unwrap().file_names().map(|n| n.unwrap().into_owned()).collect::<Vec<_>>();
         let (added, whole) = (names(&done.zip), names(done.applied.as_ref().unwrap()));
         assert!(!added.is_empty() && added.iter().all(|f| !["server.js", "package.json", "a.txt"].iter().any(|o| f.ends_with(&format!("/{o}")))), "{added:?}");
         assert_eq!(whole.len(), added.len() + 3);

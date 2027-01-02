@@ -1,0 +1,19 @@
+# Are there known security holes in the libraries this is built on? Checked with every change to them, and once a week,
+# because most holes become known later. GitHub sends the owner an email when this fails.
+name: libraries
+on:
+  push:
+    branches: [main, app-build]
+    paths: ["rust/**/Cargo.lock", ".github/workflows/libraries.yml"]
+  schedule:
+    - cron: "17 6 * * 1"
+permissions:
+  contents: read
+jobs:
+  libraries:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: cargo install cargo-audit --locked --version 0.23.0
+      - run: for f in rust/Cargo.lock rust/browser/Cargo.lock rust/device/Cargo.lock; do echo "$f"; cargo audit -f "$f" || bad=1; done; exit ${bad:-0}

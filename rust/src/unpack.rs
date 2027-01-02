@@ -31,7 +31,7 @@ pub fn texts(rel: &str, bytes: &[u8]) -> Vec<(String, String)> {
     let (mut out, mut left) = (Vec::new(), MOST);
     for i in 0..z.len().min(3000) {
         let Ok(f) = z.by_index(i) else { continue };
-        let name = f.name().replace('\\', "/");
+        let Ok(name) = f.name().map(|n| n.replace('\\', "/")) else { continue };
         if f.is_dir() || name.split('/').any(|p| p == "node_modules" || p == ".git") || (office && !name.ends_with(".xml")) { continue; }
         let mut b = Vec::new();
         if f.take(left.min(8 << 20) + 1).read_to_end(&mut b).is_err() || b.len() as u64 > left.min(8 << 20) { continue; }

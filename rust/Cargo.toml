@@ -33,7 +33,7 @@ serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "0.10"
 base64 = "0.22"
 walkdir = "2"
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 tiny_http = { version = "0.12", optional = true }
 similar = "2"
 rusqlite = { version = "0.44.0", features = ["bundled"], optional = true }
