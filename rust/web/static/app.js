@@ -73,7 +73,8 @@ function watch(id, repo, saved) {
       renderProfileConfirm(id, { ...det, host });
       notifyDone('One question first', 'What kind of project is this?');
     },
-    onDone(j) { hideProfileConfirm(); $('show').classList.add('hidden'); if (j.files && Prefs.get('keep')) Saved.files.put(j.files).catch(() => {}); renderResult(j, saved); go.disabled = false; if (!saved) resultSec.scrollIntoView({ behavior: Prefs.calm() ? 'auto' : 'smooth', block: 'start' }); },
+    // The results are saved first, then the download, which can be large: whoever reloads right away still has the results.
+    onDone(j) { hideProfileConfirm(); $('show').classList.add('hidden'); const kept = renderResult(j, saved); if (j.files && Prefs.get('keep')) kept.catch(() => {}).then(() => Saved.files.put(j.files)).catch(() => {}); go.disabled = false; if (!saved) resultSec.scrollIntoView({ behavior: Prefs.calm() ? 'auto' : 'smooth', block: 'start' }); },
   });
   poll(id);
 }
@@ -238,7 +239,7 @@ function renderResult(j, saved) {
   renderLeaks(d);
   renderGates(d);
   renderSecond(d);
-  openDesk(j, d, saved);
+  const kept = openDesk(j, d, saved);
 
   $('added-n').textContent = d.added.length;
   $('added').replaceChildren(...d.added.map((a) => { const li = el('li'); li.append(el('div', 'p', a.path), el('div', 't', a.title)); return li; }));
@@ -255,6 +256,7 @@ function renderResult(j, saved) {
   $('report').textContent = d.report_md || '';
   document.querySelectorAll('.folds>details').forEach((x) => { x.open = Prefs.get('details'); });
   resultSec.scrollIntoView({ behavior: Prefs.calm() ? 'auto' : 'smooth', block: 'start' });
+  return kept;
 }
 
 // The one thing to do next: take the repaired copy, or put the repairs into the folder they came from.

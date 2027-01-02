@@ -145,6 +145,8 @@ try:
                     if over > 0: errors.append(f"the page is {over} px too wide")
                 except Exception as e:
                     errors.append(str(e)[:500]); shot("failed")
+                    try: errors.append("what the page knew: " + str(page.evaluate("async () => ({ screen: sessionStorage.getItem('helperbot-screen'), saved: await Promise.race([Saved.all().then((a) => a.map((r) => r.repo), String), new Promise((ok) => setTimeout(() => ok('no answer'), 3000))]), said: document.getElementById('run-error').innerText })")))
+                    except Exception: pass
                 expected = ("403", "404", "422", "401")  # answers of GitHub that the page handles; browsers still print them
                 errors = [e for e in errors if not ("Failed to load resource" in e and any(c in e for c in expected))]
                 failed |= bool(errors)
