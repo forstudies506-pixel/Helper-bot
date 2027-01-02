@@ -61,10 +61,11 @@ GitHub's two answers during that step pass through our server (`rust/src/github.
 web pages directly. They are not stored or logged. After that the browser talks to GitHub by itself. In the app, the same
 step happens on your own computer.
 
-If you run your own copy, register a [GitHub App](https://github.com/settings/apps/new) with read and write access to
-*Contents*, *Pull requests* and *Workflows*, no webhook, and *Enable Device Flow* ticked. Then start the server with
-`HELPERBOT_GITHUB_APP=<client id>:<name in its address>`. Both are public; there is no secret to keep. Without it the
-button isn't shown.
+This uses the GitHub App [Helper Bot Companion](https://github.com/apps/helper-bot-companion). To use one of your own,
+register a [GitHub App](https://github.com/settings/apps/new) with read and write access to *Contents*, *Pull requests*
+and *Workflows*, no webhook, *Enable Device Flow* ticked and *Any account* chosen, and start the server with
+`HELPERBOT_GITHUB_APP=<client id>:<name in its address>`. Both are public; there is no secret to keep. If the setting is
+there but empty, the button isn't shown.
 
 ## How a scan works
 

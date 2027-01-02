@@ -6,8 +6,8 @@ use std::process::Command;
 use std::time::Duration;
 
 /// The GitHub App people connect through: its client id, and its name in addresses. Both are public by design; this way of
-/// connecting needs no secret. Filled in by whoever registers the app, here or as HELPERBOT_GITHUB_APP="id:name".
-const APP: &str = "";
+/// connecting needs no secret. Another one can be set with HELPERBOT_GITHUB_APP="id:name"; empty turns connecting off.
+const APP: &str = "Iv23liMwn0vXJzoKR6OL:helper-bot-companion";
 
 pub fn app() -> Option<(String, String)> {
     let both = std::env::var("HELPERBOT_GITHUB_APP").unwrap_or_else(|_| APP.into());
@@ -66,6 +66,7 @@ mod tests {
     use super::*;
     #[test]
     fn only_what_github_gives_out_is_passed_on() {
+        assert!(APP.split_once(':').is_some_and(|(id, name)| id.starts_with("Iv") && name == name.to_lowercase() && !name.contains(' ')));
         assert_eq!(base64(b"x-access-token:ab"), "eC1hY2Nlc3MtdG9rZW46YWI=");
         assert!(token("dev code").is_err() && token("").is_err());
         assert_eq!(key(&json!({"token": "ghu_abcDEF123"})).as_deref(), Some("ghu_abcDEF123"));
